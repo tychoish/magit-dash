@@ -18,6 +18,22 @@
 
 ;;; Test helpers
 
+(ert-deftest magit-dash-pr/checkout-slugs-survives-deleted-default-directory ()
+  "A current buffer whose directory was deleted must not break the lookup."
+  (let ((dir (make-temp-file "wt" t))
+        (gone (make-temp-file "gone" t)))
+    (unwind-protect
+        (progn
+          (let ((default-directory (file-name-as-directory dir)))
+            (call-process "git" nil nil nil "init" "-q")
+            (call-process "git" nil nil nil "remote" "add" "origin"
+                          "git@github.com:Own/Repo.git"))
+          (delete-directory gone)
+          (with-temp-buffer
+            (setq default-directory (file-name-as-directory gone))
+            (should (equal '("own/repo") (magit-dash-pr--checkout-slugs dir)))))
+      (delete-directory dir t))))
+
 (ert-deftest magit-dash-pr/dashboard-directory-outside-row ()
   (with-temp-buffer
     (setq-local default-directory "/tmp/old-worktree/")

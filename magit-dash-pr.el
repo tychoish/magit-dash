@@ -3287,8 +3287,8 @@ when the worktree is created."
   "Return the lowercased owner/name slugs of every git remote of checkout PATH."
   (when (and path (file-directory-p path))
     (let ((result (with-temp-buffer
+                    (setq default-directory (file-name-as-directory (expand-file-name path)))
                     (list (call-process "git" nil (list (current-buffer) nil) nil
-                                        "-C" (expand-file-name path)
                                         "config" "--get-regexp" "\\`remote\\..*\\.url\\'")
                           (buffer-string)))))
       (when (zerop (car result))
