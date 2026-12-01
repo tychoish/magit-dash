@@ -502,6 +502,24 @@
   "60 seconds formats as 1 minute."
   (should (equal "1m" (magit-dash--format-age 60.0))))
 
+;;;; magit-dash--repo-is-pr-p
+
+(ert-deftest magit-dash/repo-is-pr-p-worktree-dir-name ()
+  "Worktree dirs named pr-N or foo-pr-N count as PRs; others do not."
+  (cl-letf (((symbol-function 'magit-dash-gh--cache-get) #'ignore))
+    (seq-do
+     (lambda (case)
+       (should (eq (car case)
+                   (and (magit-dash--repo-is-pr-p
+                         (magit-dash-repo--make :name "x" :path (cdr case)
+                                                :worktree t :branch "main")
+                         nil)
+                        t))))
+     '((t . "/tmp/r/.wt/pr-12163")
+       (t . "/tmp/r/.wt/r-pr-12163/")
+       (nil . "/tmp/r/.wt/fix-typo")
+       (nil . "/tmp/r/.wt/improve-12")))))
+
 ;;;; magit-dash--format-status
 
 (ert-deftest magit-dash/format-status-all-clean ()

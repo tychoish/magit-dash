@@ -435,7 +435,7 @@ Supports the same format specifiers as `magit-dash-auto-commit-message-template'
         (string-match-p "\\(?:^\\|/\\)pr-[0-9]+" branch)
         (string-match-p "^pull/[0-9]+" branch)
         (and (magit-dash-repo-worktree repo)
-             (string-match-p "-pr-[0-9]+" (file-name-nondirectory (directory-file-name path)))))))
+             (string-match-p "\\(?:^\\|-\\)pr-[0-9]+" (file-name-nondirectory (directory-file-name path)))))))
 
 (defvar magit-dash--refresh-guards nil
   "Request tokens for the refresh currently being scheduled.")
