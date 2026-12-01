@@ -356,9 +356,9 @@ Common values include \"%s@\", \"%s:w\", or \"%s\"."
   "Face for PR badge in repository dashboard status column."
   :group 'magit-dash)
 
-(defcustom magit-dash-status-pr-badge "PR"
+(defcustom magit-dash-status-pr-badge "⑂"
   "String for PR indicator badge in the Status column.
-Common values are \"PR\" or \"⑂\"."
+Common values are \"⑂\" or \"PR\"."
   :type 'string
   :group 'magit-dash)
 
@@ -2658,7 +2658,7 @@ Each non-zero/non-nil value contributes a segment; segments are joined with
 a single space.  Returns an empty string when everything is clean and synced.
 DIRTY may be non-nil for uncommitted changes, or UNTRACKED and SUBMODULE-DIRTY
 can distinguish untracked files (\"?\") and submodule updates (\"S\").
-IS-PR when non-nil adds `magit-dash-status-pr-badge' (\"PR\").
+IS-PR when non-nil adds `magit-dash-status-pr-badge' (\"⑂\" by default).
 OTHER-REMOTE-BEHIND maps remote refs to missing commits, displayed as →N.
 The ↑/↓ counts compare @{u}; → counts compare the exact current branch on
 other remotes.  Each → tooltip names its ref; nil counts display →?."
