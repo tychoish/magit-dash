@@ -80,7 +80,8 @@ Otherwise, only runs for the newest commit (by `headSha') are considered, since 
 triggers several workflows and the newest run alone may be a passing one while
 another workflow failed.  The overall :conclusion is \"failure\" if any such
 run failed, else :status is \"in_progress\" if any is still running, else the
-newest run's result.  :run-id and :url point at the first failing run when
+newest run's result.  A cancelled run superseded by a newer run of the same
+workflow on the same commit is ignored.  :run-id and :url point at the first failing run when
 there is one.  Returns nil when RUNS is nil or empty."
   (when runs
     (let* ((matched-sha (when (and target-sha (stringp target-sha))
@@ -103,9 +104,17 @@ there is one.  Returns nil when RUNS is nil or empty."
                                 (member (map-elt r 'status)
                                         '("in_progress" "queued" "waiting" "pending" "requested")))
                               current))
-           (cancelled (seq-find (lambda (r)
-                                  (equal "cancelled" (map-elt r 'conclusion)))
-                                current))
+           (cancelled (seq-find
+                       (lambda (r)
+                         (and (equal "cancelled" (map-elt r 'conclusion))
+                              (not (seq-some
+                                    (lambda (newer)
+                                      (and (map-elt r 'workflowName)
+                                           (equal (map-elt r 'workflowName)
+                                                  (map-elt newer 'workflowName))))
+                                    (seq-take-while (lambda (x) (not (eq x r)))
+                                                    current)))))
+                       current))
            (latest (or failed pending cancelled (car current)))
            (pass (seq-count (lambda (r)
                               (equal "success" (map-elt r 'conclusion)))

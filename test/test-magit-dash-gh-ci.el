@@ -123,6 +123,19 @@ passes nil explicitly to exercise the disabled case."
     (should (equal 100 (plist-get (magit-dash-gh-ci--parse-runs runs "sha-target") :run-id)))
     (should (equal "failure" (plist-get (magit-dash-gh-ci--parse-runs runs "sha-target") :conclusion)))))
 
+(ert-deftest magit-dash-gh-ci/parse-runs-ignores-superseded-cancelled-run ()
+  "A cancelled run is ignored once a newer run of the same workflow exists."
+  (let* ((superseded '(((databaseId . 3) (headSha . "s") (workflowName . "Koalaty") (conclusion . "success") (status . "completed"))
+                       ((databaseId . 2) (headSha . "s") (workflowName . "Koalaty") (conclusion . "cancelled") (status . "completed"))
+                       ((databaseId . 1) (headSha . "s") (workflowName . "Koalaty") (conclusion . "success") (status . "completed"))))
+         (latest-cancelled '(((databaseId . 5) (headSha . "s") (workflowName . "Koalaty") (conclusion . "cancelled") (status . "completed"))
+                             ((databaseId . 4) (headSha . "s") (workflowName . "Koalaty") (conclusion . "success") (status . "completed"))))
+         (other-workflow '(((databaseId . 7) (headSha . "s") (workflowName . "Lint") (conclusion . "success") (status . "completed"))
+                           ((databaseId . 6) (headSha . "s") (workflowName . "Koalaty") (conclusion . "cancelled") (status . "completed")))))
+    (should (equal "success" (plist-get (magit-dash-gh-ci--parse-runs superseded) :conclusion)))
+    (should (equal "cancelled" (plist-get (magit-dash-gh-ci--parse-runs latest-cancelled) :conclusion)))
+    (should (equal "cancelled" (plist-get (magit-dash-gh-ci--parse-runs other-workflow) :conclusion)))))
+
 (ert-deftest magit-dash-gh-ci/repo-slug-errors-when-unresolvable ()
   (let ((repo (magit-dash-gh-ci-test/make-repo "bare-name" "/tmp/bare-name")))
     (cl-letf (((symbol-function 'magit-dash-gh--repo-info)
