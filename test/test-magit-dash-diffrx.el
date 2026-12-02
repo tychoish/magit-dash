@@ -1,0 +1,419 @@
+;;; test-magit-dash-diffrx.el --- ERT tests for magit-dash-diffrx -*- lexical-binding: t; no-byte-compile: t; -*-
+
+;;; Commentary:
+;; Tests for `magit-dash-diffrx' and state-dir/versioned review files:
+;; transient menus, routes out, write-protected raw JSON, state-dir storage,
+;; independent/comment-free reviews, alternating comment faces, and GFM
+;; comment composition mode.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'map)
+(require 'seq)
+(require 'subr-x)
+(require 'transient)
+(let* ((test-dir (file-name-directory (or load-file-name buffer-file-name)))
+       (root (file-name-directory (directory-file-name test-dir))))
+  (add-to-list 'load-path root)
+  (add-to-list 'load-path test-dir))
+(require 'magit-dash-review)
+(require 'magit-dash-review-hitl)
+(require 'magit-dash-diffrx)
+
+(defun magit-dash-diffrx-test/git (dir &rest args)
+  "Run git ARGS in DIR and return trimmed output."
+  (with-temp-buffer
+    (let ((exit (apply #'call-process "git" nil t nil "-C" (expand-file-name dir)
+                       "-c" "user.name=t" "-c" "user.email=t@t"
+                       "-c" "commit.gpgsign=false" args)))
+      (unless (zerop exit)
+        (error "git %S failed in %s: %s" args dir (buffer-string)))
+      (string-trim (buffer-string)))))
+
+(defun magit-dash-diffrx-test/make-repo ()
+  "Create a throwaway git repository on main with one commit."
+  (let ((dir (file-name-as-directory (make-temp-file "mdtest-repo-" t))))
+    (magit-dash-diffrx-test/git dir "init" "-q" "-b" "main")
+    (with-temp-file (expand-file-name "a.txt" dir) (insert "a\n"))
+    (magit-dash-diffrx-test/git dir "add" ".")
+    (magit-dash-diffrx-test/git dir "commit" "-q" "-m" "init")
+    dir))
+
+(defmacro magit-dash-diffrx-test/with-temp-dir (&rest body)
+  "Run BODY with `default-directory' in a fresh temporary directory."
+  (declare (indent 0))
+  `(let* ((dir (file-name-as-directory (make-temp-file "md-diffrx-test-" t)))
+          (magic-mode-alist magic-mode-alist))
+     (unwind-protect
+         (let ((default-directory dir))
+           ,@body)
+       (delete-directory dir t))))
+
+(defun magit-dash-diffrx-test/transient-keys (prefix)
+  "Collect all key strings defined in transient PREFIX layout."
+  (let ((layout (get prefix 'transient--layout))
+        (keys nil))
+    (cl-labels ((walk (node)
+                  (cond
+                   ((vectorp node)
+                    (seq-do #'walk (append node nil)))
+                   ((and (consp node) (eq (car node) 'transient-suffix))
+                    (when-let* ((k (plist-get (cdr node) :key)))
+                      (push k keys)))
+                   ((listp node)
+                    (seq-do #'walk node)))))
+      (walk layout))
+    (nreverse keys)))
+
+;;; Experience 1: Transient Menus
+
+(ert-deftest magit-dash-diffrx-test/transient-keys-unique ()
+  "Every key in each diffrx transient prefix is unique and lowercase."
+  (dolist (prefix '(magit-dash-diffrx-overview-menu
+                    magit-dash-diffrx-file-menu
+                    magit-dash-diffrx-raw-menu))
+    (let ((keys (magit-dash-diffrx-test/transient-keys prefix)))
+      (should (> (length keys) 3))
+      (should (= (length keys) (length (seq-uniq keys #'equal))))
+      (seq-do (lambda (k)
+                (unless (equal k "RET")
+                  (let ((case-fold-search nil))
+                    (should-not (string-match-p "[A-Z]" k)))))
+              keys))))
+
+(ert-deftest magit-dash-diffrx-test/mode-binds-and-restores-keys ()
+  "Enabling and disabling `magit-dash-diffrx-mode' binds and restores keys."
+  (skip-unless (locate-library "diff-review"))
+  (require 'diff-review)
+  (magit-dash-diffrx-mode -1)
+  (let ((orig-overview-q (keymap-lookup diff-review-mode-map "?"))
+        (orig-overview-om (keymap-lookup diff-review-mode-map "o m"))
+        (orig-file-q (keymap-lookup diff-review-file-command-map "?"))
+        (orig-file-b (keymap-lookup diff-review-file-command-map "b"))
+        (orig-file-gm (keymap-lookup diff-review-file-command-map "g m")))
+    (unwind-protect
+        (progn
+          (magit-dash-diffrx-mode 1)
+          (should (eq (keymap-lookup diff-review-mode-map "?")
+                      #'magit-dash-diffrx-overview-menu))
+          (should (eq (keymap-lookup diff-review-mode-map "b")
+                      #'magit-dash-review-open-backend))
+          (should (eq (keymap-lookup diff-review-mode-map "o m")
+                      #'magit-dash-diffrx-open-magit))
+          (should (eq (keymap-lookup diff-review-mode-map "r n")
+                      #'magit-dash-diffrx-new-review))
+          (should (eq (keymap-lookup diff-review-file-command-map "?")
+                      #'magit-dash-diffrx-file-menu))
+          (should (eq (keymap-lookup diff-review-file-command-map "b")
+                      #'magit-dash-review-open-backend))
+          (should (eq (keymap-lookup diff-review-file-command-map "g m")
+                      #'magit-dash-diffrx-open-magit))
+          (magit-dash-diffrx-mode -1)
+          (should (equal (keymap-lookup diff-review-mode-map "?") orig-overview-q))
+          (should (equal (keymap-lookup diff-review-mode-map "o m") orig-overview-om))
+          (should (equal (keymap-lookup diff-review-file-command-map "?") orig-file-q))
+          (should (equal (keymap-lookup diff-review-file-command-map "b") orig-file-b))
+          (should (equal (keymap-lookup diff-review-file-command-map "g m") orig-file-gm)))
+      (magit-dash-diffrx-mode -1))))
+
+;;; Experience 2: Routes Out & Protected Raw JSON
+
+(ert-deftest magit-dash-diffrx-test/raw-mode-is-read-only-and-has-exit ()
+  "Raw JSON buffers are write-protected and advertise safe routes out."
+  (skip-unless (locate-library "diff-review"))
+  (require 'diff-review)
+  (unwind-protect
+      (progn
+        (magit-dash-diffrx-mode 1)
+        (with-temp-buffer
+          (insert "{\"format\": \"diff-review/1\"}\n")
+          (setq buffer-read-only nil)
+          (setq header-line-format nil)
+          (diff-review-raw-mode 1)
+          (should buffer-read-only)
+          (should (stringp header-line-format))
+          (should (string-match-p "back to review" header-line-format))
+          (should (string-match-p "code-review" header-line-format))
+          (diff-review-raw-mode -1)
+          (should-not buffer-read-only)
+          (should-not header-line-format)))
+    (magit-dash-diffrx-mode -1)))
+
+(ert-deftest magit-dash-diffrx-test/open-backend-from-raw-and-branch ()
+  "`magit-dash-review-open-backend' works from raw JSON and branch reviews."
+  (magit-dash-diffrx-test/with-temp-dir
+    (let ((file (expand-file-name "review/branch.json" default-directory))
+          (started-url nil))
+      (make-directory (file-name-directory file) t)
+      (with-temp-file file
+        (insert "{\"format\": \"diff-review/1\", \"root\": \""
+                default-directory
+                "\", \"base\": \"main\", \"head\": \"feat-x\", \"viewed\": {}, \"comments\": []}\n"))
+      (with-temp-buffer
+        (setq buffer-file-name file)
+        (setq-local diff-review-raw-mode t)
+        (cl-letf (((symbol-function 'code-review-start)
+                   (lambda (u) (setq started-url u)))
+                  ((symbol-function 'magit-dash-gh--call-process)
+                   (lambda (_args _dir)
+                     (cons 0 "{\"url\":\"https://github.com/o/r/pull/99\"}"))))
+          (magit-dash-review-open-backend)
+          (should (equal started-url "https://github.com/o/r/pull/99")))))))
+
+;;; Experience 3: State Directory, Naming, Versioning, Independent & Clean Reviews
+
+(ert-deftest magit-dash-diffrx-test/state-directory-storage-and-trust ()
+  "Setting `magit-dash-review-directory' keeps review JSON outside `.git/'."
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((repo-a (magit-dash-diffrx-test/make-repo))
+           (repo-b (magit-dash-diffrx-test/make-repo))
+           (state-dir (expand-file-name "state/diff-review/" default-directory))
+           (magit-dash-review-directory state-dir))
+      (unwind-protect
+          (let ((file-a (magit-dash-review-file repo-a 10 "o/a"))
+                (file-b (magit-dash-review-file repo-b 10 "o/b")))
+            (should (magit-dash-review--path-under-p file-a state-dir))
+            (should (magit-dash-review--path-under-p file-b state-dir))
+            (should-not (magit-dash-review--path-under-p file-a (expand-file-name ".git" repo-a)))
+            (should-not (equal file-a file-b))
+            (should (equal (magit-dash-review--trusted-worktree file-a repo-a repo-a)
+                           repo-a))
+            (should-not (equal (magit-dash-review--trusted-worktree file-a repo-b repo-a)
+                               repo-b))
+            ;; HITL sanitization accepts state-dir files and rejects traversal.
+            (let ((clean (magit-dash-review-hitl-sanitize-target
+                          (list :review-file file-a :path "a.txt" :line 1))))
+              (should (equal (plist-get clean :review-file) (expand-file-name file-a))))
+            (should-error
+             (magit-dash-review-hitl-sanitize-target
+              (list :review-file (concat (file-name-directory file-a) "../escape.json")
+                    :path "a.txt" :line 1)))
+            (should-error
+             (magit-dash-review-hitl-sanitize-target
+              (list :review-file (expand-file-name "../../outside.json" (file-name-directory file-a))
+                    :path "a.txt" :line 1))))
+        (delete-directory repo-a t)
+        (delete-directory repo-b t)))))
+
+(ert-deftest magit-dash-diffrx-test/relocate-worktree-in-state-dir ()
+  "`magit-dash-review-json-relocate-worktree' updates files in state directory."
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((repo (magit-dash-diffrx-test/make-repo))
+           (state-dir (expand-file-name "state/diff-review/" default-directory))
+           (magit-dash-review-directory state-dir))
+      (unwind-protect
+          (let* ((wt-old (expand-file-name ".wt/pr-5/" repo))
+                 (wt-new (expand-file-name ".wt/pr-5-renamed/" repo))
+                 (file (magit-dash-review-file repo 5 "o/r"))
+                 (data (make-hash-table :test #'equal))
+                 (md (make-hash-table :test #'equal)))
+            (setf (map-elt md "worktree") wt-old)
+            (setf (map-elt data "format") "diff-review/1")
+            (setf (map-elt data "root") wt-old)
+            (setf (map-elt data "magit_dash") md)
+            (magit-dash-review-json-write-file file data :missing)
+            (should (= (magit-dash-review-json-relocate-worktree repo wt-old wt-new) 1))
+            (let ((reloaded (magit-dash-review-json-read-file file)))
+              (should (equal (map-elt reloaded "root") wt-new))
+              (should (equal (map-elt (map-elt reloaded "magit_dash") "worktree") wt-new))))
+        (delete-directory repo t)))))
+
+(ert-deftest magit-dash-diffrx-test/pr-fresh-and-no-comments ()
+  "`magit-dash-review-pr' supports `:fresh' versioning and `:no-comments'."
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((repo (magit-dash-diffrx-test/make-repo))
+           (state-dir (expand-file-name "state/diff-review/" default-directory))
+           (magit-dash-review-directory state-dir)
+           (wt-dir (expand-file-name ".wt/pr-12" repo))
+           (fetched-threads 0))
+      (unwind-protect
+          (progn
+            (magit-dash-diffrx-test/git repo "worktree" "add" "-q" "-b" "feat-12" wt-dir)
+            (cl-letf (((symbol-function 'diff-review-find-file) (lambda (&rest _) nil))
+                      ((symbol-function 'magit-dash-review--fetch-pr-metadata)
+                       (lambda (&rest _)
+                         '((number . 12) (headRefName . "feat-12") (baseRefName . "main")
+                           (headRefOid . "111") (baseRefOid . "000")
+                           (url . "https://github.com/o/r/pull/12"))))
+                      ((symbol-function 'magit-dash-pr--find-corroborated-worktree)
+                       (lambda (&rest _) `((path . ,wt-dir))))
+                      ((symbol-function 'magit-dash-pr-fetch-threads-graphql)
+                       (lambda (&rest _)
+                         (setq fetched-threads (1+ fetched-threads))
+                         nil)))
+              (let ((f1 (magit-dash-review-pr '(:repo "o/r" :number 12) repo))
+                    (f2 (magit-dash-review-pr '(:repo "o/r" :number 12) repo
+                                             '(:fresh t :no-comments t))))
+                (should (= fetched-threads 1))
+                (should-not (equal f1 f2))
+                (should (file-exists-p f1))
+                (should (file-exists-p f2))
+                (let* ((d2 (magit-dash-review-json-read-file f2))
+                       (md2 (map-elt d2 "magit_dash")))
+                  (should (equal (length (map-elt d2 "comments")) 0))
+                  (should (eq (map-elt md2 "skip_remote_comments") t))))))
+        (delete-directory repo t)))))
+
+(ert-deftest magit-dash-diffrx-test/fresh-and-new-independent-reviews ()
+  "`magit-dash-diffrx-fresh-review' and `new-review' create separate files."
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((repo (magit-dash-diffrx-test/make-repo))
+           (state-dir (expand-file-name "state/diff-review/" default-directory))
+           (magit-dash-review-directory state-dir)
+           (orig (magit-dash-review-file repo 33 "o/r"))
+           (data (make-hash-table :test #'equal))
+           (md (make-hash-table :test #'equal))
+           (c (make-hash-table :test #'equal))
+           (viewed (make-hash-table :test #'equal))
+           (opened nil))
+      (unwind-protect
+          (progn
+            (setf (map-elt c "id") "old1")
+            (setf (map-elt c "body") "Old comment")
+            (setf (map-elt viewed "a.txt") "deadbeef")
+            (setf (map-elt md "repo") "o/r")
+            (setf (map-elt md "number") 33)
+            (setf (map-elt data "format") "diff-review/1")
+            (setf (map-elt data "root") repo)
+            (setf (map-elt data "base") "main")
+            (setf (map-elt data "head") "feat")
+            (setf (map-elt data "viewed") viewed)
+            (setf (map-elt data "comments") (vector c))
+            (setf (map-elt data "magit_dash") md)
+            (magit-dash-review-json-write-file orig data :missing)
+            (with-temp-buffer
+              (setq buffer-file-name orig)
+              (setq-local diff-review-raw-mode t)
+              (cl-letf (((symbol-function 'diff-review-find-file)
+                         (lambda (f &rest _) (push f opened) f)))
+                (let ((fresh (magit-dash-diffrx-fresh-review))
+                      (custom (magit-dash-diffrx-new-review "HEAD~1" "HEAD" "diff2" nil)))
+                  (should-not (equal fresh orig))
+                  (should-not (equal custom orig))
+                  (should-not (equal fresh custom))
+                  (let ((fd (magit-dash-review-json-read-file fresh))
+                        (cd (magit-dash-review-json-read-file custom)))
+                    (should (equal (length (map-elt fd "comments")) 0))
+                    (should (zerop (hash-table-count (map-elt fd "viewed"))))
+                    (should (eq (map-elt (map-elt fd "magit_dash") "skip_remote_comments") t))
+                    (should (equal (map-elt cd "base") "HEAD~1"))
+                    (should (equal (map-elt cd "head") "HEAD")))))))
+        (delete-directory repo t)))))
+
+(ert-deftest magit-dash-diffrx-test/native-branch-file-redirected ()
+  "Native `diff-review--branch-file' and `range-file' use `magit-dash-review-directory'."
+  (skip-unless (locate-library "diff-review"))
+  (require 'diff-review)
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((repo (magit-dash-diffrx-test/make-repo))
+           (state-dir (expand-file-name "state/diff-review/" default-directory))
+           (magit-dash-review-directory state-dir))
+      (unwind-protect
+          (progn
+            (magit-dash-diffrx-mode 1)
+            (let ((bf (diff-review--branch-file repo "feat"))
+                  (rf (diff-review--range-file repo "HEAD" "HEAD")))
+              (should (magit-dash-review--path-under-p bf state-dir))
+              (should (magit-dash-review--path-under-p rf state-dir))))
+        (magit-dash-diffrx-mode -1)
+        (delete-directory repo t)))))
+
+;;; Experience 4: Alternating Comment Visual Distinction
+
+(ert-deftest magit-dash-diffrx-test/alternating-comments-and-toggle ()
+  "Consecutive comment threads alternate faces and toggle cleanly."
+  (skip-unless (locate-library "diff-review"))
+  (require 'diff-review)
+  (should (stringp (magit-dash-diffrx--compute-shade "#ffffff" t 6)))
+  (should (stringp (magit-dash-diffrx--compute-shade "#101010" nil 8)))
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((repo (magit-dash-diffrx-test/make-repo))
+           (review-file (expand-file-name ".git/review/worktree.json" repo)))
+      (unwind-protect
+          (progn
+            (with-temp-file (expand-file-name "a.txt" repo)
+              (insert "line1\nline2\nline3\nline4\nline5\n"))
+            (magit-dash-diffrx-test/git repo "add" "a.txt")
+            (magit-dash-diffrx-test/git repo "commit" "-q" "-m" "five lines")
+            (with-temp-file (expand-file-name "a.txt" repo)
+              (insert "line1\nline2 changed\nline3\nline4 changed\nline5\n"))
+            (let ((c1 (make-hash-table :test #'equal))
+                  (c2 (make-hash-table :test #'equal))
+                  (data (make-hash-table :test #'equal)))
+              (setf (map-elt c1 "id") "c1")
+              (setf (map-elt c1 "path") "a.txt")
+              (setf (map-elt c1 "lines") [2 2])
+              (setf (map-elt c1 "author") "alice")
+              (setf (map-elt c1 "body") "First thread")
+              (setf (map-elt c2 "id") "c2")
+              (setf (map-elt c2 "path") "a.txt")
+              (setf (map-elt c2 "lines") [4 4])
+              (setf (map-elt c2 "author") "bob")
+              (setf (map-elt c2 "body") "Second thread")
+              (setf (map-elt data "format") "diff-review/1")
+              (setf (map-elt data "root") repo)
+              (setf (map-elt data "base") "HEAD")
+              (setf (map-elt data "viewed") (make-hash-table :test #'equal))
+              (setf (map-elt data "comments") (vector c1 c2))
+              (magit-dash-review-json-write-file review-file data :missing))
+            (magit-dash-diffrx-mode 1)
+            (let ((rev-buf (diff-review-find-file review-file)))
+              (unwind-protect
+                  (with-current-buffer rev-buf
+                    (let ((fbuf (diff-review--open 0)))
+                      (with-current-buffer fbuf
+                        (let* ((ovs (diff-review--thread-overlays))
+                               (s0 (overlay-get (nth 0 ovs) 'after-string))
+                               (s1 (overlay-get (nth 1 ovs) 'after-string)))
+                          (should (= (length ovs) 2))
+                          (should (eq (get-text-property 1 'face s0)
+                                      'magit-dash-diffrx-comment-even))
+                          (should (eq (get-text-property 1 'face s1)
+                                      'magit-dash-diffrx-comment-odd))
+                          (magit-dash-diffrx-toggle-comments)
+                          (should-not (overlay-get (car (diff-review--thread-overlays)) 'after-string))
+                          (magit-dash-diffrx-toggle-comments)
+                          (should (stringp (overlay-get (car (diff-review--thread-overlays)) 'after-string)))))))
+                (when (buffer-live-p rev-buf)
+                  (kill-buffer rev-buf)))))
+        (magit-dash-diffrx-mode -1)
+        (delete-directory repo t)))))
+
+;;; Experience 5: Real Mode in Comment Buffer
+
+(ert-deftest magit-dash-diffrx-test/comment-buffer-uses-gfm-mode ()
+  "`diff-review--read-body' configures `gfm-mode' or `markdown-mode' when available."
+  (skip-unless (and (locate-library "diff-review")
+                    (locate-library "markdown-mode")))
+  (require 'diff-review)
+  (require 'markdown-mode)
+  (unwind-protect
+      (progn
+        (magit-dash-diffrx-mode 1)
+        (let ((edit-buf nil)
+              (seen-mode nil)
+              (seen-header nil))
+          (cl-letf (((symbol-function 'pop-to-buffer)
+                     (lambda (buf &rest _) (setq edit-buf buf)))
+                    ((symbol-function 'recursive-edit)
+                     (lambda ()
+                       (with-current-buffer edit-buf
+                         (setq seen-mode major-mode)
+                         (setq seen-header header-line-format)
+                         (goto-char (point-max))
+                         (insert "Looks **good** to me.")
+                         (cl-letf (((symbol-function 'quit-window)
+                                    (lambda (&rest _) (kill-buffer)))
+                                   ((symbol-function 'exit-recursive-edit) #'ignore))
+                           (string-edit-done))))))
+            (let ((body (diff-review--read-body "Comment on a.txt:1")))
+              (should (memq seen-mode '(gfm-mode markdown-mode)))
+              (should (stringp seen-header))
+              (should (string-match-p "submit" seen-header))
+              (should (equal body "Looks **good** to me."))))))
+    (magit-dash-diffrx-mode -1)))
+
+(provide 'test-magit-dash-diffrx)
+;;; test-magit-dash-diffrx.el ends here

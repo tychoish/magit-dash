@@ -38,6 +38,12 @@ One of `strip', `md', or nil.")
 (declare-function magit-dash-open-other-window "magit-dash")
 (declare-function magit-dash-dispatch "magit-dash-status")
 (declare-function magit-dash-pr-dashboard--setup-code-review-keys "magit-dash-pr")
+(declare-function magit-dash-diffrx-mode "magit-dash-diffrx")
+
+(defcustom magit-dash-global-enable-diffrx t
+  "When non-nil, enable `magit-dash-diffrx-mode' once `diff-review' loads."
+  :type 'boolean
+  :group 'magit-dash)
 
 (defconst magit-dash--which-key-modes
   '(magit-dash-mode magit-dash-actionable-mode magit-dash-pr-dashboard-mode
@@ -108,10 +114,16 @@ Named prefix maps retain their which-key group marker.  Do nothing when
 (defun magit-dash-global--on-after-load (file)
   "Update integrations when deferred packages load.
 FILE is the loaded file passed by `after-load-functions'."
-  (when (and (stringp file)
-             (string-match-p "code-review" file)
-             (fboundp 'magit-dash-pr-dashboard--setup-code-review-keys))
-    (magit-dash-pr-dashboard--setup-code-review-keys)))
+  (when (stringp file)
+    (when (and (string-match-p "code-review" file)
+               (fboundp 'magit-dash-pr-dashboard--setup-code-review-keys))
+      (magit-dash-pr-dashboard--setup-code-review-keys))
+    (when (and magit-dash-global-enable-diffrx
+               (string-match-p "diff-review" file)
+               (featurep 'diff-review)
+               (locate-library "magit-dash-diffrx"))
+      (require 'magit-dash-diffrx)
+      (magit-dash-diffrx-mode 1))))
 
 (defcustom magit-dash-global-managed-settings
   '((vc-follow-symlinks . t)
@@ -163,6 +175,11 @@ Sets up keybindings, savehist variables, and hooks while leaving the main
         (add-hook 'after-load-functions #'magit-dash-global--on-after-load)
         (add-hook 'which-key-mode-hook #'magit-dash--which-key-register-replacements)
         (magit-dash--which-key-register-replacements)
+        (when (and magit-dash-global-enable-diffrx
+                   (featurep 'diff-review)
+                   (locate-library "magit-dash-diffrx"))
+          (require 'magit-dash-diffrx)
+          (magit-dash-diffrx-mode 1))
         (when (boundp 'savehist-additional-variables)
           (add-to-list 'savehist-additional-variables 'magit-dash-columns)
           (add-to-list 'savehist-additional-variables 'magit-dash-pr-columns)
@@ -172,6 +189,9 @@ Sets up keybindings, savehist variables, and hooks while leaving the main
     (remove-hook 'magit-mode-hook #'magit-dash-global--setup-magit)
     (remove-hook 'after-load-functions #'magit-dash-global--on-after-load)
     (magit-dash-global--teardown-magit)
+    (when (and (featurep 'magit-dash-diffrx)
+               (bound-and-true-p magit-dash-diffrx-mode))
+      (magit-dash-diffrx-mode -1))
     (remove-hook 'which-key-mode-hook #'magit-dash--which-key-register-replacements)))
 
 (provide 'magit-dash-global)
