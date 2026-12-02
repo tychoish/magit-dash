@@ -25,6 +25,7 @@
 ;; External optional declarations
 (defvar diff-review-file-mode)
 (defvar diff-review--files)
+(defvar magit-dash-review-directory)
 
 (declare-function diff-review-find-file "diff-review" (file &optional base root head))
 (declare-function diff-review--file-index "diff-review" (path))
@@ -76,9 +77,16 @@ use remote TRAMP syntax, or point outside a `review/*.json' review file."
       (error "Remote `:review-file' paths are not allowed: %s" review-file))
     (when (magit-dash-review-hitl--has-dotdot-p review-file)
       (error "Directory traversal `..' is not allowed in `:review-file': %s" review-file))
-    (let ((expanded-rf (expand-file-name review-file)))
+    (let ((expanded-rf (expand-file-name review-file))
+          (state-dir (and (boundp 'magit-dash-review-directory)
+                          magit-dash-review-directory
+                          (file-name-as-directory
+                           (file-truename
+                            (expand-file-name magit-dash-review-directory))))))
       (unless (and (string-suffix-p ".json" expanded-rf)
-                   (string-match-p "/review/[^/]+\\.json\\'" expanded-rf))
+                   (or (string-match-p "/review/.+\\.json\\'" expanded-rf)
+                       (and state-dir
+                            (string-prefix-p state-dir (file-truename expanded-rf)))))
         (error "`:review-file' must reside in a `review/*.json' directory: %s" review-file))
       (setq review-file expanded-rf))
     (when worktree

@@ -27,7 +27,8 @@
 (require 'seq)
 (require 'subr-x)
 
-(declare-function magit-dash-review-file "magit-dash-review" (root pr-number &optional repo))
+(declare-function magit-dash-review-file "magit-dash-review" (root pr-number &optional repo variant))
+(declare-function magit-dash-review-dirs "magit-dash-review" (root))
 (declare-function magit-dash-worktree-main-dir "magit-dash-worktree" (&optional directory))
 (declare-function diff-review-refresh "diff-review" ())
 (declare-function code-review-api-pullreq "code-review-api" (repo number))
@@ -572,25 +573,44 @@ right before replacing the target and signal
         (delete-file temp))))
   review-file)
 
-(defun magit-dash-review-json-relocate-worktree (repo-dir old-path new-path)
-  "Point the review files of REPO-DIR that name OLD-PATH at NEW-PATH.
-Rewrites the root and magit_dash.worktree of every <git-common-dir>/review
-JSON file whose value is OLD-PATH, after a worktree was moved.  Unreadable
-files are left alone.  Return the number of files rewritten."
+(defun magit-dash-review-json--review-files (repo-dir)
+  "Return all review JSON files under REPO-DIR's review directories."
   (let* ((common (with-temp-buffer
                    (when (zerop (call-process "git" nil (list (current-buffer) nil) nil
                                               "-C" (expand-file-name repo-dir)
                                               "rev-parse" "--path-format=absolute"
                                               "--git-common-dir"))
                      (string-trim (buffer-string)))))
-         (review-dir (and common (not (string-empty-p common))
-                          (expand-file-name "review" common)))
+         (dirs (when (and common (not (string-empty-p common)))
+                 (if (fboundp 'magit-dash-review-dirs)
+                     (magit-dash-review-dirs repo-dir)
+                   (list (expand-file-name "review" common)))))
+         (files nil))
+    (seq-do
+     (lambda (dir)
+       (when (and dir (file-directory-p dir))
+         (seq-do
+          (lambda (file)
+            (let ((rel (file-relative-name file dir)))
+              (unless (or (string-prefix-p "." (file-name-nondirectory file))
+                          (string-prefix-p "worktrees/" rel))
+                (push file files))))
+          (directory-files-recursively dir "\\.json\\'"))))
+     dirs)
+    (seq-uniq (nreverse files) #'equal)))
+
+(defun magit-dash-review-json-relocate-worktree (repo-dir old-path new-path)
+  "Point the review files of REPO-DIR that name OLD-PATH at NEW-PATH.
+Rewrites the root and magit_dash.worktree of every review JSON file of
+REPO-DIR whose value is OLD-PATH, after a worktree was moved.  Unreadable
+files are left alone.  Return the number of files rewritten."
+  (let* ((files (magit-dash-review-json--review-files repo-dir))
          (old (file-name-as-directory (expand-file-name old-path)))
          (new (file-name-as-directory (expand-file-name new-path)))
          (same (lambda (value)
                  (and (stringp value) (not (string-empty-p value))
                       (equal (file-name-as-directory (expand-file-name value)) old)))))
-    (if (not (and review-dir (file-directory-p review-dir)))
+    (if (null files)
         0
       (length
        (seq-filter
@@ -614,7 +634,7 @@ files are left alone.  Return the number of files rewritten."
             (error (message "magit-dash-review-json: cannot relocate %s: %s"
                             file (error-message-string err))
                    nil)))
-        (directory-files review-dir t "\\`[^.].*\\.json\\'"))))))
+        files)))))
 
 (defun magit-dash-review-json-deep-copy (value)
   "Return a deep copy of VALUE.
@@ -968,7 +988,9 @@ of EXISTING-HT and REMOTE-THREADS: mutating it changes neither."
                                      (map-elt remote-metadata (nth 2 spec)))))
                 (setf (map-elt md (car spec)) value)))
             `(("repo" repo :repo) ("number" number :number) ("url" url :url)
-              ("head_oid" headRefOid :head_oid) ("base_oid" baseRefOid :base_oid)))
+              ("head_oid" headRefOid :head_oid) ("base_oid" baseRefOid :base_oid)
+              ("variant" variant :variant)
+              ("skip_remote_comments" skip-remote-comments :skip-remote-comments)))
     (setf (map-elt md "synced_at") (format-time-string "%FT%T%:z"))
     (setf (map-elt result "format") "diff-review/1")
     (when-let* ((worktree (or (map-elt remote-metadata 'worktree)

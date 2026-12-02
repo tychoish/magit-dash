@@ -35,6 +35,9 @@
 (defvar diff-review--hunks)
 (defvar diff-review-file-mode)
 
+(defvar diff-review--head-name)
+(defvar diff-review-raw-mode)
+
 (declare-function diff-review-find-file "diff-review" (file &optional base root head))
 (declare-function diff-review-overview "diff-review" ())
 (declare-function diff-review-refresh "diff-review" ())
@@ -104,6 +107,16 @@ It covers the lookups before and after the send too, so the no-quit region
 cannot outlast it.  Abandoning leaves the items in `submit_pending', which
 blocks every later submit until `magit-dash-review-clear-submit-pending'."
   :type 'number
+  :group 'magit-dash-review)
+
+(defcustom magit-dash-review-directory nil
+  "Directory where `magit-dash-review' stores review JSON files.
+When nil, review files live under `<git-common-dir>/review/'.
+When non-nil (for example via `sprite-state-mappings'), files for each
+repository live in a per-repository subdirectory under this directory,
+keeping review state outside `.git/'."
+  :type '(choice (const :tag "Inside <git-common-dir>/review/" nil)
+                 directory)
   :group 'magit-dash-review)
 
 (defcustom magit-dash-review-use-code-review-adapter nil
@@ -182,17 +195,88 @@ FILE, so editing one later updates it instead of adding a second copy."
               (buffer-string)))
            default-directory))))))
 
-(defun magit-dash-review-file (root pr-number &optional repo)
+(defun magit-dash-review--repo-subdir (root)
+  "Return a collision-free subdirectory name for the repository at ROOT."
+  (let* ((common (magit-dash-review--common-dir root))
+         (canon (directory-file-name (file-truename common)))
+         (base (if (equal (file-name-nondirectory canon) ".git")
+                   (file-name-nondirectory (directory-file-name (file-name-directory canon)))
+                 (file-name-nondirectory canon)))
+         (clean (replace-regexp-in-string "[^A-Za-z0-9._-]+" "_"
+                                          (if (string-empty-p base) "repo" base))))
+    (format "%s-%s" clean (substring (secure-hash 'sha1 canon) 0 8))))
+
+(defun magit-dash-review-dir (root)
+  "Return the primary review JSON directory for repository at ROOT.
+Uses `magit-dash-review-directory' when non-nil, otherwise
+`<git-common-dir>/review/'."
+  (if magit-dash-review-directory
+      (file-name-as-directory
+       (expand-file-name (magit-dash-review--repo-subdir root)
+                         magit-dash-review-directory))
+    (expand-file-name "review/" (magit-dash-review--common-dir root))))
+
+(defun magit-dash-review-dirs (root)
+  "Return deduplicated review directories to scan for repository at ROOT."
+  (let ((primary (file-name-as-directory (file-truename (magit-dash-review-dir root))))
+        (legacy (file-name-as-directory
+                 (file-truename
+                  (expand-file-name "review/" (magit-dash-review--common-dir root))))))
+    (if (equal primary legacy)
+        (list primary)
+      (list primary legacy))))
+
+(defun magit-dash-review--sanitize-variant (variant)
+  "Normalize review file VARIANT label, returning nil when empty."
+  (when (stringp variant)
+    (let ((clean (replace-regexp-in-string
+                  "\\`-+\\|-+\\'" ""
+                  (replace-regexp-in-string "[^A-Za-z0-9._-]+" "-" (string-trim variant)))))
+      (unless (string-empty-p clean)
+        clean))))
+
+(defun magit-dash-review-variant-file (dir stem &optional variant)
+  "Return review JSON path under DIR for STEM and optional VARIANT."
+  (let ((clean (magit-dash-review--sanitize-variant variant)))
+    (expand-file-name (if clean
+                          (format "%s--%s.json" stem clean)
+                        (format "%s.json" stem))
+                      dir)))
+
+(defun magit-dash-review-next-variant (dir stem &optional prefix)
+  "Return an unused variant label under DIR for STEM.
+Starts at `v2' (or `PREFIX-v2' when PREFIX is non-nil) and increments
+until the target file does not exist."
+  (let ((n 2)
+        (clean-prefix (magit-dash-review--sanitize-variant prefix))
+        (candidate nil))
+    (while (not candidate)
+      (let ((var (if clean-prefix
+                     (format "%s-v%d" clean-prefix n)
+                   (format "v%d" n))))
+        (if (not (file-exists-p (magit-dash-review-variant-file dir stem var)))
+            (setq candidate var)
+          (setq n (1+ n)))))
+    candidate))
+
+(defun magit-dash-review-file (root pr-number &optional repo variant)
   "Return path to the review JSON file for PR-NUMBER in repository at ROOT.
-The file is under <git-common-dir>/review/.  Without REPO it is pr-<num>.json.
-With REPO (owner/name) it is pr-<owner>_<name>-<num>.json so the same PR
-number in two repos sharing a git directory (forks) never collides; an
-existing legacy pr-<num>.json is still returned only when its recorded repo
-is REPO; one recording no repo cannot be verified and is ignored (message)."
-  (let* ((common-dir (magit-dash-review--common-dir root))
-         (review-dir (expand-file-name "review" common-dir))
+The file lives under `magit-dash-review-dir' for ROOT.  Without REPO it is
+pr-<num>.json.  With REPO (owner/name) it is pr-<owner>_<name>-<num>.json so
+the same PR number in two repos never collides; an existing legacy
+pr-<num>.json is still returned only when its recorded repo is REPO; one
+recording no repo cannot be verified and is ignored (message).  When
+VARIANT is non-nil, returns a versioned path with `--VARIANT' appended."
+  (let* ((review-dir (magit-dash-review-dir root))
+         (sanitized-repo (and repo (replace-regexp-in-string "[^A-Za-z0-9._-]" "_" repo)))
+         (stem (if sanitized-repo
+                   (format "pr-%s-%s" sanitized-repo pr-number)
+                 (format "pr-%s" pr-number)))
+         (clean-variant (magit-dash-review--sanitize-variant variant))
          (legacy (expand-file-name (format "pr-%s.json" pr-number) review-dir)))
     (cond
+     (clean-variant
+      (magit-dash-review-variant-file review-dir stem clean-variant))
      ((null repo) legacy)
      ((and (file-readable-p legacy)
            (let ((stored (ignore-errors
@@ -206,30 +290,62 @@ is REPO; one recording no repo cannot be verified and is ignored (message)."
                         legacy repo)
                nil))))
       legacy)
-     (t (expand-file-name (format "pr-%s-%s.json"
-                                  (replace-regexp-in-string "[^A-Za-z0-9._-]" "_" repo)
-                                  pr-number)
-                          review-dir)))))
+     (t (magit-dash-review-variant-file review-dir stem nil)))))
 
-(defun magit-dash-review--trusted-worktree (file wt-dir)
+(defun magit-dash-review--path-under-p (file dir)
+  "Return non-nil when FILE is lexically inside DIR."
+  (and (stringp file) (stringp dir)
+       (string-prefix-p (file-name-as-directory (file-truename (expand-file-name dir)))
+                        (file-truename (expand-file-name file)))))
+
+(defun magit-dash-review--trusted-worktree (file wt-dir &optional fallback-root)
   "Return WT-DIR when it is a directory of the repository that owns review FILE.
-FILE lives in <git-common-dir>/review/.  The worktree recorded inside a
-review file is untrusted: when it is missing or belongs to another
-repository, message and return the main checkout of FILE's repository."
-  (let* ((common (file-name-directory
-                  (directory-file-name (file-name-directory (expand-file-name file)))))
-         (main (if (equal (file-name-nondirectory (directory-file-name common)) ".git")
-                   (file-name-directory (directory-file-name common))
-                 common)))
-    (cond
-     ((and (stringp wt-dir) (file-directory-p wt-dir)
-           (equal (file-truename (magit-dash-review--common-dir wt-dir))
-                  (file-truename (file-name-as-directory common))))
-      wt-dir)
-     (t
+FILE lives in `<git-common-dir>/review/' or under
+`magit-dash-review-directory'.  The worktree recorded inside a review file
+is untrusted: when it is missing or belongs to another repository, message
+and return the main checkout of FILE's repository (using FALLBACK-ROOT when
+FILE is outside `.git/')."
+  (let* ((canon-file (file-truename (expand-file-name file)))
+         (git-review-root
+          (let ((dir (file-name-directory (expand-file-name file)))
+                (found nil))
+            (while (and dir (not found) (not (equal dir "/")))
+              (let ((trimmed (directory-file-name dir)))
+                (when (equal (file-name-nondirectory trimmed) "review")
+                  (let ((parent (file-name-directory trimmed)))
+                    (when (and parent
+                               (file-exists-p (expand-file-name "HEAD" parent))
+                               (file-directory-p (expand-file-name "objects" parent)))
+                      (setq found parent))))
+                (setq dir (file-name-directory trimmed))))
+            found))
+         (main (cond
+                (git-review-root
+                 (let ((trimmed (directory-file-name git-review-root)))
+                   (if (equal (file-name-nondirectory trimmed) ".git")
+                       (file-name-directory trimmed)
+                     git-review-root)))
+                ((and (stringp fallback-root) (file-directory-p fallback-root))
+                 (or (ignore-errors (magit-dash-worktree-main-dir fallback-root))
+                     fallback-root))
+                (t default-directory)))
+         (wt-trusted-p
+          (and (stringp wt-dir) (file-directory-p wt-dir)
+               (if git-review-root
+                   (equal (file-truename (magit-dash-review--common-dir wt-dir))
+                          (file-truename (file-name-as-directory git-review-root)))
+                 (or (magit-dash-review--path-under-p
+                      canon-file
+                      (magit-dash-review-dir wt-dir))
+                     (magit-dash-review--path-under-p
+                      canon-file
+                      (expand-file-name "review/"
+                                        (magit-dash-review--common-dir wt-dir))))))))
+    (if wt-trusted-p
+        wt-dir
       (message "magit-dash-review: worktree %s in %s is not a worktree of this repository; using %s"
                wt-dir file main)
-      main))))
+      main)))
 
 (defalias 'magit-dash-review--resolve-blob #'magit-dash-review-json-resolve-blob)
 
@@ -265,6 +381,8 @@ repository, message and return the main checkout of FILE's repository."
   "Return the review JSON file path for the current diff-review buffer, or nil."
   (cond
    ((and (derived-mode-p 'diff-review-mode) buffer-file-name)
+    buffer-file-name)
+   ((and (bound-and-true-p diff-review-raw-mode) buffer-file-name)
     buffer-file-name)
    ((and (fboundp 'diff-review--review-buffer)
          (diff-review--review-buffer))
@@ -608,21 +726,35 @@ on disk between read and write."
     merged))
 
 ;;;###autoload
-(defun magit-dash-review-pr (&optional pr-number-or-url repo-dir)
+(defun magit-dash-review-pr (&optional pr-number-or-url repo-dir options)
   "Hydrate and open a native-buffer `diff-review' session for PR-NUMBER-OR-URL.
 Reuses or creates the `.wt/pr-<num>' worktree via `magit-dash-pr', fetches
-PR metadata and GraphQL reviewThreads, performs a three-way merge into
-`<git-common-dir>/review/pr-<num>.json', and opens `diff-review-find-file'."
+PR metadata and optionally GraphQL reviewThreads, performs a three-way
+merge into the review JSON file, and opens `diff-review-find-file'.
+
+OPTIONS is an optional plist supporting:
+  :variant STRING     use a versioned/named review file
+  :fresh BOOL         pick a new unused version when target file exists
+  :no-comments BOOL   skip fetching remote comments (clean-slate review)
+  :base-ref STRING    override the diff base revision
+  :head-ref STRING    override the diff head revision"
   (interactive
    (list (read-string "PR number or URL: ") default-directory))
   (let* ((target (magit-dash-review--parse-pr-target pr-number-or-url repo-dir))
          (pr-num (plist-get target :number))
          (slug (plist-get target :repo))
          (dir (plist-get target :repo-dir))
+         (no-comments (plist-get options :no-comments))
+         (fresh (plist-get options :fresh))
+         (opt-variant (plist-get options :variant))
          (pr-info (or (plist-get target :pr)
                       (magit-dash-review--fetch-pr-metadata slug pr-num dir)))
-         (head-ref (or (map-elt pr-info 'headRefName) (format "pr-%d" pr-num)))
-         (base-ref (or (map-elt pr-info 'baseRefName) "main"))
+         (head-ref (or (plist-get options :head-ref)
+                       (map-elt pr-info 'headRefName)
+                       (format "pr-%d" pr-num)))
+         (base-ref (or (plist-get options :base-ref)
+                       (map-elt pr-info 'baseRefName)
+                       "main"))
          (head-oid (map-elt pr-info 'headRefOid))
          (base-oid (map-elt pr-info 'baseRefOid))
          (url (map-elt pr-info 'url))
@@ -643,24 +775,39 @@ PR metadata and GraphQL reviewThreads, performs a three-way merge into
                        (error
                         (user-error "Cannot create a worktree for PR #%d (%s); not reviewing in the main checkout"
                                     pr-num (error-message-string err))))))
-         (raw-threads (or (ignore-errors
-                            (magit-dash-pr-fetch-threads-graphql slug pr-num 50 4000 dir t))
-                          nil))
+         (raw-threads (unless no-comments
+                        (or (ignore-errors
+                              (magit-dash-pr-fetch-threads-graphql slug pr-num 50 4000 dir t))
+                            nil)))
          (transcoded (mapcar
                       (lambda (node)
                         (magit-dash-review--transcode-thread node wt-dir head-oid base-oid))
                       raw-threads))
-         (review-file (magit-dash-review-file dir pr-num slug))
+         (base-file (magit-dash-review-file dir pr-num slug opt-variant))
+         (variant (if (and fresh (file-exists-p base-file))
+                      (let ((stem (file-name-sans-extension (file-name-nondirectory base-file))))
+                        (magit-dash-review-next-variant
+                         (magit-dash-review-dir dir) stem
+                         (or opt-variant (and no-comments "clean"))))
+                    opt-variant))
+         (review-file (if (equal variant opt-variant)
+                          base-file
+                        (magit-dash-review-file dir pr-num slug variant)))
          (live-buf (find-buffer-visiting review-file))
-         (remote-meta (list :repo slug
-                            :number pr-num
-                            :url url
-                            :worktree (file-name-as-directory (expand-file-name wt-dir))
-                            :head-ref head-ref
-                            :base-ref base-ref
-                            :head_oid head-oid
-                            :base_oid base-oid
-                            :threads-complete (and raw-threads (< (length raw-threads) 50)))))
+         (remote-meta (append
+                       (list :repo slug
+                             :number pr-num
+                             :url url
+                             :worktree (file-name-as-directory (expand-file-name wt-dir))
+                             :head-ref head-ref
+                             :base-ref base-ref
+                             :head_oid head-oid
+                             :base_oid base-oid
+                             :threads-complete (and raw-threads (< (length raw-threads) 50)))
+                       (when variant
+                         (list :variant variant))
+                       (when no-comments
+                         (list :skip-remote-comments t)))))
     (cond
      ((and live-buf (buffer-modified-p live-buf))
       (message "magit-dash-review-pr: %s has unsaved edits; not merging remote threads into it"
@@ -670,25 +817,26 @@ PR metadata and GraphQL reviewThreads, performs a three-way merge into
       ;; meanwhile are merged rather than overwritten.
       (let ((merged (magit-dash-review--merge-and-write
                      review-file remote-meta transcoded t)))
-        (magit-dash-review--maybe-mirror merged review-file)
+        (unless no-comments
+          (magit-dash-review--maybe-mirror merged review-file))
         (magit-dash-review--refresh-visiting-buffer review-file)
-        (magit-dash-review--maybe-import-viewed review-file slug pr-num dir))))
+        (unless no-comments
+          (magit-dash-review--maybe-import-viewed review-file slug pr-num dir)))))
     (magit-dash-review--open-front-end review-file)))
 
 ;;;###autoload
-(defun magit-dash-review-worktree-diff (&optional worktree-dir base-ref)
+(defun magit-dash-review-worktree-diff (&optional worktree-dir base-ref variant)
   "Open a `diff-review' session for uncommitted changes in WORKTREE-DIR.
-Writes `<git-common-dir>/review/worktree-<name>.json' with `head' omitted
-so `diff-review' compares the live working tree against BASE-REF (default
-\"HEAD\")."
+Writes `worktree-<name>[--VARIANT].json' under `magit-dash-review-dir'
+with `head' omitted so `diff-review' compares the live working tree
+against BASE-REF (default \"HEAD\")."
   (interactive)
   (let* ((wt-dir (file-name-as-directory
                   (expand-file-name (or worktree-dir default-directory))))
          (wt-name (file-name-nondirectory (directory-file-name wt-dir)))
-         (common-dir (magit-dash-review--common-dir wt-dir))
-         (review-file (expand-file-name
-                       (format "review/worktree-%s.json" wt-name)
-                       common-dir))
+         (review-dir (magit-dash-review-dir wt-dir))
+         (review-file (magit-dash-review-variant-file
+                       review-dir (format "worktree-%s" wt-name) variant))
          (pair (when (file-exists-p review-file)
                  (magit-dash-review-json-read-with-stamp review-file)))
          (existing-ht (car pair))
@@ -707,28 +855,39 @@ so `diff-review' compares the live working tree against BASE-REF (default
     (magit-dash-review--open-front-end review-file)))
 
 ;;;###autoload
-(defun magit-dash-review-sync (&optional review-file)
-  "Refetch remote PR threads and metadata and three-way merge into REVIEW-FILE."
-  (interactive)
-  (let* ((file (expand-file-name
-                (or review-file
+(defun magit-dash-review-sync (&optional review-file force-comments)
+  "Refetch remote PR threads and metadata and three-way merge into REVIEW-FILE.
+When the review has `skip_remote_comments' set, skips remote comments unless
+FORCE-COMMENTS is non-nil (or confirmed interactively)."
+  (interactive "P")
+  (let* ((raw-arg review-file)
+         (file-arg (if (stringp raw-arg) raw-arg nil))
+         (force (or force-comments (and raw-arg (not (stringp raw-arg)))))
+         (file (expand-file-name
+                (or file-arg
                     (magit-dash-review--current-review-file)
                     (user-error "No active review JSON file to sync"))))
          (existing-ht (magit-dash-review--read-json-file file))
          (md (map-elt existing-ht "magit_dash"))
          (slug (and md (map-elt md "repo")))
          (pr-num (and md (map-elt md "number")))
+         (skip-comments (and md (eq (map-elt md "skip_remote_comments") t)
+                             (not force)
+                             (or noninteractive
+                                 (not (y-or-n-p "Review omits remote comments; fetch them now? ")))))
          (wt-dir (magit-dash-review--trusted-worktree
                   file
                   (or (and md (map-elt md "worktree"))
                       (map-elt existing-ht "root")
-                      default-directory))))
+                      default-directory)
+                  (map-elt existing-ht "root"))))
     (unless (and slug pr-num)
       (user-error "Review file %s has no `magit_dash' PR metadata to sync" file))
     (let* ((pr-info (magit-dash-review--fetch-pr-metadata slug pr-num wt-dir))
            (head-oid (or (map-elt pr-info 'headRefOid) (map-elt md "head_oid")))
            (base-oid (or (map-elt pr-info 'baseRefOid) (map-elt md "base_oid")))
-           (raw-threads (magit-dash-pr-fetch-threads-graphql slug pr-num 50 4000 wt-dir t))
+           (raw-threads (unless skip-comments
+                          (magit-dash-pr-fetch-threads-graphql slug pr-num 50 4000 wt-dir t)))
            (transcoded (mapcar
                         (lambda (node)
                           (magit-dash-review--transcode-thread node wt-dir head-oid base-oid))
@@ -741,7 +900,9 @@ so `diff-review' compares the live working tree against BASE-REF (default
                               :base-ref (or (map-elt pr-info 'baseRefName) (map-elt existing-ht "base"))
                               :head_oid head-oid
                               :base_oid base-oid
-                              :threads-complete (< (length raw-threads) 50)))
+                              :skip-remote-comments (if skip-comments t nil)
+                              :threads-complete (and (not skip-comments)
+                                                     (< (length raw-threads) 50))))
            (live-buf (find-buffer-visiting file)))
       (cond
        ((and live-buf (buffer-modified-p live-buf))
@@ -3120,6 +3281,20 @@ review-wide summary comment thread (`id: \"ears-criteria\"')."
     (magit-dash-review--refresh-visiting-buffer file)
     data))
 
+(defun magit-dash-review--resolve-pr-url (root head)
+  "Resolve GitHub pull request URL for branch HEAD in ROOT, or nil."
+  (when (and root head (not (string-empty-p head))
+             (file-directory-p root))
+    (pcase-let ((`(,code . ,output)
+                 (ignore-errors
+                   (magit-dash-gh--call-process
+                    (list "pr" "view" head "--json" "url")
+                    root))))
+      (when (and code (zerop code))
+        (condition-case nil
+            (map-elt (json-parse-string output :object-type 'alist) 'url)
+          (error nil))))))
+
 ;;;###autoload
 (defun magit-dash-review-open-backend (&optional review-file)
   "Open the companion `code-review' buffer for REVIEW-FILE."
@@ -3132,19 +3307,48 @@ review-wide summary comment thread (`id: \"ears-criteria\"')."
          (md (map-elt data "magit_dash"))
          (url (and (hash-table-p md) (map-elt md "url")))
          (repo (and (hash-table-p md) (map-elt md "repo")))
-         (num (and (hash-table-p md) (map-elt md "number"))))
+         (num (and (hash-table-p md) (map-elt md "number")))
+         (root (or (and (hash-table-p md) (map-elt md "worktree"))
+                   (map-elt data "root")))
+         (head (or (map-elt data "head")
+                   (and (boundp 'diff-review--head-name) diff-review--head-name)))
+         (resolved-url (or url
+                           (and repo num (format "https://github.com/%s/pull/%d" repo num))
+                           (and (fboundp 'code-review-start)
+                                (magit-dash-review--resolve-pr-url root head)))))
     (cond
-     ((and url (fboundp 'code-review-start))
-      (code-review-start url))
-     ((and repo num (fboundp 'code-review-start))
-      (code-review-start (format "https://github.com/%s/pull/%d" repo num)))
-     ((fboundp 'magit-dash-pr-dashboard-code-review)
+     ((and resolved-url (fboundp 'code-review-start))
+      (code-review-start resolved-url))
+     ((and repo num (fboundp 'magit-dash-pr-dashboard-code-review))
       (funcall 'magit-dash-pr-dashboard-code-review
                (list :repo repo :number num)))
+     ((not (fboundp 'code-review-start))
+      (user-error "Package `code-review' is not available"))
      (t
-      (user-error "Cannot open code-review backend for %s" file)))))
+      (user-error "No GitHub PR associated with %s (cannot open code-review)"
+                  (file-name-nondirectory file))))))
 
 ;;; ACR Unified Review Selector
+
+(defun magit-dash-review-list-files (root)
+  "Return existing review JSON files for repository at ROOT, newest first."
+  (let ((files nil))
+    (seq-do
+     (lambda (rdir)
+       (when (and rdir (file-directory-p rdir))
+         (seq-do
+          (lambda (jf)
+            (let ((rel (file-relative-name jf rdir)))
+              (unless (or (string-prefix-p "." (file-name-nondirectory jf))
+                          (string-prefix-p "worktrees/" rel))
+                (push jf files))))
+          (directory-files-recursively rdir "\\.json\\'"))))
+     (magit-dash-review-dirs root))
+    (thread-last
+      (seq-uniq files #'equal)
+      (seq-sort-by (lambda (f)
+                     (float-time (file-attribute-modification-time (file-attributes f))))
+                   #'>))))
 
 (defun magit-dash-review--collect-candidates (&optional root fetch-remote)
   "Collect unified review candidates for repository at ROOT.
@@ -3173,16 +3377,15 @@ Returns a list of plists `(:key :annotation :type :action :target)'."
                         :action (lambda () (magit-dash-review-worktree-diff dir)))
                   candidates)))))
 
-    ;; 2. Active <git-common-dir>/review/*.json files
+    ;; 2. Active review JSON files (state directory and/or <git-common-dir>/review)
     (when in-git-p
-      (let* ((common-dir (ignore-errors (magit-dash-review--common-dir dir)))
-             (review-dir (and common-dir (expand-file-name "review" common-dir)))
-             (json-files (and review-dir (file-directory-p review-dir)
-                              (directory-files review-dir t "\\.json\\'"))))
+      (let ((json-files (ignore-errors (magit-dash-review-list-files dir))))
         (dolist (jf json-files)
           (ignore-errors
             (let* ((data (magit-dash-review--read-json-file jf))
                    (name (file-name-sans-extension (file-name-nondirectory jf)))
+                   (base (map-elt data "base"))
+                   (head (map-elt data "head"))
                    (viewed-ht (map-elt data "viewed"))
                    (viewed-n (if (hash-table-p viewed-ht) (hash-table-count viewed-ht) 0))
                    (comments (append (or (map-elt data "comments") []) nil))
@@ -3191,7 +3394,8 @@ Returns a list of plists `(:key :annotation :type :action :target)'."
                    (verdict-ht (map-elt data "verdict"))
                    (v-state (and (hash-table-p verdict-ht) (map-elt verdict-ht "state"))))
               (push (list :key (format "review:%s" name)
-                          :annotation (format "[review] %d viewed  %d open%s%s"
+                          :annotation (format "[review] %s  %d viewed  %d open%s%s"
+                                              (if base (format "%s<-%s" (or head "worktree") base) "")
                                               viewed-n open-n
                                               (if (> draft-n 0) (format " (%d draft)" draft-n) "")
                                               (if v-state (format "  [%s]" v-state) ""))
