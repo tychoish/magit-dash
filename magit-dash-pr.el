@@ -3646,6 +3646,101 @@ never selects a PR.  When NO-FETCH is non-nil, avoid GitHub lookups."
                         (magit-dash-pr--fetch-pr slug number repo-dir)))))
            (lambda () (magit-dash-pr--match-worktree-to-pr wt prs))))))
 
+(cl-defun magit-dash-pr--discover-worktrees
+    (repo-dir &key slug (with-prs t) prs (no-fetch nil)
+              (include-main nil) (include-missing nil)
+              (check-dirty t) (check-git-merged nil)
+              (ignore-pr-errors nil))
+  "Discover git worktrees of REPO-DIR and match them to pull requests.
+Returns a list of plists, one per selected worktree, with keys
+`:worktree', `:wt', `:repo-dir', `:slug', `:branch', `:head',
+`:is-main', `:exists', `:dirty', `:pr', `:pr-number', `:pr-state',
+and `:pr-merged'.
+
+SLUG overrides the GitHub `owner/name' slug.  When WITH-PRS is nil,
+no PR lookups or matching are performed.  PRS may supply pre-fetched
+PR alists.  NO-FETCH avoids per-worktree GitHub fallbacks.
+INCLUDE-MAIN and INCLUDE-MISSING control whether the main checkout
+and non-existent worktree directories are retained.  CHECK-DIRTY
+populates `:dirty' via `magit-dash-worktree-dirty-many';
+CHECK-GIT-MERGED populates `:pr-merged' for branches merged into the
+default branch; IGNORE-PR-ERRORS suppresses PR fetch errors."
+  (let* ((repo-dir (expand-file-name repo-dir))
+         (slug (or slug
+                   (ignore-errors
+                     (let ((default-directory repo-dir))
+                       (magit-dash-pr-dashboard--current-repo-slug)))
+                   (file-name-nondirectory (directory-file-name repo-dir))))
+         (all-wts (magit-dash-pr--git-worktrees repo-dir))
+         (selected
+          (seq-keep
+           (lambda (wt)
+             (when-let* ((wt-path (alist-get 'path wt)))
+               (let ((main-p (magit-dash-pr--path-equal-p wt-path repo-dir))
+                     (exists-p (file-directory-p wt-path)))
+                 (when (and (or include-main (not main-p))
+                            (or include-missing exists-p))
+                   (list :wt wt
+                         :path wt-path
+                         :main-p main-p
+                         :exists-p exists-p)))))
+           all-wts))
+         (prs (when with-prs
+                (or prs
+                    (if ignore-pr-errors
+                        (ignore-errors (magit-dash-pr--fetch-repo-prs slug "all" repo-dir))
+                      (magit-dash-pr--fetch-repo-prs slug "all" repo-dir)))))
+         (dirty-alist
+          (when check-dirty
+            (magit-dash-worktree-dirty-many
+             (seq-keep (lambda (item)
+                         (unless (plist-get item :main-p)
+                           (plist-get item :path)))
+                       selected))))
+         (git-merged
+          (when-let* ((check-git-merged)
+                      (def-branch (ignore-errors
+                                    (let ((default-directory repo-dir))
+                                      (magit-dash-gh--default-branch)))))
+            (magit-dash-gh--git-merged-branches def-branch repo-dir))))
+    (seq-map
+     (lambda (item)
+       (let* ((wt (plist-get item :wt))
+              (wt-path (plist-get item :path))
+              (main-p (plist-get item :main-p))
+              (exists-p (plist-get item :exists-p))
+              (wt-branch (alist-get 'branch wt))
+              (wt-head (alist-get 'head wt))
+              (dirty (and check-dirty (not main-p)
+                          (not (null (cdr (assoc wt-path dirty-alist))))))
+              (matched-pr (and with-prs (not main-p)
+                               (or prs (not no-fetch))
+                               (magit-dash-pr--match-worktree-corroborated
+                                wt prs slug repo-dir no-fetch)))
+              (pr-num (and matched-pr (map-elt matched-pr 'number)))
+              (pr-state (and matched-pr (map-elt matched-pr 'state)))
+              (pr-merged
+               (or (and matched-pr
+                        (if no-fetch
+                            (magit-dash-pr--pr-merged-p matched-pr)
+                          (magit-dash-pr--pr-merged-p matched-pr slug pr-num repo-dir)))
+                   (and check-git-merged wt-branch git-merged
+                        (not (null (member wt-branch git-merged)))))))
+         (list :worktree wt-path
+               :wt wt
+               :repo-dir repo-dir
+               :slug slug
+               :branch wt-branch
+               :head wt-head
+               :is-main main-p
+               :exists exists-p
+               :dirty dirty
+               :pr matched-pr
+               :pr-number pr-num
+               :pr-state pr-state
+               :pr-merged pr-merged)))
+     selected)))
+
 (defun magit-dash-pr--find-corroborated-worktree (repo-dir number pr &optional repo-slug preferred-name)
   "Return the git worktree alist for PR (NUMBER) in REPO-DIR, or nil.
 Uses `magit-dash-pr--find-existing-worktree', then requires that the path be
