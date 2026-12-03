@@ -47,6 +47,7 @@
 (declare-function magit-dash-repo-path "magit-dash")
 (declare-function magit-dash-repo-repo "magit-dash")
 (declare-function magit-dash-repo-worktree "magit-dash")
+(declare-function magit-dash-pr--discover-worktrees "magit-dash-pr")
 (defvar magit-dash-repo-list)
 
 ;;;; Service definition
@@ -129,10 +130,6 @@
 
 ;;;; Tool 1: manage_worktrees
 
-(defun magit-dash-mcp--same-dir-p (a b)
-  "Return non-nil when directories A and B are the same, resolving symlinks."
-  (magit-dash-pr--path-equal-p a b))
-
 (defun magit-dash-mcp--resolve-worktree-path (repo-dir path)
   "Resolve PATH to a worktree directory under REPO-DIR.
 Absolute (or ~) paths are expanded as is; short names such as \"foo\"
@@ -183,46 +180,30 @@ or `pr_number' (.wt/pr-<n>)."
          (repo-slug (or (magit-dash-mcp--resolve-repo-slug repo repo-dir) repo)))
     (pcase action
       ("list"
-       (let* ((all-wts (magit-dash-gh--git-worktrees repo-dir))
-              (prs (and (or (not (plist-member args :with_prs))
-                            (not (memq (plist-get args :with_prs) '(nil :false :json-false))))
-                        (ignore-errors (magit-dash-pr--fetch-repo-prs repo-slug "all" repo-dir))))
-              (dirty-alist (magit-dash-worktree-dirty-many
-                            (delq nil
-                                  (mapcar (lambda (wt)
-                                            (let ((p (alist-get 'path wt)))
-                                              (and p (not (magit-dash-mcp--same-dir-p p repo-dir)) p)))
-                                          all-wts))))
-              (def-branch (ignore-errors (let ((default-directory repo-dir))
-                                           (magit-dash-gh--default-branch))))
-              (git-merged (when def-branch
-                            (magit-dash-gh--git-merged-branches def-branch repo-dir)))
+       (let* ((with-prs (or (not (plist-member args :with_prs))
+                            (not (memq (plist-get args :with_prs) '(nil :false :json-false)))))
+              (entries (magit-dash-pr--discover-worktrees
+                        repo-dir
+                        :slug repo-slug
+                        :with-prs with-prs
+                        :no-fetch t
+                        :include-main t
+                        :include-missing t
+                        :check-dirty t
+                        :check-git-merged t
+                        :ignore-pr-errors t))
               (items
                (seq-map
-                (lambda (wt)
-                  (let* ((wt-path (alist-get 'path wt))
-                         (wt-branch (alist-get 'branch wt))
-                         (wt-head (alist-get 'head wt))
-                         (main-p (magit-dash-mcp--same-dir-p wt-path repo-dir))
-                         (dirty (and (not main-p) (cdr (assoc wt-path dirty-alist))))
-                         (matched-pr (and prs (not main-p)
-                                          (magit-dash-pr--match-worktree-corroborated
-                                           wt prs repo-slug repo-dir t)))
-                         (pr-num (and matched-pr (map-elt matched-pr 'number)))
-                         (pr-state (and matched-pr (map-elt matched-pr 'state)))
-                         (pr-merged (or (and matched-pr
-                                             (magit-dash-pr--pr-merged-p matched-pr repo-slug pr-num repo-dir))
-                                        (and wt-branch git-merged
-                                             (not (null (member wt-branch git-merged)))))))
-                    (list :path wt-path
-                          :branch (or wt-branch :null)
-                          :head (or wt-head :null)
-                          :is_main (if main-p t :false)
-                          :dirty (if dirty t :false)
-                          :pr_number (or pr-num :null)
-                          :pr_state (or pr-state :null)
-                          :pr_merged (if pr-merged t :false))))
-                all-wts)))
+                (lambda (entry)
+                  (list :path (plist-get entry :worktree)
+                        :branch (or (plist-get entry :branch) :null)
+                        :head (or (plist-get entry :head) :null)
+                        :is_main (if (plist-get entry :is-main) t :false)
+                        :dirty (if (plist-get entry :dirty) t :false)
+                        :pr_number (or (plist-get entry :pr-number) :null)
+                        :pr_state (or (plist-get entry :pr-state) :null)
+                        :pr_merged (if (plist-get entry :pr-merged) t :false)))
+                entries)))
          (list :repo_dir repo-dir
                :action "list"
                :worktrees (vconcat items))))
