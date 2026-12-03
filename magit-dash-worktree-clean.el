@@ -31,6 +31,7 @@
 (declare-function magit-dash-pr--fetch-repo-prs "magit-dash-pr")
 (declare-function magit-dash-pr--fetch-pr "magit-dash-pr")
 (declare-function magit-dash-pr--git-worktrees "magit-dash-pr")
+(declare-function magit-dash-pr--discover-worktrees "magit-dash-pr")
 (declare-function magit-dash-pr--match-worktree-by-branch "magit-dash-pr")
 (declare-function magit-dash-pr--match-worktree-to-pr "magit-dash-pr")
 (declare-function magit-dash-pr--path-equal-p "magit-dash-pr")
@@ -101,23 +102,27 @@ ignored files that are not build output."
 
 (defun magit-dash-worktree-clean-scan (repo-dir)
   "Return plan targets for the merged or closed PR worktrees of REPO-DIR."
-  (let* ((repo-dir (expand-file-name repo-dir))
-         (slug (or (ignore-errors
-                     (let ((default-directory repo-dir))
-                       (magit-dash-pr-dashboard--current-repo-slug)))
-                   (file-name-nondirectory (directory-file-name repo-dir))))
-         (prs (magit-dash-pr--fetch-repo-prs slug "all" repo-dir)))
+  (let ((entries (magit-dash-pr--discover-worktrees
+                  repo-dir
+                  :with-prs t
+                  :no-fetch nil
+                  :include-main nil
+                  :include-missing nil
+                  :check-dirty nil
+                  :check-git-merged nil)))
     (thread-last
-      (magit-dash-pr--git-worktrees repo-dir)
-      (seq-filter (lambda (wt)
-                    (when-let* ((path (alist-get 'path wt)))
-                      (and (file-directory-p path)
-                           (not (magit-dash-pr--path-equal-p path repo-dir))))))
-      (seq-keep (lambda (wt)
-                  (when-let* ((pr (magit-dash-worktree-clean--match wt prs slug repo-dir))
-                              (state (magit-dash-worktree-clean--closed-state
-                                      pr slug (map-elt pr 'number) repo-dir)))
-                    (magit-dash-worktree-clean--target wt pr state slug repo-dir))))
+      entries
+      (seq-keep (lambda (entry)
+                  (when-let* ((pr (plist-get entry :pr))
+                              (slug (plist-get entry :slug))
+                              (state (cond
+                                      ((plist-get entry :pr-merged) "merged")
+                                      ((equal (upcase (or (plist-get entry :pr-state) ""))
+                                              "CLOSED")
+                                       "closed"))))
+                    (magit-dash-worktree-clean--target
+                     (plist-get entry :wt) pr state slug
+                     (plist-get entry :repo-dir)))))
       (magit-dash-worktree-clean--mark-dirty))))
 
 (defun magit-dash-worktree-clean-entry-target (entry)
