@@ -39,6 +39,10 @@ Written by =magit-dash-review-json-transcode-thread= and =magit-dash-review-json
 - Per comment: =gh_thread_id=, =gh_comment_id=, =gh_resolved=, =origin=. =gh_comment_id= is a string and may be ="" when the first comment has no id; replies carry it once published.
 - =origin= values written by the code: =github= (transcoded or submitted threads), =agent= (agent-created comments), =code-review= (comments imported from code-review). =local= is only /read/ by =--merge-json= (to retain a thread); the code does not currently write it, so treat it as reserved for locally authored threads.
 
+** A PR named by another tool
+
+A review file written by another tool names its PR under a top-level =pull_request= object: =provider=, =repo=, =number=, =url=, =head_oid=, =base_oid=, =synced_at=, and also =review_decision= and =threads_complete=, which magit-dash does not use. On read (=magit-dash-review-json--adopt-pull-request=) the keys magit-dash knows are copied into =magit_dash=, where a key =magit_dash= already has wins. The =pull_request= object stays in the file.
+
 * Extension keys
 
 All optional.
