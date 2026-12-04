@@ -385,16 +385,45 @@ repo is not (car PR-KEY)."
 
 ;;; File I/O and small helpers
 
+(defconst magit-dash-review-json--pull-request-keys
+  '("provider" "repo" "number" "url" "head_oid" "base_oid" "synced_at")
+  "Keys of a review file's \"pull_request\" object that magit-dash also keeps.
+The \"magit_dash\" object holds them too, as that is where the rest of this
+package reads them.")
+
+(defun magit-dash-review-json--adopt-pull-request (data)
+  "Fill DATA's \"magit_dash\" object from its \"pull_request\" object; return DATA.
+A review file written by another tool names the PR under \"pull_request\".
+A key the \"magit_dash\" object already has wins, so a file magit-dash wrote
+is unchanged.  The \"pull_request\" object stays in DATA."
+  (when-let* (((hash-table-p data))
+              (pr (map-elt data "pull_request"))
+              ((hash-table-p pr)))
+    (let ((md (if (hash-table-p (map-elt data "magit_dash"))
+                  (map-elt data "magit_dash")
+                (make-hash-table :test #'equal))))
+      (seq-do (lambda (key)
+                (when (and (magit-dash-review-json--empty-p (map-elt md key))
+                           (not (magit-dash-review-json--empty-p (map-elt pr key))))
+                  (setf (map-elt md key) (map-elt pr key))))
+              magit-dash-review-json--pull-request-keys)
+      (when (> (hash-table-count md) 0)
+        (setf (map-elt data "magit_dash") md))))
+  data)
+
 (defun magit-dash-review-json--parse-file (file)
-  "Parse FILE as UTF-8 JSON into a hash table."
+  "Parse FILE as UTF-8 JSON into a hash table.
+A \"pull_request\" object is adopted into \"magit_dash\"; see
+`magit-dash-review-json--adopt-pull-request'."
   (with-temp-buffer
     (let ((coding-system-for-read 'utf-8))
       (insert-file-contents file))
-    (json-parse-string (buffer-string)
-                       :object-type 'hash-table
-                       :array-type 'array
-                       :null-object nil
-                       :false-object :false)))
+    (magit-dash-review-json--adopt-pull-request
+     (json-parse-string (buffer-string)
+                        :object-type 'hash-table
+                        :array-type 'array
+                        :null-object nil
+                        :false-object :false))))
 
 (define-error 'magit-dash-review-json-conflict
               "Review file changed on disk since it was read")

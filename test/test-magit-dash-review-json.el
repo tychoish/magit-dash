@@ -1524,3 +1524,50 @@
 
 (provide 'test-magit-dash-review-json)
 ;;; test-magit-dash-review-json.el ends here
+
+;;; A PR named under "pull_request" by another tool
+
+(defun magit-dash-review-json-test/read-string (json)
+  "Parse the review file JSON through `magit-dash-review-json-read-file'."
+  (let ((file (make-temp-file "mdrj-pr" nil ".json")))
+    (unwind-protect
+        (progn (with-temp-file file (insert json))
+               (magit-dash-review-json-read-file file))
+      (delete-file file))))
+
+(ert-deftest magit-dash-review-json/adopts-pull-request-object ()
+  "A file that names its PR under \"pull_request\" gets the magit_dash keys."
+  (let* ((data (magit-dash-review-json-test/read-string
+                "{\"format\":\"diff-review/1\",\"comments\":[],
+                  \"pull_request\":{\"provider\":\"github\",\"repo\":\"o/r\",\"number\":7,
+                                     \"url\":\"https://github.com/o/r/pull/7\",
+                                     \"head_oid\":\"abc\",\"base_oid\":\"def\",
+                                     \"synced_at\":\"2026-12-04T13:00:00-05:00\",
+                                     \"review_decision\":\"APPROVED\"}}"))
+         (md (map-elt data "magit_dash")))
+    (should (hash-table-p md))
+    (should (equal (map-elt md "repo") "o/r"))
+    (should (equal (map-elt md "number") 7))
+    (should (equal (map-elt md "head_oid") "abc"))
+    (should (equal (map-elt md "base_oid") "def"))
+    (should (equal (map-elt md "provider") "github"))
+    (should-not (map-elt md "review_decision"))
+    (should (hash-table-p (map-elt data "pull_request")))))
+
+(ert-deftest magit-dash-review-json/adoption-keeps-magit-dash-values ()
+  "A key the magit_dash object already has wins over the pull_request one."
+  (let* ((data (magit-dash-review-json-test/read-string
+                "{\"format\":\"diff-review/1\",\"comments\":[],
+                  \"magit_dash\":{\"repo\":\"mine/r\",\"worktree\":\"/wt/\"},
+                  \"pull_request\":{\"repo\":\"theirs/r\",\"head_oid\":\"abc\"}}"))
+         (md (map-elt data "magit_dash")))
+    (should (equal (map-elt md "repo") "mine/r"))
+    (should (equal (map-elt md "worktree") "/wt/"))
+    (should (equal (map-elt md "head_oid") "abc"))))
+
+(ert-deftest magit-dash-review-json/no-pull-request-object-changes-nothing ()
+  "A file with no pull_request object gets no magit_dash object."
+  (let ((data (magit-dash-review-json-test/read-string
+               "{\"format\":\"diff-review/1\",\"comments\":[]}")))
+    (should-not (map-elt data "magit_dash"))))
+
