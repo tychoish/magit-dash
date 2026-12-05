@@ -13,6 +13,7 @@
 (require 'magit-dash-gh)
 (require 'magit-dash-chain)
 (require 'magit-dash-mcp)
+(add-to-list 'load-path (file-name-directory (or load-file-name buffer-file-name)))
 (require 'test-helper)
 
 (defmacro magit-dash-worktree-safety--with-wt (vars &rest body)

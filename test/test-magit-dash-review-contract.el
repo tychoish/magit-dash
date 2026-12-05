@@ -12,6 +12,7 @@
 (require 'map)
 (require 'seq)
 (require 'magit-dash-review)
+(add-to-list 'load-path (file-name-directory (or load-file-name buffer-file-name)))
 (require 'test-helper)
 
 (defconst magit-dash-review-contract/fixture-dir

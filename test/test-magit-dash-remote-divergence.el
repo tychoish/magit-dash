@@ -9,6 +9,7 @@
 (require 'cl-lib)
 (require 'map)
 (require 'magit-dash)
+(add-to-list 'load-path (file-name-directory (or load-file-name buffer-file-name)))
 (require 'test-helper)
 
 (defmacro magit-dash-remote-test--with-repo (&rest body)
