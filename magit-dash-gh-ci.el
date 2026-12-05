@@ -76,13 +76,14 @@
 (defun magit-dash-gh-ci--parse-runs (runs &optional target-sha)
   "Return a CI status plist summarising RUNS (list of alists from gh run list).
 When TARGET-SHA is provided, prefer runs matching TARGET-SHA.
-Otherwise, only runs for the newest commit (by `headSha') are considered, since a commit
-triggers several workflows and the newest run alone may be a passing one while
-another workflow failed.  The overall :conclusion is \"failure\" if any such
-run failed, else :status is \"in_progress\" if any is still running, else the
-newest run's result.  A cancelled run superseded by a newer run of the same
-workflow on the same commit is ignored.  :run-id and :url point at the first failing run when
-there is one.  Returns nil when RUNS is nil or empty."
+Otherwise, only runs for the newest commit (by `headSha') are considered,
+since a commit triggers several workflows and the newest run alone may be a
+passing one while another workflow failed.  The overall :conclusion is
+\"failure\" if any such run failed, else :status is \"in_progress\" if any is
+still running, else the newest run's result.  A cancelled run superseded by a
+newer run of the same workflow on the same commit is ignored.  :run-id and
+:url point at the first failing run when there is one.  Returns nil when RUNS
+is nil or empty."
   (when runs
     (let* ((matched-sha (when (and target-sha (stringp target-sha))
                           (seq-some (lambda (r)
@@ -431,7 +432,7 @@ Caches the result as :ci-status in the shared magit-dash-gh cache."
 
 ;;;###autoload
 (defun magit-dash-gh-ci-fetch-batch (repos &rest args)
-  "Fetch CI status for REPOS using GraphQL batching or `gen-run-async' with bounded concurrency.
+  "Fetch CI status for REPOS by GraphQL batching or `gen-run-async'.
 Concurrency is bounded by `magit-dash-max-concurrent-ci-jobs'.
 ARGS may contain an optional positional ON-DONE callback or keyword arguments:
   :on-done FUNCTION
@@ -580,7 +581,8 @@ Returns the tail of the log up to TAIL-LINES (capped at 200)."
 
 (defun magit-dash-gh-ci-pr-failures (slug number &optional tail-lines dir)
   "Fetch failing checks and failed-step log tail for PR NUMBER in SLUG.
-Returns a plist with :repo :number :untrusted :failing_checks :run_id :log_tail :log_lines."
+Returns a plist with :repo :number :untrusted :failing_checks :run_id
+:log_tail :log_lines."
   (let* ((cap-lines (min (or tail-lines 100) 200))
          (pr-json (pcase-let* ((`(,code . ,output)
                                 (magit-dash-gh--call-process
@@ -814,7 +816,8 @@ Missing expected checks never pass vacuously."
           :observed-at now)))
 
 (defun magit-dash-gh-ci--gh-api-json (args dir)
-  "Run `gh api' with ARGS in DIR and return (:ok BOOL :data OBJ :error STR :rate-limited BOOL)."
+  "Run `gh api' with ARGS in DIR.
+Return (:ok BOOL :data OBJ :error STR :rate-limited BOOL)."
   (pcase-let* ((`(,code . ,output)
                 (magit-dash-gh--call-process (cons "api" args) (or dir default-directory))))
     (cond

@@ -409,7 +409,8 @@ If the template uses `%s' positional format specifiers, `format' is used."
   "chore: initial auto-commit in novel repo %r [%h:%i, %s]"
   "Commit message template for auto-commit on novel repositories.
 Used when a repository has no prior commits (unborn HEAD).
-Supports the same format specifiers as `magit-dash-auto-commit-message-template'."
+Supports the same format specifiers as
+`magit-dash-auto-commit-message-template'."
   :type 'string
   :group 'magit-dash)
 
@@ -448,7 +449,8 @@ Supports the same format specifiers as `magit-dash-auto-commit-message-template'
   "Overlay used to gray out the dashboard buffer during refresh.")
 
 (defvar-local magit-dash--stale-entries nil
-  "Saved copy of `tabulated-list-entries' before refresh for reverting on cancellation.")
+  "Saved copy of `tabulated-list-entries' taken before a refresh.
+It reverts the list when the refresh is cancelled.")
 
 (defface magit-dash-dim-overlay
   '((((class color) (min-colors 88) (background dark))
@@ -630,7 +632,8 @@ Keyword arguments:
   :auto-fetch     non-nil — run git fetch --all during auto-sync.
   :auto-pull      non-nil — run git pull during auto-sync (implies fetch).
                   Respects :sync-branches.
-  :auto-commit    nil | t | STRING | FUNCTION — stage and commit dirty working tree.
+  :auto-commit    nil | t | STRING | FUNCTION — stage and commit the dirty
+                  working tree.
                   When STRING, specifies a commit message template (see
                   `magit-dash-auto-commit-message-template').
                   FUNCTION receives the repo struct and returns a commit
@@ -665,7 +668,8 @@ Keyword arguments:
                   explicit :hooks also passed.
   :sync-branches  list of branch names on which auto-pull and auto-push are
                   permitted; nil means any branch.
-  :tags           list or atom of symbols or strings for filtering in the dashboard.
+  :tags           list or atom of symbols or strings for filtering in the
+                  dashboard.
   :tag            alias / singular form of :tags.
   :label          alias for :tags.
   :labels         alias for :tags.
@@ -1624,7 +1628,8 @@ in detached HEAD state."
              (member conclusion '("failure" "timed_out" "startup_failure"))))))
 
 (defun magit-dash--repo-pending-status-p (repo)
-  "Return non-nil if REPO has pending status items (dirty, untracked, ahead, or behind)."
+  "Return non-nil if REPO has pending status items.
+These are dirty, untracked, ahead, or behind."
   (let* ((stats (or (magit-dash--get-stats-fast repo)
                     (and (fboundp 'magit-dash-gh--cache-get)
                          (magit-dash-gh--cache-get (magit-dash-repo-path repo) :stats))))
@@ -2082,7 +2087,8 @@ When ERROR-TEXT is non-nil it is appended to the message."
     (message "magit-dash: %s %s → %s%s" name operation (symbol-name status) detail)))
 
 (defun magit-dash--live-dash-buffers ()
-  "Return all live buffers that are in `magit-dash-mode' or named `magit-dash-buffer-name'."
+  "Return all live buffers that are in `magit-dash-mode'
+or named `magit-dash-buffer-name'."
   (let ((default-buf (get-buffer magit-dash-buffer-name)))
     (delete-dups
      (delq nil
@@ -2491,7 +2497,8 @@ Name and Branch widths are computed dynamically in `magit-dash--build-format'.")
   "Session table mapping expanded repo path strings to worktree visibility boolean.")
 
 (defvar magit-dash--repo-submodules-visibility (make-hash-table :test #'equal)
-  "Session table mapping expanded repo path strings to submodule visibility boolean.")
+  "Session table mapping an expanded repo path to its submodule visibility.
+The value is a boolean.")
 
 (defun magit-dash--repo-show-worktrees-p (repo)
   "Return non-nil if auto-discovered worktrees should be shown for REPO."
@@ -2540,7 +2547,8 @@ Name and Branch widths are computed dynamically in `magit-dash--build-format'.")
 
 (defun magit-dash-toggle-worktrees (&optional repo)
   "Toggle visibility of worktrees for REPO (defaults to repo at point).
-When point is not on a repository, prompts for one using `annotated-completing-read'."
+When point is not on a repository, prompts for one using
+`annotated-completing-read'."
   (interactive)
   (let* ((target
           (cond
@@ -2578,7 +2586,8 @@ When point is not on a repository, prompts for one using `annotated-completing-r
 
 (defun magit-dash-toggle-submodules (&optional repo)
   "Toggle visibility of submodules for REPO (defaults to repo at point).
-When point is not on a repository, prompts for one using `annotated-completing-read'."
+When point is not on a repository, prompts for one using
+`annotated-completing-read'."
   (interactive)
   (let* ((target
           (cond
@@ -3018,7 +3027,8 @@ right-aligned."
   "Keymap for `magit-dash-mode'.")
 
 (defvar-local magit-dash--tag-filter nil
-  "When non-nil, a symbol or list of symbols: only repos tagged with these are shown.")
+  "When non-nil, a symbol or list of symbols: only repos tagged with
+these are shown.")
 
 (defvar-local magit-dash--predicate-filter nil
   "When non-nil, a filter predicate for repositories shown in the dashboard.

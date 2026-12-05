@@ -85,7 +85,8 @@
 ;;;; Repository and PR resolution helpers
 
 (defun magit-dash-mcp--resolve-repo-dir (repo)
-  "Resolve REPO (a local path, `owner/name' slug, or registered repo name) to an absolute path."
+  "Resolve REPO to an absolute path.
+REPO is a local path, an `owner/name' slug, or a registered repo name."
   (unless (and (stringp repo) (not (string-empty-p (string-trim repo))))
     (error "Repository argument `repo' is required"))
   (let* ((trimmed (string-trim repo))

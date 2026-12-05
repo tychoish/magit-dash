@@ -301,10 +301,10 @@ of other buffers."
     map))
 
 (define-derived-mode magit-dash-actionable-mode magit-dash-mode "Dash Actions"
-  "Overlay and filtering of `magit-dash-repos' list view for actionable repositories.
-Shows repositories needing attention (uncommitted changes, unpushed or unpulled
-commits, and pull requests needing author feedback), displaying the Updated timestamp
-column and omitting Type, Sync, and Why columns."
+  "Overlay and filtering of `magit-dash-repos' list view for actionable repos.
+Shows repositories needing attention (uncommitted changes, unpushed or
+unpulled commits, and pull requests needing author feedback), displaying the
+Updated timestamp column and omitting Type, Sync, and Why columns."
   (setq-local magit-dash-columns
               '((org . nil) (name . t) (branch . t) (fetched . nil)
                 (updated . t) (ci . t) (status . t)

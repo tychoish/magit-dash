@@ -1063,8 +1063,8 @@ then overlays code-review's cr_id, remote_id and status onto matching
 threads (never overwriting local values), appends code-review comments
 with no match, and fills missing code_review keys and the magit_dash repo
 and number from PR-KEY, so the result can be imported.  Never mutates the
-source table.  A local draft without an id is stamped one (from its content), and one
-without a cr_id gets the deterministic
+source table.  A local draft without an id is stamped one (from its
+content), and one without a cr_id gets the deterministic
 `magit-dash-review-json-draft-id' (and status draft), so import stores it
 under that id and a second export is identical.  The verdict comes from the
 file; code-review's pending verdict fills it only when the file has none.

@@ -40,7 +40,8 @@
   "Alist of (REVIEW-FILE . UPDATES-LIST) accumulated during a batch driver run.")
 
 (defvar magit-dash-review-hitl-dispatch-function nil
-  "Optional override function `(lambda (plan findings))' for `send-to-agent' batch dispatch.")
+  "Optional override function `(lambda (plan findings))'.
+It replaces the `send-to-agent' batch dispatch.")
 
 ;;; Target Sanitization and Resolution
 
@@ -334,7 +335,8 @@ JSON updates or outbound `send-to-agent' findings in a single batch."
      (t (or (plist-get target :body) "")))))
 
 (defun magit-dash-review-hitl--target-to-comment-ht (target status-str body)
-  "Construct a diff-review/1 comment hash table from TARGET with STATUS-STR and BODY."
+  "Construct a diff-review/1 comment hash table from TARGET.
+STATUS-STR and BODY fill its status and body."
   (let* ((ht (make-hash-table :test #'equal))
          (path (plist-get target :path))
          (line (plist-get target :line))
@@ -365,7 +367,8 @@ JSON updates or outbound `send-to-agent' findings in a single batch."
     ht))
 
 (defun magit-dash-review-hitl--queue-json-update (review-file update-plist)
-  "Queue UPDATE-PLIST for REVIEW-FILE in `magit-dash-review-hitl--batch-json-updates'."
+  "Queue UPDATE-PLIST for REVIEW-FILE.
+The queue is `magit-dash-review-hitl--batch-json-updates'."
   (let ((cell (assoc review-file magit-dash-review-hitl--batch-json-updates)))
     (if cell
         (push update-plist (cdr cell))

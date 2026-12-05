@@ -561,7 +561,8 @@ An empty or truncated (>= max-prs) list is never trusted."
     (dolist (e entries) (set-marker (cdr e) nil))))
 
 (defun magit-dash-pr-status-org--edit-file (file fn)
-  "Call FN in an Org buffer holding FILE's content, then write the result back atomically."
+  "Call FN in an Org buffer holding FILE's content.
+Then write the result back atomically."
   (let* ((file (expand-file-name file))
          (target (file-truename file))
          (visiting (or (find-buffer-visiting file) (find-buffer-visiting target)))
@@ -689,7 +690,8 @@ CALLBACK, when supplied, is called as (CALLBACK FILE-OR-NIL STATUS)."
 ;;;###autoload
 (defun magit-dash-pr-status-start-timer (&optional interval)
   "Start (or restart) the periodic PR status sync timer.
-INTERVAL is the seconds between runs (default `magit-dash-pr-status-timer-interval')."
+INTERVAL is the seconds between runs (default
+`magit-dash-pr-status-timer-interval')."
   (interactive)
   (magit-dash-pr-status-stop-timer)
   (let ((secs (or interval magit-dash-pr-status-timer-interval)))

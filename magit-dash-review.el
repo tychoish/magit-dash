@@ -512,7 +512,8 @@ included.  Each finding is returned as a plist with keys:
 When RESOLVE is non-nil, or when RESOLVE is nil and
 `magit-dash-review-agent-auto-resolve' is non-nil, also marks the thread
 resolved and sets its `local_resolved' intent marker.  A buffer visiting
-FILE with unsaved edits is not refreshed.  Returns the updated comment hash table."
+FILE with unsaved edits is not refreshed.  Returns the updated comment
+hash table."
   (let* ((file (expand-file-name review-file))
          (should-resolve (if (null resolve)
                              magit-dash-review-agent-auto-resolve
@@ -2147,7 +2148,8 @@ it."
 
 (defun magit-dash-review--cr-survey (file)
   "Look at the pending record of FILE under the lock and return what GitHub has.
-Return (:entries ENTRIES :found RECONCILE-RESULT-OR-NIL :verdict V :signature S).
+Return (:entries ENTRIES :found RECONCILE-RESULT-OR-NIL :verdict V
+:signature S).
 Blocks on the lookup.  The lock is released before returning, so that nothing
 interactive happens while it is held."
   (let ((lock (magit-dash-review--cr-lock file)))
@@ -2503,7 +2505,8 @@ event), because a second review with the same summary would be a duplicate."
       (setf (map-elt run 'api-event) nil))))
 
 (defun magit-dash-review--cr-send (file plan run)
-  "Send what is left of PLAN (see RUN) through `code-review-api-submit' and settle it.
+  "Send what is left of PLAN (see RUN) through `code-review-api-submit'.
+Then settle it.
 Writes `submit_pending' first (after a baseline snapshot: no snapshot, no
 send), stamps each acknowledged item as it is acknowledged, replays failed
 stamps from the result, stamps the verdict last, reconciles uncertain failures
@@ -3062,7 +3065,8 @@ GROUPING is `per-file' (default: one queue item per file) or `per-thread'."
   "Send unresolved findings from REVIEW-FILE to `agent-shell'.
 MODE is one of:
   `workflow'     (default) — dispatch `diff-review-remediate' via ASW
-  `hitl'         (C-u)     — stage findings in `hitl-plan' (`code-review' domain)
+  `hitl'         (C-u)     — stage findings in `hitl-plan'
+                           (`code-review' domain)
   `asq-per-file' (C-u C-u) — enqueue one ASQ work item per file."
   (interactive
    (list (cond
@@ -3145,7 +3149,8 @@ Uses `gptel-request' when available, falling back to `agent-shell'."
 
 ;;;###autoload
 (defun magit-dash-review-draft-test (&optional comment-id review-file)
-  "Dispatch a DRAFT-NOT-PUSH regression test authoring task for COMMENT-ID or hunk at point."
+  "Dispatch a DRAFT-NOT-PUSH regression test authoring task.
+The task is for COMMENT-ID or the hunk at point."
   (interactive)
   (let* ((ctx (magit-dash-review-current-hunk))
          (rf (expand-file-name
@@ -3221,7 +3226,8 @@ Uses `gptel-request' when available, falling back to `agent-shell'."
 
 ;;;###autoload
 (defun magit-dash-review-project-ears-criteria (review-file &optional criteria-list local-comments)
-  "Project EARS CRITERIA-LIST and LOCAL-COMMENTS from `code-review' into REVIEW-FILE.
+  "Project EARS CRITERIA-LIST and LOCAL-COMMENTS into REVIEW-FILE.
+They come from `code-review'.
 Stores criteria metadata under `\"ears_criteria\"' and updates or inserts a
 review-wide summary comment thread (`id: \"ears-criteria\"')."
   (let* ((file (expand-file-name review-file))
