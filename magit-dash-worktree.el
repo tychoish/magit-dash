@@ -520,18 +520,30 @@ modified, staged or untracked files, and also when git fails.  All the
     (seq-do (lambda (path)
               (if (not (and path (file-directory-p path)))
                   (push (cons path nil) results)
-                (push (cons path (make-process
-                                  :name "magit-dash-dirty"
-                                  :buffer (generate-new-buffer " *magit-dash-dirty*" t)
-                                  :command (append (list "git" "-C" (expand-file-name path))
-                                                   magit-dash-worktree--status-args)
-                                  :connection-type 'pipe :noquery t :sentinel #'ignore))
+                (push (cons path
+                            (make-process
+                             :name "magit-dash-dirty"
+                             :buffer (generate-new-buffer " *magit-dash-dirty*" t)
+                             :command (append (list "git" "-C" (expand-file-name path))
+                                              magit-dash-worktree--status-args)
+                             :connection-type 'pipe :noquery t
+                             :sentinel (lambda (proc _event)
+                                         (when (memq (process-status proc) '(exit signal))
+                                           (process-put proc 'magit-dash-dirty-done t)))))
                       procs)))
             paths)
-    (while (seq-some #'process-live-p (seq-map #'cdr procs))
-      (accept-process-output nil 0.005))
+    (while-let ((pending (seq-some (lambda (entry)
+                                     (let ((proc (cdr entry)))
+                                       (unless (process-get proc 'magit-dash-dirty-done)
+                                         (while (accept-process-output proc 0 nil t))
+                                         (unless (process-get proc 'magit-dash-dirty-done)
+                                           (when (process-live-p proc)
+                                             proc)))))
+                                   procs)))
+      (accept-process-output pending 0.005))
     (seq-do (lambda (entry)
               (let ((proc (cdr entry)))
+                (while (accept-process-output proc 0 nil t))
                 (push (cons (car entry)
                             (or (not (zerop (process-exit-status proc)))
                                 (with-current-buffer (process-buffer proc)

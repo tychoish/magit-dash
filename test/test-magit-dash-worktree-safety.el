@@ -79,6 +79,21 @@ worktree gets an up-to-date origin/BRANCH unless the body undoes it.  Run BODY."
     (should (cdr (car (magit-dash-worktree-dirty-many (list wt)))))
     (should (magit-dash-chain--dirty-p wt))))
 
+(ert-deftest magit-dash-worktree-safety/dirty-many-drains-fast-exit ()
+  "Output is read when git exits before the wait loop sees `process-live-p'."
+  (magit-dash-worktree-safety--with-wt (_repo wt)
+    (magit-dash-worktree-safety--write wt "notes.txt")
+    (let ((real-make-process (symbol-function 'make-process)))
+      (cl-letf (((symbol-function 'make-process)
+                 (lambda (&rest args)
+                   (let ((proc (apply real-make-process args))
+                         (deadline (+ (float-time) 1.0)))
+                     ;; Busy-wait without reading process output until SIGCHLD
+                     ;; clears `process-live-p' while pipe data is still unread.
+                     (while (and (process-live-p proc) (< (float-time) deadline)))
+                     proc))))
+        (should (cdr (car (magit-dash-worktree-dirty-many (list wt)))))))))
+
 (ert-deftest magit-dash-worktree-safety/assume-unchanged-and-skip-worktree-are-risks ()
   (magit-dash-worktree-safety--with-wt (repo wt)
     (should-not (magit-dash-worktree-risks wt))
