@@ -2550,8 +2550,7 @@ When point is not on a repository, prompts for one using `annotated-completing-r
            (t
             (let* ((candidates
                     (seq-map (lambda (r)
-                               (let* ((path (magit-dash-repo-path r))
-                                      (status (if (magit-dash--repo-show-worktrees-p r)
+                               (let* ((status (if (magit-dash--repo-show-worktrees-p r)
                                                   "[worktrees shown] "
                                                 "[worktrees hidden] "))
                                       (ann (concat status (magit-dash--repo-annotation r))))
@@ -2589,8 +2588,7 @@ When point is not on a repository, prompts for one using `annotated-completing-r
            (t
             (let* ((candidates
                     (seq-map (lambda (r)
-                               (let* ((path (magit-dash-repo-path r))
-                                      (status (if (magit-dash--repo-show-submodules-p r)
+                               (let* ((status (if (magit-dash--repo-show-submodules-p r)
                                                   "[submodules shown] "
                                                 "[submodules hidden] "))
                                       (ann (concat status (magit-dash--repo-annotation r))))
