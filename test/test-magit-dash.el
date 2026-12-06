@@ -5364,6 +5364,14 @@ The bug was that add-text-properties returns t, not the modified string."
             (should-not magit-dash--predicate-filter)))
       (kill-buffer buf))))
 
+(ert-deftest magit-dash/view-buffer-names-embed-the-view ()
+  "The default list is [all]; each named view gets its own buffer name."
+  (should (equal magit-dash-buffer-name "*magit-dash-repos[all]*"))
+  (should (equal (magit-dash-view-buffer-name "all") magit-dash-buffer-name))
+  (should (equal (magit-dash-view-buffer-name "work") "*magit-dash-repos[work]*"))
+  (should-not (equal (magit-dash-view-buffer-name "a")
+                     (magit-dash-view-buffer-name "b"))))
+
 (ert-deftest magit-dash/filter-unpushed-opens-view-buffer ()
   "magit-dash-filter-unpushed with non-nil new-buffer creates dedicated view buffer."
   (let ((view-buf nil))
@@ -5372,7 +5380,7 @@ The bug was that add-text-properties returns t, not the modified string."
                   ((symbol-function 'pop-to-buffer-same-window) #'ignore))
           (setq view-buf (magit-dash-filter-unpushed t))
           (should (buffer-live-p view-buf))
-          (should (equal (buffer-name view-buf) "*magit-dash-repos: unpushed*"))
+          (should (equal (buffer-name view-buf) "*magit-dash-repos[unpushed]*"))
           (with-current-buffer view-buf
             (should (derived-mode-p 'magit-dash-mode))
             (should (eq magit-dash--predicate-filter 'unpushed))
@@ -5400,7 +5408,7 @@ The bug was that add-text-properties returns t, not the modified string."
                     ((symbol-function 'pop-to-buffer-same-window) #'ignore))
             (setq view-buf (magit-dash-filter-marked t))
             (should (buffer-live-p view-buf))
-            (should (equal (buffer-name view-buf) "*magit-dash-repos: marked*"))
+            (should (equal (buffer-name view-buf) "*magit-dash-repos[marked]*"))
             (with-current-buffer view-buf
               (should (derived-mode-p 'magit-dash-mode))
               (should (equal magit-dash--predicate-filter '(:paths "/tmp/r1"))))))
@@ -5461,7 +5469,7 @@ The bug was that add-text-properties returns t, not the modified string."
                   ((symbol-function 'pop-to-buffer-same-window) #'ignore))
           (setq view-buf (magit-dash-group-open-view 'work))
           (should (buffer-live-p view-buf))
-          (should (equal (buffer-name view-buf) "*magit-dash-repos: work*"))
+          (should (equal (buffer-name view-buf) "*magit-dash-repos[work]*"))
           (with-current-buffer view-buf
             (should (derived-mode-p 'magit-dash-mode))
             (should (eq magit-dash--tag-filter 'work))

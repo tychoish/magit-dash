@@ -97,8 +97,24 @@
 (declare-function magit-dash-pr "magit-dash-pr")
 (declare-function magit-dash-pr-views-menu "magit-dash-pr")
 (autoload 'magit-dash-actionable-open "magit-dash-actionable" nil t)
+(autoload 'magit-dash-pr-status-sync "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-sync-here "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-visit-file "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-start-timer "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-stop-timer "magit-dash-pr-status-org" nil t)
 
-(defconst magit-dash-buffer-name "*magit-dash-repos*")
+(defconst magit-dash-default-view-name "all"
+  "View name of the unfiltered repository list buffer.")
+
+(defun magit-dash-view-buffer-name (name)
+  "Return the buffer name for a dashboard view named NAME.
+Each view has its own buffer, `*magit-dash-repos[NAME]*', so several can
+stay open at once; the unfiltered list is `*magit-dash-repos[all]*'."
+  (format "*magit-dash-repos[%s]*" name))
+
+(defconst magit-dash-buffer-name
+  (magit-dash-view-buffer-name magit-dash-default-view-name)
+  "Buffer name of the unfiltered repository list.")
 
 ;;;; Repository registry
 
@@ -2889,7 +2905,6 @@ right-aligned."
     (keymap-set m "SPC" #'magit-dash-toggle-mark)
     (keymap-set m "d"   #'magit-dash-magit-diff)
     (keymap-set m "e"   #'magit-dash-find-file)
-    (keymap-set m "o"   #'magit-dash-open-repo)
     (keymap-set m "q"   #'magit-dash-quit-window)
     (keymap-set m "?"   #'magit-dash-menu)
     (keymap-set m "!"   #'magit-dash-magit-dispatch)
@@ -2909,6 +2924,7 @@ right-aligned."
     (keymap-set m "m t" #'magit-dash-mark-by-tag)
     (keymap-set m "m u" #'magit-dash-mark-unpushed)
     (keymap-set m "m c" #'magit-dash-unmark-all)
+    (keymap-set m "m o" #'magit-dash-open-repo)
 
     ;; Fetch prefix: f
     (keymap-set m "f"   (cons "fetch" (make-sparse-keymap)))
@@ -2988,6 +3004,14 @@ right-aligned."
     (keymap-set m "a q" #'magit-dash-agent-shell-queue)
     (keymap-set m "a w" #'magit-dash-agent-shell-workflow)
     (keymap-set m "a d" #'magit-dash-dispatch-workflow)
+
+    ;; PR status Org sync prefix: o (Org)
+    (keymap-set m "o"   (cons "pr-status" (make-sparse-keymap)))
+    (keymap-set m "o s" #'magit-dash-pr-status-sync-here)
+    (keymap-set m "o o" #'magit-dash-pr-status-sync)
+    (keymap-set m "o f" #'magit-dash-pr-status-visit-file)
+    (keymap-set m "o t" #'magit-dash-pr-status-start-timer)
+    (keymap-set m "o x" #'magit-dash-pr-status-stop-timer)
 
     ;; Tag & Toggle prefix: t
     (keymap-set m "t"   (cons "tag/toggle" (make-sparse-keymap)))
@@ -4714,10 +4738,6 @@ Adds to any existing marks rather than replacing them."
              (length paths)
              (if (= (length paths) 1) "" "s"))))
 
-(defun magit-dash-view-buffer-name (name)
-  "Return the buffer name for a dashboard view named NAME."
-  (format "*magit-dash-repos: %s*" name))
-
 ;;;###autoload
 (defun magit-dash-open-view (name &optional predicate tag)
   "Open a new dashboard buffer displaying a filtered view named NAME.
@@ -4742,7 +4762,7 @@ Switches to the newly created or existing view buffer and refreshes."
 (defun magit-dash-filter-unpushed (&optional new-buffer)
   "Filter dashboard to only show repositories with unpushed commits.
 With prefix argument NEW-BUFFER (or non-nil), opens the view in a new buffer
-named `*magit-dash-repos: unpushed*'.
+named `*magit-dash-repos[unpushed]*'.
 When invoked in an already filtered buffer, toggles the filter back off."
   (interactive "P")
   (if new-buffer
@@ -4764,7 +4784,7 @@ When invoked in an already filtered buffer, toggles the filter back off."
 (defun magit-dash-filter-marked (&optional new-buffer)
   "Filter dashboard down to only currently marked repositories.
 With prefix argument NEW-BUFFER (or non-nil), opens the view in a new buffer
-named `*magit-dash-repos: marked*'.
+named `*magit-dash-repos[marked]*'.
 Signals `user-error' if no repositories are currently marked."
   (interactive "P")
   (unless (magit-dash--has-marks-p)
@@ -5631,6 +5651,7 @@ Indicates whether batch operations target all repos or marked repos."
      :transient t)
     ("mt"  "Mark by tag"     magit-dash-mark-by-tag
      :transient t)
+    ("mo"  "Open repo"       magit-dash-open-repo)
     ("mc"  "Clear marks"     magit-dash-unmark-all
      :inapt-if-not magit-dash--has-marks-p
      :transient t)
@@ -5685,6 +5706,13 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--repo-at-point-p)
     ("sb"  "Bump submodules" magit-dash-bump-submodules-menu
      :inapt-if-not magit-dash--repo-at-point-p)]
+   ["PR status (Org)"
+    ("os"  (lambda () (if (magit-dash--has-marks-p) "Sync marked" "Sync this view"))
+     magit-dash-pr-status-sync-here)
+    ("oo"  "Sync all"        magit-dash-pr-status-sync)
+    ("of"  "Visit file"      magit-dash-pr-status-visit-file)
+    ("ot"  "Start timer"     magit-dash-pr-status-start-timer)
+    ("ox"  "Stop timer"      magit-dash-pr-status-stop-timer)]
    ["Dashboard"
     ("pr"  "PR views…"       magit-dash-pr-views-menu)
     ("nt"  (lambda () (if magit-dash--tag-filter

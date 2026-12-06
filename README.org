@@ -458,6 +458,38 @@ next call reports deltas against it. Other options:
 =magit-dash-pr-status-author= (default =@me=) and
 =magit-dash-pr-status-ignored-reviewers= (default =("claude")=).
 
+** Org tracking files
+:PROPERTIES:
+:CUSTOM_ID: pr-status-org
+:END:
+=M-x magit-dash-pr-status-sync= keeps an Org file in step with your open PRs
+(summary table, one task per PR, one child item per outstanding action).
+PRs go to =magit-dash-pr-status-file= unless their repository has an entry in
+=magit-dash-pr-status-repo-files=:
+
+#+begin_src emacs-lisp
+(setq magit-dash-pr-status-file (expand-file-name "prs.org" org-directory))
+(setq magit-dash-pr-status-repo-files
+      '(("casaphq/go-monorepo" . "~/org/go-monorepo-prs.org")))
+#+end_src
+
+Each file is fingerprinted separately, so a change in one repository leaves
+the others untouched.  When a repository's last PR closes, its file's tasks
+are marked DONE.  Add every file to =org-agenda-files=, =denote-directory= or
+=orgx-bulk-mcp-allowed-files= so orgx can annotate it.  Tasks already in
+another file stay there when a repository is moved to its own file.
+
+From the repository list and the PR dashboard, =o= is the prefix (also in
+the =?= menu): =o s= syncs the files for the marked rows, else every row of the
+current view (=C-u= for the row at point only), =o o= syncs everything,
+=o f= visits the file for the row at point, and =o t= / =o x= start and stop
+the hourly timer.  (=o= used to be =magit-dash-open-repo= in the
+repository list; that is now =m o=.)  A scoped sync still writes every PR routed to a shared file,
+so a shared file is never left holding only part of its PRs.
+
+Repository list buffers are named =*magit-dash-repos[VIEW]*=, with the
+unfiltered list as =*magit-dash-repos[all]*=, so several views can stay open.
+
 * User Guides
 :PROPERTIES:
 :CUSTOM_ID: user-guides

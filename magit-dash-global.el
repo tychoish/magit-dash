@@ -24,7 +24,7 @@
 (defvar magit-dash-which-key-abbreviate-commands 'strip
   "How to abbreviate magit-dash commands in which-key.
 One of `strip', `md', or nil.")
-(defvar magit-dash-buffer-name "*magit-dash-repos*")
+(defvar magit-dash-buffer-name "*magit-dash-repos[all]*")
 (defvar magit-dash--inhibit-post-refresh-hook nil
   "Non-nil when `magit-dash--on-magit-post-refresh' is executing.")
 

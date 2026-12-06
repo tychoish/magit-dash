@@ -42,6 +42,11 @@
 (declare-function magit-dash-chain-resume "magit-dash-chain")
 (declare-function magit-dash-chain-open "magit-dash-chain")
 
+(autoload 'magit-dash-pr-status-sync "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-sync-here "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-visit-file "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-start-timer "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-stop-timer "magit-dash-pr-status-org" nil t)
 (declare-function magit-dash-pr-status-collect-all-async "magit-dash-pr-status")
 (declare-function magit-dash-pr-status-fetch-one "magit-dash-pr-status")
 (declare-function magit-toplevel "magit-git")
@@ -758,6 +763,12 @@ Uses active columns.  WIDTH is available window width; when nil,
     (keymap-set m "e"   #'magit-dash-pr-dashboard-open-eat)
     (keymap-set m "s"   #'magit-dash-pr-dashboard-open-agent-shell)
     (keymap-set m "F"   #'magit-dash-pr-dashboard-fix-ci)
+    (keymap-set m "o"   (cons "pr-status" (make-sparse-keymap)))
+    (keymap-set m "o s" #'magit-dash-pr-status-sync-here)
+    (keymap-set m "o o" #'magit-dash-pr-status-sync)
+    (keymap-set m "o f" #'magit-dash-pr-status-visit-file)
+    (keymap-set m "o t" #'magit-dash-pr-status-start-timer)
+    (keymap-set m "o x" #'magit-dash-pr-status-stop-timer)
     (keymap-set m "*"   #'magit-dash-pr-dashboard-mark-all)
     (keymap-set m "SPC"   #'magit-dash-pr-dashboard-toggle-mark)
     (keymap-set m "g"   #'magit-dash-pr-dashboard-refresh)
@@ -2831,7 +2842,7 @@ when provided."
          (orig-dir default-directory)
          (orig-win (selected-window))
          (from-dash (or (derived-mode-p 'magit-dash-mode)
-                        (string= (buffer-name orig-buf) (or (bound-and-true-p magit-dash-buffer-name) "*magit-dash-repos*"))))
+                        (string= (buffer-name orig-buf) (or (bound-and-true-p magit-dash-buffer-name) "*magit-dash-repos[all]*"))))
          (buf (get-buffer-create
                (magit-dash-pr--buffer-name
                 (when repo (list :state "open" :repo repo))))))
@@ -4416,7 +4427,16 @@ Key groups mirror `magit-dash-menu': w worktree, c CI, f filter, m mark."
     ("wh"  "Open chain plan"          magit-dash-chain-open)]
    ["CI"
     ("cf"  "Fetch CI logs"            magit-dash-pr-dashboard-fetch-ci)
-    ("cx"  "Fix branch CI"            magit-dash-pr-dashboard-fix-ci)]]
+    ("cx"  "Fix branch CI"            magit-dash-pr-dashboard-fix-ci)]
+   ["PR status (Org)"
+    ("os"  (lambda () (if (magit-dash-pr-dashboard--marked-or-at-point-entries)
+                          "Sync marked"
+                        "Sync this view"))
+     magit-dash-pr-status-sync-here)
+    ("oo"  "Sync all"                 magit-dash-pr-status-sync)
+    ("of"  "Visit file"               magit-dash-pr-status-visit-file)
+    ("ot"  "Start timer"              magit-dash-pr-status-start-timer)
+    ("ox"  "Stop timer"               magit-dash-pr-status-stop-timer)]]
   [["View & Filter"
     ("v"   "Switch view…"             magit-dash-pr-dashboard-switch-view)
     ("V"   "Open view in new buffer…" magit-dash-pr-dashboard-open-view)
