@@ -812,7 +812,7 @@ Returns \"SUCCESS\", \"FAILURE\", \"PENDING\", \"ERROR\", or nil."
    ((and (listp rollup) (keywordp (car-safe rollup)) (plist-get rollup :state))
     (upcase (format "%s" (plist-get rollup :state))))
    (t
-    (let ((items (if (vectorp rollup) (append rollup nil) rollup)))
+    (let ((items (magit-dash-gh-latest-checks rollup)))
       (if (null items)
           nil
         (let ((has-failure nil)

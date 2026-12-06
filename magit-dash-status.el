@@ -346,20 +346,22 @@ Calls CALLBACK with list of PR plists."
                         (or (plist-get obj (intern (format ":%s" key)))
                             (map-elt obj key)))
                        (t nil))))
-           (items (cond
-                   ((and (listp rollup) (consp (car-safe rollup)) (consp (car-safe (car rollup))))
-                    rollup)
-                   ((and (listp rollup) (consp (car-safe rollup)))
-                    (list rollup))
-                   ((listp rollup)
-                    (list rollup))
-                   (t nil)))
+           (items (magit-dash-gh-latest-checks
+                   (cond
+                    ((and (listp rollup) (consp (car-safe rollup)) (consp (car-safe (car rollup))))
+                     rollup)
+                    ((and (listp rollup) (consp (car-safe rollup)))
+                     (list rollup))
+                    ((listp rollup)
+                     (list rollup))
+                    (t nil))))
+           (present (lambda (v) (and v (not (equal v "")) v)))
            (conclusions
             (delq nil
                   (mapcar (lambda (item)
-                            (or (funcall get-val item 'conclusion)
-                                (funcall get-val item 'state)
-                                (funcall get-val item 'status)))
+                            (or (funcall present (funcall get-val item 'conclusion))
+                                (funcall present (funcall get-val item 'state))
+                                (funcall present (funcall get-val item 'status))))
                           items)))
            (overall
             (cond
@@ -374,8 +376,12 @@ Calls CALLBACK with list of PR plists."
               "FAILURE")
              ((seq-some (lambda (c) (member (upcase (or c "")) '("IN_PROGRESS" "QUEUED" "PENDING" "WAITING"))) conclusions)
               "IN_PROGRESS")
-             ((seq-every-p (lambda (c) (equal (upcase (or c "")) "SUCCESS")) conclusions)
+             ((seq-every-p (lambda (c) (member (upcase (or c ""))
+                                               '("SUCCESS" "SKIPPED" "NEUTRAL")))
+                           conclusions)
               "SUCCESS")
+             ((seq-some (lambda (c) (equal (upcase (or c "")) "CANCELLED")) conclusions)
+              "CANCELLED")
              (t (car conclusions)))))
       (pcase (upcase (or overall ""))
         ("SUCCESS" (propertize "✓" 'face 'magit-dash-ci-pass-face))

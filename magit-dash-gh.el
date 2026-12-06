@@ -1560,6 +1560,57 @@ to the other configured account."
    ("r" "Refresh status data"          magit-dash-status-refresh-all)]
   ["Quit"
    ("q" "Quit"                         transient-quit-one)])
+;;;; Latest check attempts
+
+(defun magit-dash-gh--check-key (item)
+  "Return the identity of the check ITEM, or nil when it has none.
+Check runs are identified by workflow and name, status contexts by their
+context string.  Re-runs and superseded attempts of one check share a key."
+  (when (or (consp item) (hash-table-p item))
+    (let ((context (map-elt item 'context))
+          (name (map-elt item 'name)))
+      (cond ((and (stringp context) (not (string-empty-p context)))
+             (cons 'context context))
+            ((and (stringp name) (not (string-empty-p name)))
+             (cons (let ((w (map-elt item 'workflowName)))
+                     (and (stringp w) w))
+                   name))))))
+
+(defun magit-dash-gh--check-time (item)
+  "Return the ISO 8601 time ITEM's attempt started, or nil.
+Falls back to its completion and creation times.  GitHub's placeholder
+for a run that has not finished is ignored."
+  (when (or (consp item) (hash-table-p item))
+    (seq-some (lambda (key)
+                (let ((v (map-elt item key)))
+                  (and (stringp v) (not (string-empty-p v))
+                       (not (string-prefix-p "0001-" v))
+                       v)))
+              '(startedAt completedAt createdAt))))
+
+(defun magit-dash-gh-latest-checks (items)
+  "Return ITEMS (a list or vector of check alists) reduced to latest attempts.
+A commit's check list holds every attempt of every check, for example a
+cancelled run and the re-run that replaced it, in no reliable order.
+Like the GitHub UI, keep only the newest attempt of each check, judged by
+start time.  Items without a check identity or a time are kept as they
+are.  The order of the surviving items is preserved."
+  (let* ((items (if (vectorp items) (append items nil) items))
+         (newest (make-hash-table :test #'equal)))
+    (dolist (item items)
+      (let ((key (magit-dash-gh--check-key item))
+            (time (magit-dash-gh--check-time item)))
+        (when (and key time)
+          (let ((best (gethash key newest)))
+            (when (or (null best) (string< (car best) time))
+              (puthash key (cons time item) newest))))))
+    (seq-filter (lambda (item)
+                  (let ((key (magit-dash-gh--check-key item))
+                        (time (magit-dash-gh--check-time item)))
+                    (or (null key) (null time)
+                        (eq item (cdr (gethash key newest))))))
+                items)))
+
 (provide 'magit-dash-gh)
 
 ;;; magit-dash-gh.el ends here
