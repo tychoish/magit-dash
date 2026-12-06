@@ -197,6 +197,40 @@ Returns a shadow \"—\" when CI-STATUS is nil or indicates no runs."
   :type 'boolean
   :group 'magit-dash)
 
+(defcustom magit-dash-gh-ci-max-context-pages 5
+  "Maximum extra pages of 100 checks to fetch when a commit has more than 100."
+  :type 'natnum
+  :group 'magit-dash)
+
+(defun magit-dash-gh-ci--contexts-selection (&optional after)
+  "Return the GraphQL selection of a commit's check contexts.
+AFTER, a cursor string, continues from that page.  Each check run carries
+its workflow and start time so superseded attempts can be told apart."
+  (format "contexts(first: 100%s) {
+              totalCount
+              pageInfo { hasNextPage endCursor }
+              nodes {
+                __typename
+                ... on CheckRun {
+                  name
+                  conclusion
+                  status
+                  databaseId
+                  detailsUrl
+                  startedAt
+                  completedAt
+                  checkSuite { workflowRun { workflow { name } } }
+                }
+                ... on StatusContext {
+                  context
+                  state
+                  targetUrl
+                  createdAt
+                }
+              }
+            }"
+          (if after (format ", after: %S" after) "")))
+
 (defun magit-dash-gh-ci--build-batch-graphql-query (entries)
   "Build GraphQL query string for ENTRIES.
 Each element is a list of (ALIAS REPO SLUG BRANCH)."
@@ -210,34 +244,84 @@ Each element is a list of (ALIAS REPO SLUG BRANCH)."
         ... on Commit {
           statusCheckRollup {
             state
-            contexts(first: 20) {
-              totalCount
-              nodes {
-                __typename
-                ... on CheckRun {
-                  name
-                  conclusion
-                  status
-                  databaseId
-                  detailsUrl
-                }
-                ... on StatusContext {
-                  context
-                  state
-                  targetUrl
-                }
-              }
-            }
+            %s
           }
         }
       }
     }
   }"
                       alias (car parts) (cadr parts)
-                      (format "refs/heads/%s" branch))))
+                      (format "refs/heads/%s" branch)
+                      (magit-dash-gh-ci--contexts-selection))))
           entries
           "\n")))
     (format "query {\n%s\n}" fields)))
+
+(defun magit-dash-gh-ci--next-cursor (rollup)
+  "Return the cursor of the next page of ROLLUP's contexts, or nil."
+  (when (and rollup (not (eq rollup :null)) (or (listp rollup) (hash-table-p rollup)))
+    (let* ((contexts (map-elt rollup 'contexts))
+           (info (and contexts (not (eq contexts :null)) (map-elt contexts 'pageInfo))))
+      (when (and info (not (eq info :null))
+                 (eq (map-elt info 'hasNextPage) t)
+                 (stringp (map-elt info 'endCursor)))
+        (map-elt info 'endCursor)))))
+
+(defun magit-dash-gh-ci--rollup-with-nodes (rollup extra-nodes)
+  "Return ROLLUP with EXTRA-NODES appended to its contexts."
+  (let* ((contexts (map-elt rollup 'contexts))
+         (nodes (map-elt contexts 'nodes)))
+    `((state . ,(map-elt rollup 'state))
+      (contexts (totalCount . ,(map-elt contexts 'totalCount))
+                (nodes . ,(append (and (listp nodes) nodes) extra-nodes))))))
+
+(defun magit-dash-gh-ci--fetch-remaining-contexts (slug branch cursor on-done &optional acc pages)
+  "Fetch the pages of SLUG's BRANCH check contexts after CURSOR.
+Calls ON-DONE with all fetched nodes in order, or nil when a request
+fails.  Stops after `magit-dash-gh-ci-max-context-pages' pages, passing
+what was fetched; the caller then sees a still-truncated rollup.  ACC and
+PAGES are the nodes and page count so far."
+  (let* ((parts (split-string slug "/"))
+         (query (format "query { repository(owner: %S, name: %S) {
+  ref(qualifiedName: %S) { target { ... on Commit { statusCheckRollup {
+    %s
+  } } } } } }"
+                        (car parts) (cadr parts)
+                        (format "refs/heads/%s" branch)
+                        (magit-dash-gh-ci--contexts-selection cursor)))
+         (pages (1+ (or pages 0))))
+    (magit-dash-gh--run-process
+     (list "api" "graphql" "-f" (concat "query=" query))
+     (expand-file-name "~")
+     (lambda (output)
+       (let* ((data (condition-case nil
+                        (map-elt (json-parse-string output :array-type 'list
+                                                    :object-type 'alist)
+                                 'data)
+                      (error nil)))
+              (rollup (and data
+                           (map-elt (map-elt (map-elt (map-elt data 'repository) 'ref)
+                                             'target)
+                                    'statusCheckRollup)))
+              (contexts (and rollup (not (eq rollup :null)) (map-elt rollup 'contexts)))
+              (nodes (and contexts (not (eq contexts :null)) (map-elt contexts 'nodes)))
+              (next (magit-dash-gh-ci--next-cursor rollup)))
+         (if (not (listp nodes))
+             (funcall on-done nil)
+           (let ((all (append acc nodes)))
+             (if (and next (< pages magit-dash-gh-ci-max-context-pages))
+                 (magit-dash-gh-ci--fetch-remaining-contexts
+                  slug branch next on-done all pages)
+               (funcall on-done all))))))
+     (lambda (_err _code) (funcall on-done nil)))))
+
+(defun magit-dash-gh-ci--node-workflow (node)
+  "Return the workflow name of the GraphQL check run NODE, or nil."
+  (let* ((suite (map-elt node 'checkSuite))
+         (run (and suite (not (eq suite :null)) (map-elt suite 'workflowRun)))
+         (wf (and run (not (eq run :null)) (map-elt run 'workflow)))
+         (name (and wf (not (eq wf :null)) (map-elt wf 'name))))
+    (and (stringp name) name)))
 
 (defun magit-dash-gh-ci--parse-graphql-rollup (rollup)
   "Convert GraphQL ROLLUP alist to a `magit-dash-gh-ci' status plist.
@@ -258,6 +342,7 @@ represent cancellation rather than a failed check."
                    (let ((typename (map-elt node '__typename)))
                      (if (equal typename "StatusContext")
                          `((workflowName . ,(map-elt node 'context))
+                           (context . ,(map-elt node 'context))
                            (conclusion . ,(pcase (map-elt node 'state)
                                             ("SUCCESS" "success")
                                             ("FAILURE" "failure")
@@ -266,23 +351,37 @@ represent cancellation rather than a failed check."
                            (status . ,(if (equal (map-elt node 'state) "PENDING")
                                           "in_progress"
                                         "completed"))
+                           (createdAt . ,(map-elt node 'createdAt))
                            (url . ,(map-elt node 'targetUrl)))
                        (let ((url (map-elt node 'detailsUrl))
                              (conclusion (map-elt node 'conclusion))
                              (status (map-elt node 'status)))
-                         `((workflowName . ,(map-elt node 'name))
+                         `((workflowName . ,(or (magit-dash-gh-ci--node-workflow node)
+                                                (map-elt node 'name)))
+                           (name . ,(map-elt node 'name))
                            (conclusion . ,(when (stringp conclusion) (downcase conclusion)))
                            (status . ,(when (stringp status) (downcase status)))
+                           (startedAt . ,(map-elt node 'startedAt))
+                           (completedAt . ,(map-elt node 'completedAt))
                            (databaseId . ,(when (and (stringp url)
                                                      (string-match "/actions/runs/\\([0-9]+\\)" url))
                                             (string-to-number (match-string 1 url))))
                            (url . ,url)))))))
-               nodes))))
+               nodes)))
+           (seen (length runs))
+           (runs (magit-dash-gh-latest-checks runs))
+           (superseded (> seen (length runs))))
       (if (and runs (> (length runs) 0))
           (let* ((result (magit-dash-gh-ci--parse-runs runs))
                  (state (map-elt rollup 'state))
                  (total (map-elt contexts 'totalCount))
-                 (truncated (and (numberp total) (> total (length runs)))))
+                 (truncated (and (numberp total) (> total seen)))
+                 ;; Superseded attempts are counted in the rollup state, so
+                 ;; once every context was seen the latest attempts decide.
+                 (state (if (and superseded (not truncated)
+                                 (member state '("FAILURE" "ERROR")))
+                            nil
+                          state)))
             (when truncated
               (setq result (plist-put result :truncated t)))
             ;; The rollup covers all contexts, including those beyond the
@@ -350,7 +449,7 @@ could not be queried via GraphQL or whose queries failed)."
              (if (null data)
                  (when on-done (funcall on-done repos))
                (dolist (item entries)
-                 (pcase-let* ((`(,alias ,repo ,_slug ,_branch) item)
+                 (pcase-let* ((`(,alias ,repo ,slug ,branch) item)
                               (path (magit-dash-repo-path repo))
                               (repo-data (or (map-elt data (intern alias))
                                              (map-elt data alias)))
@@ -363,20 +462,39 @@ could not be queried via GraphQL or whose queries failed)."
                               (rollup (and target (not (eq target :null))
                                            (or (listp target) (hash-table-p target))
                                            (map-elt target 'statusCheckRollup)))
-                              (ci-status (magit-dash-gh-ci--parse-graphql-rollup rollup)))
+                              (ci-status (magit-dash-gh-ci--parse-graphql-rollup rollup))
+                              (cursor (magit-dash-gh-ci--next-cursor rollup)))
                    (if (and ci-status (magit-dash-gh--refresh-current-p guards path))
-                       (progn
-                         (magit-dash-gh--cache-set path :ci-status ci-status)
-                         (seq-do
-                          (lambda (b)
-                            (when (buffer-live-p b)
-                              (with-current-buffer b
-                                (when (and (derived-mode-p 'magit-dash-mode)
-                                           (fboundp 'magit-dash--update-entry))
-                                  (magit-dash--update-entry repo)))))
-                          (buffer-list))
-                         (when on-repo-done
-                           (funcall on-repo-done repo ci-status)))
+                       (let ((publish
+                              (lambda (status)
+                                (magit-dash-gh--cache-set path :ci-status status)
+                                (seq-do
+                                 (lambda (b)
+                                   (when (buffer-live-p b)
+                                     (with-current-buffer b
+                                       (when (and (derived-mode-p 'magit-dash-mode)
+                                                  (fboundp 'magit-dash--update-entry))
+                                         (magit-dash--update-entry repo)))))
+                                 (buffer-list)))))
+                         (funcall publish ci-status)
+                         (if (and cursor (plist-get ci-status :truncated))
+                             ;; The first page was not everything: show the
+                             ;; conservative status now, refine after the rest.
+                             (magit-dash-gh-ci--fetch-remaining-contexts
+                              slug branch cursor
+                              (lambda (extra)
+                                (let ((full (and extra
+                                                 (magit-dash-gh-ci--parse-graphql-rollup
+                                                  (magit-dash-gh-ci--rollup-with-nodes
+                                                   rollup extra)))))
+                                  (when (and full
+                                             (magit-dash-gh--refresh-current-p guards path))
+                                    (funcall publish full)
+                                    (setq ci-status full)))
+                                (when on-repo-done
+                                  (funcall on-repo-done repo ci-status))))
+                           (when on-repo-done
+                             (funcall on-repo-done repo ci-status))))
                      (push repo remaining))))
                (when on-done (funcall on-done remaining)))))
          (lambda (_err _code)

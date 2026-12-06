@@ -147,5 +147,130 @@
                   (list (md-ci/run "CI" "lint" "SUCCESS" "2026-12-06T01:00:00Z")
                         (md-ci/run "CI" "lint" "CANCELLED" "2026-12-06T01:05:00Z"))))))
 
+;;; GraphQL rollup for the repository list
+
+(ert-deftest md-ci/graphql-rollup-ignores-superseded-cancelled ()
+  (let* ((rollup `((state . "FAILURE")
+                   (contexts
+                    (totalCount . 4)
+                    (nodes ,(md-ci/gql-node "CI" "lint" "CANCELLED" "2026-12-06T01:06:42Z")
+                           ,(md-ci/gql-node "CI" "build" "CANCELLED" "2026-12-06T01:06:43Z")
+                           ,(md-ci/gql-node "CI" "lint" "SUCCESS" "2026-12-06T01:08:53Z")
+                           ,(md-ci/gql-node "CI" "build" "SUCCESS" "2026-12-06T01:09:10Z")))))
+         (ci (magit-dash-gh-ci--parse-graphql-rollup rollup)))
+    (should (equal "success" (plist-get ci :conclusion)))
+    (should (= 2 (plist-get ci :total)))
+    (should-not (plist-get ci :truncated))
+    (should (equal "✓" (substring-no-properties
+                        (magit-dash-gh-ci--format-status ci))))))
+
+(ert-deftest md-ci/graphql-query-asks-for-attempt-data-and-full-page ()
+  (let ((q (magit-dash-gh-ci--build-batch-graphql-query
+            '(("r1" repo "o/r" "main")))))
+    (should (string-match-p "first: 100" q))
+    (should (string-match-p "startedAt" q))
+    (should (string-match-p "workflowRun" q))
+    (should (string-match-p "pageInfo" q))))
+
+(defun md-ci/page (nodes next)
+  "Return a GraphQL response body for one page of NODES; NEXT is the cursor."
+  (json-encode
+   `((data (repository
+            (ref (target (statusCheckRollup
+                          (contexts
+                           (pageInfo (hasNextPage . ,(if next t :json-false))
+                                     (endCursor . ,next))
+                           (nodes . ,(vconcat nodes)))))))))))
+
+(ert-deftest md-ci/remaining-contexts-follows-cursors ()
+  (let ((pages (list (md-ci/page (list (md-ci/gql-node "CI" "b" "SUCCESS" "2026-12-06T01:00:00Z")) "c2")
+                     (md-ci/page (list (md-ci/gql-node "CI" "c" "SUCCESS" "2026-12-06T01:00:00Z")) nil)))
+        (cursors nil)
+        got)
+    (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+               (lambda (args _dir on-success &rest _)
+                 (push (seq-find (lambda (a) (string-match-p "after:" a)) args) cursors)
+                 (funcall on-success (pop pages)))))
+      (magit-dash-gh-ci--fetch-remaining-contexts
+       "o/r" "main" "c1" (lambda (nodes) (setq got nodes))))
+    (should (equal '("b" "c") (mapcar (lambda (n) (alist-get 'name n)) got)))
+    (should (= 2 (length cursors)))
+    (should (string-match-p "\"c1\"" (car (last cursors))))
+    (should (string-match-p "\"c2\"" (car cursors)))))
+
+(ert-deftest md-ci/remaining-contexts-stops-at-page-cap ()
+  (let ((calls 0) got (done nil)
+        (magit-dash-gh-ci-max-context-pages 2))
+    (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+               (lambda (_args _dir on-success &rest _)
+                 (cl-incf calls)
+                 (funcall on-success
+                          (md-ci/page (list (md-ci/gql-node "CI" (format "n%d" calls)
+                                                            "SUCCESS" "2026-12-06T01:00:00Z"))
+                                      "more")))))
+      (magit-dash-gh-ci--fetch-remaining-contexts
+       "o/r" "main" "c1" (lambda (nodes) (setq got nodes done t))))
+    (should done)
+    (should (= 2 calls))
+    (should (= 2 (length got)))))
+
+(ert-deftest md-ci/remaining-contexts-reports-failure-as-nil ()
+  (let ((got 'unset))
+    (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+               (lambda (_args _dir _ok on-error) (funcall on-error "boom" 1))))
+      (magit-dash-gh-ci--fetch-remaining-contexts
+       "o/r" "main" "c1" (lambda (nodes) (setq got nodes))))
+    (should (null got))))
+
+(ert-deftest md-ci/batch-fetch-pages-past-the-first-hundred ()
+  "A truncated first page is shown conservatively, then refined from the rest."
+  (let* ((repo (magit-dash-repo--make :name "r" :path "/tmp/md-ci-r" :include-ci t))
+         (magit-dash-gh--cache (make-hash-table :test #'equal))
+         (magit-dash-gh--cache-requests (make-hash-table :test #'equal))
+         (first-page
+          (json-encode
+           `((data (r1 (ref (target
+                             (statusCheckRollup
+                              (state . "FAILURE")
+                              (contexts
+                               (totalCount . 4)
+                               (pageInfo (hasNextPage . t) (endCursor . "c1"))
+                               (nodes . ,(vector
+                                          (md-ci/gql-node "CI" "lint" "CANCELLED"
+                                                          "2026-12-06T01:00:00Z")
+                                          (md-ci/gql-node "CI" "build" "CANCELLED"
+                                                          "2026-12-06T01:00:01Z"))))))))))))
+         (second-page
+          (md-ci/page (list (md-ci/gql-node "CI" "lint" "SUCCESS" "2026-12-06T01:05:00Z")
+                            (md-ci/gql-node "CI" "build" "SUCCESS" "2026-12-06T01:05:01Z"))
+                      nil))
+         (responses (list first-page second-page))
+         published done)
+    (cl-letf (((symbol-function 'magit-dash-ci--repo-slug) (lambda (_) "o/r"))
+              ((symbol-function 'magit-dash--current-branch) (lambda (_) "main"))
+              ((symbol-function 'magit-dash-gh--refresh-current-p) (lambda (&rest _) t))
+              ((symbol-function 'magit-dash-gh--run-process)
+               (lambda (_args _dir on-success &rest _)
+                 (funcall on-success (pop responses)))))
+      (advice-add 'magit-dash-gh--cache-set :before
+                  (lambda (_path key value)
+                    (when (eq key :ci-status)
+                      (push (plist-get value :conclusion) published)))
+                  '((name . md-ci-spy)))
+      (unwind-protect
+          (magit-dash-gh-ci-fetch-batch-graphql
+           (list repo) #'ignore
+           (lambda (_repo status) (push status done)))
+        (advice-remove 'magit-dash-gh--cache-set 'md-ci-spy)))
+    (should (= 1 (length done)))
+    ;; Conservative status first (not green), refined to green after paging.
+    (should (= 2 (length published)))
+    (should (equal "success" (car published)))
+    (should-not (equal "success" (cadr published)))
+    (should (equal "success"
+                   (plist-get (magit-dash-gh--cache-get "/tmp/md-ci-r" :ci-status)
+                              :conclusion)))
+    (should (equal "success" (plist-get (car done) :conclusion)))))
+
 (provide 'test-magit-dash-ci-attempts)
 ;;; test-magit-dash-ci-attempts.el ends here
