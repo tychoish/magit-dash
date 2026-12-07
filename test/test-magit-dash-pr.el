@@ -1636,7 +1636,7 @@
         (should (string-match-p "alice, bob" (get-text-property 0 'help-echo appr)))
         (should (equal "3" (alist-get 'threads cells)))
         (should (equal "✓" (alist-get 'ci cells)))
-        (should (equal "4" (alist-get 'comments cells)))))))
+        (should (equal "(4)" (substring-no-properties (alist-get 'comments cells))))))))
 
 (ert-deftest magit-dash-pr/status-row-markers-and-blanks ()
   (magit-dash-pr-test/with-cache

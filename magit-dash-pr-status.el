@@ -133,7 +133,7 @@ GitHub's gateway timeout (502) deterministically; keep this small.")
         }
         reviewThreads(first:%d){
           pageInfo{ hasNextPage }
-          nodes{ isResolved isOutdated }
+          nodes{ isResolved isOutdated comments(last:1){ nodes{ author{ login } } } }
         }"
           magit-dash-pr-status-review-limit
           magit-dash-pr-status-context-limit
@@ -455,6 +455,30 @@ an approval."
   (when (and branch (string-match "\\b\\([A-Za-z]+-[0-9]+\\)" branch))
     (upcase (match-string 1 branch))))
 
+(defun magit-dash-pr-status--reviews-submitted (reviews)
+  "Count the submitted human reviews in REVIEWS; pending ones and bots are skipped."
+  (seq-count (lambda (review)
+               (and (or (consp review) (hash-table-p review))
+                    (not (equal (map-elt review 'state) "PENDING"))
+                    (let ((author (map-elt review 'author)))
+                      (and (or (consp author) (hash-table-p author))
+                           (not (magit-dash-pr-status--bot-p author))))))
+             reviews))
+
+(defun magit-dash-pr-status--thread-last-authors (threads)
+  "Return the login of the last commenter of each live unresolved thread in THREADS.
+A thread with no known commenter contributes an empty string, so it still
+counts as one awaiting a response."
+  (thread-last threads
+               (seq-remove (lambda (th)
+                             (or (memq th '(nil :null))
+                                 (eq (map-elt th 'isResolved) t)
+                                 (eq (map-elt th 'isOutdated) t))))
+               (seq-map (lambda (th)
+                          (or (map-nested-elt (car (map-nested-elt th '(comments nodes)))
+                                              '(author login))
+                              "")))))
+
 (defun magit-dash-pr-status--node-to-pr (node)
   "Convert a GraphQL pull request NODE alist into a PR plist."
   (let* ((rollup (map-nested-elt
@@ -491,6 +515,8 @@ an approval."
                                    unresolved)
           :threads-outdated (seq-count (lambda (th) (eq (map-elt th 'isOutdated) t))
                                        unresolved)
+          :thread-last-authors (magit-dash-pr-status--thread-last-authors threads)
+          :reviews-submitted (magit-dash-pr-status--reviews-submitted reviews)
           :ticket (magit-dash-pr-status--ticket (map-elt node 'headRefName))
           :truncated (and (magit-dash-pr-status--truncated-p node) t))))
 
@@ -638,6 +664,8 @@ error there instead of the caller seeing it."
                                                 :changes-requested (plist-get pr :changes-requested)
                                                 :threads-open (plist-get pr :threads-open)
                                                 :threads-outdated (plist-get pr :threads-outdated)
+                                                :thread-last-authors (plist-get pr :thread-last-authors)
+                                                :reviews-submitted (plist-get pr :reviews-submitted)
                                                 :failing (plist-get pr :failing)
                                                 :truncated (plist-get pr :truncated)
                                                 :bucket (magit-dash-pr-status--bucket pr required)))))

@@ -28,9 +28,9 @@
   (let* ((pr '((number . 7) (baseRefName . "parent") (headRefName . "child")))
          (tabulated-list-entries
           (list (list (list :repo "o/r" :pr '((number . 6) (headRefName . "parent"))) []))))
-    (should (string-match-p "stack#6"
+    (should (string-match-p "6\\'"
                             (magit-dash-pr-dashboard--format-status pr "o/r" nil)))
-    (should-not (string-match-p "stack"
+    (should-not (string-match-p "6"
                                 (magit-dash-pr-dashboard--format-status pr "other/r" nil)))))
 
 (ert-deftest magit-dash-pr-dashboard-status-stack-root ()
@@ -39,8 +39,57 @@
          (tabulated-list-entries
           (list (list (list :repo "o/r" :pr '((number . 7) (baseRefName . "parent"))) [])))
          (status (magit-dash-pr-dashboard--format-status pr "o/r" nil)))
-    (should (string-match-p "stack#7" status))
+    (should-not (string-match-p "7" status))
     (should-not (string-match-p "clean" status))))
+
+(ert-deftest magit-dash-pr-dashboard-status-awaiting-reply ()
+  (cl-letf (((symbol-function 'magit-dash-pr-dashboard--resolve-me-login)
+             (lambda (_repo) "me")))
+    (let ((pr '((number . 7))))
+      (should (string-match-p
+               "awaiting your reply"
+               (get-text-property
+                0 'help-echo
+                (car (last (split-string
+                            (magit-dash-pr-dashboard--format-status
+                             pr "o/r" '(:thread-last-authors ("them" "me")))
+                            " "))))))
+      (should (= 1 (magit-dash-pr-dashboard--threads-awaiting
+                    '(:thread-last-authors ("them" "Me")) "o/r")))
+      (should (= 0 (magit-dash-pr-dashboard--threads-awaiting
+                    '(:thread-last-authors ("me")) "o/r")))
+      (should (= 0 (magit-dash-pr-dashboard--threads-awaiting nil "o/r"))))))
+
+(ert-deftest magit-dash-pr-dashboard-comments-cell-shows-reviews ()
+  (let ((pr '((comments . 3))))
+    (let ((cell (magit-dash-pr-dashboard--format-comments
+                 pr '(:reviews-submitted 2))))
+      (should (equal "2(3)" (substring-no-properties cell)))
+      (should (string-match-p "2 review(s) submitted, 3 comment(s)"
+                              (get-text-property 0 'help-echo cell))))
+    (should (equal "(3)" (substring-no-properties
+                           (magit-dash-pr-dashboard--format-comments pr nil))))))
+
+
+
+
+
+
+
+(ert-deftest magit-dash-pr-status-thread-authors-and-reviews ()
+  (let* ((th (lambda (resolved outdated login)
+               `((isResolved . ,resolved) (isOutdated . ,outdated)
+                 (comments . ((nodes . (((author . ((login . ,login))))))))))))
+    (should (equal '("a" "b")
+                   (magit-dash-pr-status--thread-last-authors
+                    (list (funcall th nil nil "a") (funcall th t nil "x")
+                          (funcall th nil t "y") (funcall th nil nil "b")))))
+    (should (= 2 (magit-dash-pr-status--reviews-submitted
+                  '(((state . "APPROVED") (author . ((login . "a"))))
+                    ((state . "PENDING") (author . ((login . "b"))))
+                    ((state . "COMMENTED") (author . ((login . "c"))))
+                    ((state . "APPROVED") (author . ((login . "d[bot]")))))))))
+  )
 
 (ert-deftest magit-dash-pr-dashboard-status-unknown ()
   (let ((status (magit-dash-pr-dashboard--format-status '((number . 7)) "o/r" nil))

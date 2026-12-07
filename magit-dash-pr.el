@@ -468,7 +468,7 @@ status (review, approvals, threads, new).")
     (worktree . ("WT"      3  t))
     (updated  . ("Updated" 8  nil))
     (age      . ("Age"     6  nil))
-    (comments . ("Cmts"    4  nil))
+    (comments . ("Cmts"    8  nil))
     (review   . ("Review"  14 t))
     (approvals . ("Appr"   6  t))
     (threads  . ("Thr"     3  t))
@@ -894,21 +894,44 @@ Returns an empty string when counts are unknown or the branch is up to date
                    (when (> behind 0) (format "↓%d" behind)))
            'help-echo (format "%d ahead, %d behind the PR base" ahead behind)))))))
 
+(declare-function nerd-icons-octicon "nerd-icons" (icon-name &rest args))
+
+(defun magit-dash-pr-dashboard--icon (name fallback &optional face help)
+  "Return the nerd-icons octicon NAME, or the string FALLBACK without nerd-icons.
+FACE and HELP (a `help-echo' string) are applied to the result."
+  (propertize (if (fboundp 'nerd-icons-octicon)
+                  (nerd-icons-octicon name)
+                fallback)
+              'face face
+              'help-echo help))
+
+(defun magit-dash-pr-dashboard--threads-awaiting (status repo)
+  "Return the number of unresolved threads in STATUS awaiting a reply from the user.
+A thread awaits a reply when its last comment is not by the current user
+of REPO.  GitHub does not expose per-thread read state, so a thread the
+user has replied to last counts as answered."
+  (let ((me (magit-dash-pr-dashboard--resolve-me-login repo)))
+    (seq-count (lambda (author)
+                 (not (and me (string-equal-ignore-case author me))))
+               (and (magit-dash-pr-dashboard--valid-status-p status)
+                    (plist-get status :thread-last-authors)))))
+
 (defun magit-dash-pr-dashboard--format-status (pr repo status)
   "Return combined branch/CI status for PR in REPO using cached review STATUS.
-Shows CI glyph, plus `conflict' only when conflicting and `stack#N' only
-when a stack relationship exists among displayed PRs in REPO."
-  (let* ((number (map-elt pr 'number))
-         (base (map-elt pr 'baseRefName))
-         (head (map-elt pr 'headRefName))
-         (related (seq-find
-                   (lambda (entry)
-                     (let ((other (plist-get (car entry) :pr)))
-                       (and (equal repo (plist-get (car entry) :repo))
-                            (not (equal number (map-elt other 'number)))
-                            (or (and base (equal base (map-elt other 'headRefName)))
-                                (and head (equal head (map-elt other 'baseRefName)))))))
-                   tabulated-list-entries))
+Shows the CI glyph, `conflict' when conflicting, an arrow icon and the
+number of the displayed PR that PR is stacked onto, and a comment icon
+when review threads await a reply from the current user."
+  (let* ((base (map-elt pr 'baseRefName))
+         (number (map-elt pr 'number))
+         (parent (and base
+                      (seq-find
+                       (lambda (entry)
+                         (let ((other (plist-get (car entry) :pr)))
+                           (and (equal repo (plist-get (car entry) :repo))
+                                (not (equal number (map-elt other 'number)))
+                                (equal base (map-elt other 'headRefName)))))
+                       tabulated-list-entries)))
+         (awaiting (magit-dash-pr-dashboard--threads-awaiting status repo))
          (mergeable (map-elt pr 'mergeable))
          (conflict (or (equal mergeable "CONFLICTING")
                        (equal (map-elt pr 'mergeStateStatus) "DIRTY"))))
@@ -919,10 +942,15 @@ when a stack relationship exists among displayed PRs in REPO."
                       (plist-get status :ci)))
                  (when conflict
                    (propertize "conflict" 'face 'error))
-                 (when related
-                   (propertize
-                    (format "stack#%d" (map-elt (plist-get (car related) :pr) 'number))
-                    'help-echo "Related PR in the displayed stack (matching base/head branches)"))))
+                 (when parent
+                   (concat (magit-dash-pr-dashboard--icon
+                            "nf-oct-arrow_right" "→" nil
+                            "Stacked onto this PR (its head branch is this PR's base)")
+                           (number-to-string (map-elt (plist-get (car parent) :pr) 'number))))
+                 (when (> awaiting 0)
+                   (magit-dash-pr-dashboard--icon
+                    "nf-oct-comment" "💬" 'warning
+                    (format "%d review thread(s) awaiting your reply" awaiting)))))
      " ")))
 
 (defun magit-dash-pr-dashboard--finish-comparison (buf dir pending key output)
@@ -1003,7 +1031,8 @@ cells from it; rows without an entry show blank cells.")
 
 (defconst magit-dash-pr-dashboard--status-keys
   '(:ci :approvals :required :requested :changes-requested :threads-open
-    :threads-outdated :failing :truncated :bucket)
+    :threads-outdated :failing :truncated :bucket
+    :thread-last-authors :reviews-submitted)
   "Keys of a PR plist that make up a cached `:status'.")
 
 (put 'magit-dash-pr-dashboard--statuses 'permanent-local t)
@@ -1250,6 +1279,20 @@ as well as a top-level `commentsCount' integer."
      ((and c (map-elt c 'totalCount)) (map-elt c 'totalCount))
      (t (let ((n (map-elt pr 'commentsCount)))
           (if (numberp n) n 0))))))
+
+(defun magit-dash-pr-dashboard--format-comments (pr status)
+  "Return the comments cell of PR as `R(C)': reviews submitted, comment count.
+The review count comes from STATUS; until it is known only `(C)' is
+shown.  The help text spells out both numbers."
+  (let ((reviews (and (magit-dash-pr-dashboard--valid-status-p status)
+                      (plist-get status :reviews-submitted)))
+        (comments (magit-dash-pr-dashboard--comments-count pr)))
+    (propertize (format "%s(%d)" (if (natnump reviews) reviews "") comments)
+                'help-echo (format "%s submitted, %d comment(s)"
+                                   (if (natnump reviews)
+                                       (format "%d review(s)" reviews)
+                                     "reviews unknown")
+                                   comments))))
 
 (defun magit-dash-pr-dashboard--build-args (filters &optional limit)
   "Return a gh args list for fetching PRs matching FILTERS plist.
@@ -1631,7 +1674,7 @@ marks freshly fetched data and is never dimmed."
                               (or (magit-dash-pr-dashboard--format-age
                                    (or (map-elt pr 'createdAt) (map-elt pr 'updatedAt))) "?"))
                              ('comments
-                              (number-to-string (magit-dash-pr-dashboard--comments-count pr)))
+                              (magit-dash-pr-dashboard--format-comments pr status))
                              ('review
                               (magit-dash-pr-dashboard--format-review (map-elt pr 'reviewDecision)))))
                          active))))
