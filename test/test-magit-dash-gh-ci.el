@@ -262,7 +262,7 @@ passes nil explicitly to exercise the disabled case."
       (should (equal "owner/myrepo" (nth (1+ (seq-position captured-args "--repo")) captured-args))))))
 
 (ert-deftest magit-dash-gh-ci/fetch-empty-runs-caches-none ()
-  "When gh returns 0 runs, cache :none status and format as —."
+  "When gh returns 0 runs, cache :none status and format as empty."
   (let* ((repo (magit-dash-gh-ci-test/make-repo "myrepo" "/tmp/myrepo" "main"))
          (magit-dash-gh--cache (make-hash-table :test #'equal))
          (magit-dash-gh--cache-requests (make-hash-table :test #'equal))
@@ -278,7 +278,7 @@ passes nil explicitly to exercise the disabled case."
       ;; Cache holds (:none t) so it is distinguished from uncached
       (let ((cached (magit-dash-gh--cache-get "/tmp/myrepo" :ci-status)))
         (should (equal '(:none t) cached))
-        (should (equal "—" (substring-no-properties (magit-dash-gh-ci--format-status cached)))))
+        (should (equal "" (substring-no-properties (magit-dash-gh-ci--format-status cached)))))
       ;; magit-dash--repo-has-ci-status-p returns nil for :none
       (cl-letf (((symbol-function 'magit-dash--repo-at-point) (lambda () repo)))
         (should-not (magit-dash--repo-has-ci-status-p))))))
@@ -344,7 +344,7 @@ passes nil explicitly to exercise the disabled case."
          (ci (magit-dash-gh-ci--parse-graphql-rollup rollup)))
     (should (= 2 (plist-get ci :total)))
     (should (equal "cancelled" (plist-get ci :conclusion)))
-    (should-not (equal "—" (substring-no-properties (magit-dash-gh-ci--format-status ci)))))
+    (should-not (equal "" (substring-no-properties (magit-dash-gh-ci--format-status ci)))))
   (let* ((rollup '((state . "PENDING")
                    (contexts (nodes ((__typename . "CheckRun") (conclusion . "SUCCESS")
                                      (status . "COMPLETED"))

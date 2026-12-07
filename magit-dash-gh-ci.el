@@ -173,10 +173,11 @@ querying GitHub."
 
 (defun magit-dash-gh-ci--format-status (ci-status)
   "Format CI-STATUS plist as a short propertized string for the dashboard column.
-Returns a shadow \"—\" when CI-STATUS is nil or indicates no runs."
+Returns the empty string when CI-STATUS is nil or indicates no runs, so
+branches with no CI configured show a blank cell."
   (if (or (null ci-status)
           (plist-get ci-status :none))
-      (propertize "—" 'face 'shadow)
+      ""
     (let ((conclusion (plist-get ci-status :conclusion))
           (status (plist-get ci-status :status)))
       (cond
@@ -188,7 +189,7 @@ Returns a shadow \"—\" when CI-STATUS is nil or indicates no runs."
         (propertize "⊘" 'face 'magit-dash-ci-pending-face))
        ((member status '("in_progress" "queued" "waiting" "pending" "requested"))
         (propertize "⟳" 'face 'magit-dash-ci-pending-face))
-       (t (propertize "—" 'face 'shadow))))))
+       (t "")))))
 
 ;;; Async fetch
 
