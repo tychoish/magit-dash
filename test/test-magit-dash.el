@@ -2223,6 +2223,22 @@ they are not consulted even when their own auto-* flags are set."
     (should-not (seq-find (lambda (r) (equal "/tmp/main" (magit-dash-repo-path r)))
                           result))))
 
+(ert-deftest magit-dash/refresh-cancel-restores-cleared-cache ()
+  "Cancelling a refresh puts back the stats it cleared, so rows keep details."
+  (let* ((path "/tmp/cancel-restore")
+         (repo (magit-dash-repo--make :name "r" :path path))
+         (magit-dash-gh--cache (make-hash-table :test #'equal))
+         (magit-dash-gh--cache-requests (make-hash-table :test #'equal))
+         (stats '(:branch "feature" :head-hash "abc")))
+    (magit-dash-gh--cache-set path :stats stats)
+    (cl-letf (((symbol-function 'magit-dash--populate-stats-async) (lambda (&rest _) #'ignore))
+              ((symbol-function 'magit-dash-gh-ci-fetch-batch) (lambda (&rest _) #'ignore))
+              ((symbol-function 'magit-dash--refresh-fetch-or-sync-async) (lambda (&rest _) #'ignore)))
+      (let ((handle (magit-dash--refresh-repos (list repo) nil t)))
+        (should-not (magit-dash-gh--cache-get path :stats))
+        (funcall handle :cancel)
+        (should (equal stats (magit-dash-gh--cache-get path :stats)))))))
+
 (ert-deftest magit-dash/parse-worktrees-paths ()
   "parse-worktrees sets correct paths on returned structs."
   (let ((result (magit-dash--parse-worktrees

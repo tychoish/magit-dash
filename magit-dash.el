@@ -3684,6 +3684,7 @@ When ON-DONE is non-nil, calls it when all refresh operations finish."
          (magit-dash--refresh-guards (make-hash-table :test #'equal))
          (stats-done nil)
          (ci-done nil)
+         (backup nil)
          (check-done (lambda ()
                        (when (and stats-done ci-done)
                          (when on-done (funcall on-done))))))
@@ -3691,9 +3692,11 @@ When ON-DONE is non-nil, calls it when all refresh operations finish."
      (lambda (repo)
        (let* ((path (magit-dash-repo-path repo))
               (exp-path (expand-file-name path)))
-         (magit-dash-gh--cache-remove path :stats)
-         (magit-dash-gh--cache-remove path :pr-counts)
-         (magit-dash-gh--cache-remove path :ci-status)
+         (seq-do (lambda (key)
+                   (when-let* ((old (magit-dash-gh--cache-get path key)))
+                     (push (list path key old) backup))
+                   (magit-dash-gh--cache-remove path key))
+                 '(:stats :pr-counts :ci-status))
          (puthash path (magit-dash-gh--cache-request path :refresh)
                   magit-dash--refresh-guards)
          (when force
@@ -3721,7 +3724,16 @@ When ON-DONE is non-nil, calls it when all refresh operations finish."
       (lambda (&optional action)
         (when (functionp stats-handle) (funcall stats-handle action))
         (when (functionp ci-handle) (funcall ci-handle action))
-        (when (functionp sync-handle) (funcall sync-handle action))))))
+        (when (functionp sync-handle) (funcall sync-handle action))
+        ;; A cancelled refresh must not leave rows blank: put back whatever
+        ;; the refresh cleared and no result replaced.
+        (when (eq action :cancel)
+          (seq-do (lambda (item)
+                    (pcase-let ((`(,path ,key ,old) item))
+                      (unless (magit-dash-gh--cache-get path key)
+                        (magit-dash-gh--cache-set path key old))))
+                  backup)
+          (setq backup nil))))))
 
 ;;;###autoload
 (defun magit-dash-refresh-repo (&optional target force quiet)
