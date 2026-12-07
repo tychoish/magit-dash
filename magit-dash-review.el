@@ -136,18 +136,55 @@ preserving) is always the adapter's."
   :type 'boolean
   :group 'magit-dash-review)
 
+(defun magit-dash-review--git (dir &rest args)
+  "Run git ARGS in DIR and return trimmed stdout, or nil on a non-zero exit."
+  (with-temp-buffer
+    (when (zerop (apply #'call-process "git" nil '(t nil) nil
+                        "-C" (expand-file-name dir) args))
+      (string-trim (buffer-string)))))
+
+(defun magit-dash-review--cr-worktree (repo-dir number head)
+  "Return REPO-DIR's `.wt/cr/NUMBER' worktree checked out at HEAD, or nil.
+Creates it when missing and moves it to HEAD when it is behind; these
+worktrees belong to code-review, so a hard update is safe."
+  (let ((path (expand-file-name (format ".wt/cr/%s" number)
+                                (magit-dash-worktree-main-dir repo-dir))))
+    (cond
+     ((file-exists-p (expand-file-name ".git" path))
+      (unless (equal head (magit-dash-review--git path "rev-parse" "HEAD"))
+        (magit-dash-review--git path "reset" "--hard")
+        (magit-dash-review--git path "checkout" "--detach" head))
+      (and (equal head (magit-dash-review--git path "rev-parse" "HEAD")) path))
+     (t
+      (make-directory (file-name-directory path) t)
+      (and (magit-dash-review--git repo-dir "worktree" "add" "--detach" path head)
+           path)))))
+
 (defun magit-dash-review-worktree-resolver (repo-dir number)
-  "Return the existing magit-dash review worktree of PR NUMBER in REPO-DIR, or nil.
-For `code-review-worktree-resolver', which the user's config sets to this
-function.  Looks for the pr-N or cr-N worktree
-with `magit-dash-pr--find-existing-worktree' only: it never creates one and
-never prompts, and any failure yields nil so code-review falls back to its own
+  "Return a review worktree of PR NUMBER in REPO-DIR, or nil.
+For `code-review-worktree-resolver', which `magit-dash-global-mode' sets
+to this function.  An existing pr-N or cr-N worktree is used when it
+already sits at the PR head code-review fetched (or when that head is
+not known yet).  Otherwise a worktree is created or updated at
+`<repo>/.wt/cr/NUMBER', which the dashboard hides by default.  Never
+prompts; any failure yields nil so code-review falls back to its own
 worktree."
   (ignore-errors
-    (when-let* ((dir (magit-dash-pr--find-existing-worktree
-                      (directory-file-name (expand-file-name repo-dir))
-                      (if (stringp number) (string-to-number number) number))))
-      (directory-file-name (expand-file-name dir)))))
+    (let* ((dir (directory-file-name (expand-file-name repo-dir)))
+           (num (if (stringp number) (string-to-number number) number))
+           (head (magit-dash-review--git
+                  dir "rev-parse" "--verify" "--quiet"
+                  (format "refs/remotes/code-review/%s/head^{commit}" num)))
+           (existing (when-let* ((found (magit-dash-pr--find-existing-worktree dir num)))
+                       (directory-file-name (expand-file-name found)))))
+      (cond
+       ((and existing
+             (or (null head)
+                 (equal head (magit-dash-review--git existing "rev-parse" "HEAD"))))
+        existing)
+       (head
+        (when-let* ((wt (magit-dash-review--cr-worktree dir num head)))
+          (directory-file-name wt)))))))
 
 (defun magit-dash-review--maybe-mirror (merged file)
   "Import MERGED into code-review when `magit-dash-review-use-code-review-adapter'.

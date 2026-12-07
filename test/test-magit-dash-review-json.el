@@ -1137,6 +1137,28 @@
       (should (equal '("/tmp/repo" 5) seen))
       (should-not created))))
 
+(ert-deftest magit-dash-review-json/resolver-creates-and-updates-dot-wt-cr ()
+  "With no pr worktree, the resolver builds .wt/cr/N at the fetched head and moves it."
+  (let* ((dir (file-truename (make-temp-file "mdr-resolver" t)))
+         (git (lambda (&rest args)
+                (apply #'call-process "git" nil nil nil "-C" dir args))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'magit-dash-pr--find-existing-worktree)
+                   (lambda (&rest _) nil)))
+          (funcall git "init" "-q")
+          (funcall git "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "--allow-empty" "-m" "a")
+          (funcall git "update-ref" "refs/remotes/code-review/9/head" "HEAD")
+          (let ((wt (magit-dash-review-worktree-resolver dir 9)))
+            (should (equal (expand-file-name ".wt/cr/9" dir) wt))
+            (should (equal (magit-dash-review--git dir "rev-parse" "HEAD")
+                           (magit-dash-review--git wt "rev-parse" "HEAD")))
+            (funcall git "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "--allow-empty" "-m" "b")
+            (funcall git "update-ref" "refs/remotes/code-review/9/head" "HEAD")
+            (should (equal wt (magit-dash-review-worktree-resolver dir 9)))
+            (should (equal (magit-dash-review--git dir "rev-parse" "HEAD")
+                           (magit-dash-review--git wt "rev-parse" "HEAD")))))
+      (delete-directory dir t))))
+
 (ert-deftest magit-dash-review-json/resolver-returns-nil-on-failure-or-no-worktree ()
   (cl-letf (((symbol-function 'magit-dash-pr--find-existing-worktree)
              (lambda (&rest _) (error "git exploded"))))
