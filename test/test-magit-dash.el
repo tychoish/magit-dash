@@ -2223,6 +2223,18 @@ they are not consulted even when their own auto-* flags are set."
     (should-not (seq-find (lambda (r) (equal "/tmp/main" (magit-dash-repo-path r)))
                           result))))
 
+(ert-deftest magit-dash/parse-worktrees-hides-review-worktrees ()
+  "code-review worktrees under .wt/cr/ are hidden unless opted in."
+  (let ((lines '("worktree /tmp/main" "HEAD a" "branch refs/heads/main" ""
+                 "worktree /tmp/main/.wt/cr/42" "HEAD b" "detached" ""
+                 "worktree /tmp/main/.wt/pr-7" "HEAD c" "branch refs/heads/x" "")))
+    (let ((magit-dash-show-review-worktrees nil))
+      (should (equal '("/tmp/main/.wt/pr-7")
+                     (seq-map #'magit-dash-repo-path
+                              (magit-dash--parse-worktrees "/tmp/main" lines)))))
+    (let ((magit-dash-show-review-worktrees t))
+      (should (= 2 (length (magit-dash--parse-worktrees "/tmp/main" lines)))))))
+
 (ert-deftest magit-dash/keyboard-quit-guards-running-refresh ()
   "A running refresh needs two presses and a confirmation to cancel."
   (with-temp-buffer

@@ -2321,6 +2321,16 @@ are found."
 
 ;;;; Worktree support
 
+(defcustom magit-dash-show-review-worktrees nil
+  "When non-nil, list code-review's worktrees (`.wt/cr/N') in the dashboard.
+They are hidden by default: code-review creates and cleans them itself."
+  :type 'boolean
+  :group 'magit-dash)
+
+(defun magit-dash--review-worktree-p (path)
+  "Return non-nil when PATH is a code-review worktree (under `.wt/cr/')."
+  (string-match-p "/\\.wt/cr/[^/]+/?\\'" (expand-file-name path)))
+
 (defun magit-dash--parse-worktrees (main-path lines)
   "Parse LINES from `git worktree list --porcelain' for repo at MAIN-PATH.
 Returns a list of `magit-dash-repo' structs for additional worktrees.
@@ -2356,7 +2366,9 @@ immediately after its parent and gets its own CI status fetched."
                 (branch (when branch-line
                           (replace-regexp-in-string
                            "^refs/heads/" "" (substring branch-line 7)))))
-           (when wt-path
+           (when (and wt-path
+                      (or magit-dash-show-review-worktrees
+                          (not (magit-dash--review-worktree-p wt-path))))
              (magit-dash-repo--make
               :name (format "%s@%s" main-name (or branch "detached"))
               :path wt-path
