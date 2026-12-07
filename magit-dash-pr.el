@@ -2617,15 +2617,22 @@ Includes \"no-fail\" when HIDE-FAILING or `:hide-failing' is non-nil."
         (string-join parts " ")
       "open")))
 
+(defvar-local magit-dash-pr-dashboard--view-name nil
+  "Optional human-readable label for the current PR dashboard buffer.")
+
 (defun magit-dash-pr-dashboard--update-mode-line ()
   "Reflect active PR dashboard filters in `mode-line-process'."
   (let ((summary (magit-dash-pr-dashboard--format-filters
                   magit-dash-pr-dashboard--filters
                   magit-dash-pr-dashboard--hide-failing)))
     (setq-local mode-line-process
-                (if (equal summary "open")
-                    " [a: create all worktrees, ?: menu]"
-                  (format " [%s]" summary)))
+                (cond
+                 ((equal summary "open")
+                  " [a: create all worktrees, ?: menu]")
+                 ((and (null magit-dash-pr-dashboard--view-name)
+                       (string-search summary (buffer-name)))
+                  nil)
+                 (t (format " [%s]" summary))))
     (force-mode-line-update)))
 
 (defun magit-dash-pr-dashboard--apply-current-filters ()
@@ -2921,14 +2928,13 @@ buries the buffer."
 (defconst magit-dash-pr-buffer-name "*magit-dash-pr*"
   "Default buffer name for the unfiltered pull request dashboard.")
 
-(defvar-local magit-dash-pr-dashboard--view-name nil
-  "Optional human-readable label for the current PR dashboard buffer.")
-
 (defun magit-dash-pr--buffer-name (&optional filters label)
   "Return the PR dashboard buffer name for FILTERS and optional LABEL.
 Returns `magit-dash-pr-buffer-name' for the default unfiltered open view,
-or `*magit-dash-pr: LABEL*' for named or filtered views so multiple views
-can be kept open simultaneously."
+or `*pr: TAG*' for named or filtered views so multiple views can be kept
+open simultaneously.  TAG is the label or filter summary, trimmed to 30
+columns; the mode line shows the filter summary only when the name does not
+already carry it."
   (let ((tag (cond
               ((and (stringp label) (not (string-empty-p (string-trim label))))
                (string-trim label))
@@ -2938,7 +2944,7 @@ can be kept open simultaneously."
                    summary)))
               (t nil))))
     (if tag
-        (format "*magit-dash-pr: %s*" tag)
+        (format "*pr: %s*" (truncate-string-to-width tag 30 nil nil "…"))
       magit-dash-pr-buffer-name)))
 
 (defun magit-dash-pr-dashboard--buffers ()

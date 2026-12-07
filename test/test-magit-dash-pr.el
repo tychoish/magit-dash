@@ -2861,9 +2861,9 @@ spawns (which also error, so no network)."
   "Different PR views open and maintain independent dashboard buffers."
   (should (equal magit-dash-pr-buffer-name
                  (magit-dash-pr--buffer-name '(:state "open"))))
-  (should (equal "*magit-dash-pr: author:@me*"
+  (should (equal "*pr: author:@me*"
                  (magit-dash-pr--buffer-name '(:state "open" :author "@me"))))
-  (should (equal "*magit-dash-pr: teammate*"
+  (should (equal "*pr: teammate*"
                  (magit-dash-pr--buffer-name '(:state "open" :author "alice") "teammate")))
   (let ((created-bufs nil)
         (magit-dash-pr-saved-filters
@@ -2877,8 +2877,8 @@ spawns (which also error, so no network)."
             (push b-mine created-bufs)
             (push b-alice created-bufs)
             (should-not (eq b-mine b-alice))
-            (should (equal "*magit-dash-pr: my-prs*" (buffer-name b-mine)))
-            (should (equal "*magit-dash-pr: alice-prs*" (buffer-name b-alice)))
+            (should (equal "*pr: my-prs*" (buffer-name b-mine)))
+            (should (equal "*pr: alice-prs*" (buffer-name b-alice)))
             (should (equal "@me" (plist-get (buffer-local-value 'magit-dash-pr-dashboard--filters b-mine) :author)))
             (should (equal "alice" (plist-get (buffer-local-value 'magit-dash-pr-dashboard--filters b-alice) :author)))
             (should (eq t (buffer-local-value 'magit-dash-pr-dashboard--hide-failing b-alice)))
@@ -2887,7 +2887,7 @@ spawns (which also error, so no network)."
             (with-current-buffer b-mine
               (let ((b-clone (magit-dash-pr-dashboard-clone-view "my-clone")))
                 (push b-clone created-bufs)
-                (should (equal "*magit-dash-pr: my-clone*" (buffer-name b-clone)))
+                (should (equal "*pr: my-clone*" (buffer-name b-clone)))
                 (should (equal "@me" (plist-get (buffer-local-value 'magit-dash-pr-dashboard--filters b-clone) :author)))))
             ;; All live PR dashboard buffers are discovered
             (let ((live (magit-dash-pr-dashboard--buffers)))

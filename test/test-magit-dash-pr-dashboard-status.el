@@ -97,7 +97,16 @@
                    (seq-filter (lambda (c) (memq c '(worktree drift updated)))
                                magit-dash-pr--all-columns)))))
 
-
+(ert-deftest magit-dash-pr-dashboard-mode-line-does-not-repeat-buffer-name ()
+  (with-temp-buffer
+    (rename-buffer (magit-dash-pr--buffer-name '(:state "open" :author "alice")) t)
+    (setq-local magit-dash-pr-dashboard--filters '(:state "open" :author "alice"))
+    (setq-local magit-dash-pr-dashboard--view-name nil)
+    (magit-dash-pr-dashboard--update-mode-line)
+    (should-not mode-line-process)
+    (setq-local magit-dash-pr-dashboard--view-name "alice's")
+    (magit-dash-pr-dashboard--update-mode-line)
+    (should (string-match-p "author:alice" mode-line-process))))
 
 (ert-deftest magit-dash-pr-status-thread-authors-and-reviews ()
   (let* ((th (lambda (resolved outdated login)
