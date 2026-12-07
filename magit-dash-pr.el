@@ -4399,7 +4399,7 @@ execute it there."
 
 (transient-define-prefix magit-dash-pr-dashboard-menu ()
   "Actions for the PR dashboard.
-Key groups mirror `magit-dash-menu': w worktree, c CI, f filter, m mark."
+Key groups mirror `magit-dash-menu': w worktree, c CI, v view, f filter, m mark."
   [["Pull Request"
     ("b"   "Open in browser"          magit-dash-pr-dashboard-open-browser)
     ("cv"  "Open in diff-review"      magit-dash-pr-dashboard-diff-review)
@@ -4437,26 +4437,27 @@ Key groups mirror `magit-dash-menu': w worktree, c CI, f filter, m mark."
     ("of"  "Visit file"               magit-dash-pr-status-visit-file)
     ("ot"  "Start timer"              magit-dash-pr-status-start-timer)
     ("ox"  "Stop timer"               magit-dash-pr-status-stop-timer)]]
-  [["View & Filter"
-    ("v"   "Switch view…"             magit-dash-pr-dashboard-switch-view)
-    ("V"   "Open view in new buffer…" magit-dash-pr-dashboard-open-view)
-    ("B"   "Switch PR buffer…"        magit-dash-pr-dashboard-switch-buffer)
-    ("C"   "Clone view to buffer…"    magit-dash-pr-dashboard-clone-view)
+  [["View"
+    ("vs"  "Switch view…"             magit-dash-pr-dashboard-switch-view)
+    ("vo"  "Open view in new buffer…" magit-dash-pr-dashboard-open-view)
+    ("vb"  "Switch PR buffer…"        magit-dash-pr-dashboard-switch-buffer)
+    ("vc"  "Clone view to buffer…"    magit-dash-pr-dashboard-clone-view)
     ("tc"  "Toggle column…"           magit-dash-pr-toggle-column)
-    ("to"  "Toggle Org column"        magit-dash-pr-toggle-org)
+    ("to"  "Toggle Org column"        magit-dash-pr-toggle-org)]
+   ["Filter"
     ("ff"  "Set filter…"              magit-dash-pr-dashboard-set-filter)
     ("fa"  "Filter by author…"        magit-dash-pr-dashboard-filter-by-author)
-    ("fs"  "Save filter…"             magit-dash-pr-dashboard-save-filter)
-    ("fl"  "Load saved filter…"       magit-dash-pr-dashboard-apply-saved-filter)
-    ("fd"  "Delete saved filter…"     magit-dash-pr-dashboard-delete-saved-filter)
     ("fx"  (lambda ()
              (if magit-dash-pr-dashboard--hide-failing
                  "Show failing CI"
                "Hide failing CI"))
      magit-dash-pr-dashboard-toggle-hide-failing)
     ("fc"  "Clear all filters"        magit-dash-pr-dashboard-clear-filters)
-    ("fm"  "Fetch more PRs"           magit-dash-pr-dashboard-fetch-more)]
+    ("fs"  "Save filter…"             magit-dash-pr-dashboard-save-filter)
+    ("fl"  "Load saved filter…"       magit-dash-pr-dashboard-apply-saved-filter)
+    ("fd"  "Delete saved filter…"     magit-dash-pr-dashboard-delete-saved-filter)]
    ["Dashboard"
+    ("fm"  "Fetch more PRs"           magit-dash-pr-dashboard-fetch-more)
     ("r"   "Refresh PR(s) at point/marked" magit-dash-pr-dashboard-refresh-entries)
     ("g"   "Refresh all (re-query)"   magit-dash-pr-dashboard-refresh)
     ("y"   "Prune PR cache"           magit-dash-pr-cache-prune)
