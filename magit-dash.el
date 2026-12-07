@@ -520,6 +520,41 @@ It reverts the list when the refresh is cancelled.")
     (when (and buf (buffer-live-p buf))
       (magit-dash--revert-stale-buffer buf))))
 
+;;;; Refresh cancellation guard
+
+(defconst magit-dash--quit-confirm-window 3
+  "Seconds within which a second \\[keyboard-quit] confirms cancelling a refresh.")
+
+(defvar magit-dash--last-quit-time nil
+  "Time of the last \\[magit-dash-keyboard-quit] press during a refresh.")
+
+(defun magit-dash--refresh-running-p ()
+  "Return non-nil when the current buffer has a refresh in flight."
+  (and (functionp magit-dash--refresh-cancel-handle)
+       magit-dash--dim-overlay
+       (overlay-buffer magit-dash--dim-overlay)))
+
+(defun magit-dash-keyboard-quit ()
+  "Quit, but only cancel a running refresh after two presses and a confirmation.
+The first press while a refresh is running just says so.  A second press
+within `magit-dash--quit-confirm-window' seconds asks `y-or-n-p' before
+cancelling; cached rows are kept either way.  With no refresh running this
+is `keyboard-quit'."
+  (interactive)
+  (cond
+   ((not (magit-dash--refresh-running-p))
+    (keyboard-quit))
+   ((and magit-dash--last-quit-time
+         (< (float-time (time-since magit-dash--last-quit-time))
+            magit-dash--quit-confirm-window))
+    (setq magit-dash--last-quit-time nil)
+    (when (y-or-n-p "Cancel the running refresh? ")
+      (magit-dash--cancel-refresh-jobs)
+      (message "magit-dash: refresh cancelled")))
+   (t
+    (setq magit-dash--last-quit-time (current-time))
+    (message "magit-dash: refresh running; press C-g again to cancel"))))
+
 ;;;; Hooks and operations
 
 (defconst magit-dash--hook-operations '(:fetch :pull :stage :stage-all :commit :push :sync)
@@ -2906,6 +2941,7 @@ right-aligned."
     (keymap-set m "d"   #'magit-dash-magit-diff)
     (keymap-set m "e"   #'magit-dash-find-file)
     (keymap-set m "q"   #'magit-dash-quit-window)
+    (keymap-set m "C-g" #'magit-dash-keyboard-quit)
     (keymap-set m "?"   #'magit-dash-menu)
     (keymap-set m "!"   #'magit-dash-magit-dispatch)
     (keymap-set m "/"   #'magit-dash-hide-select)

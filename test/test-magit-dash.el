@@ -2223,6 +2223,21 @@ they are not consulted even when their own auto-* flags are set."
     (should-not (seq-find (lambda (r) (equal "/tmp/main" (magit-dash-repo-path r)))
                           result))))
 
+(ert-deftest magit-dash/keyboard-quit-guards-running-refresh ()
+  "A running refresh needs two presses and a confirmation to cancel."
+  (with-temp-buffer
+    (let ((magit-dash--refresh-cancel-handle #'ignore)
+          (magit-dash--last-quit-time nil)
+          (cancelled nil))
+      (setq magit-dash--dim-overlay (make-overlay (point-min) (point-max)))
+      (cl-letf (((symbol-function 'magit-dash--cancel-refresh-jobs)
+                 (lambda () (setq cancelled t)))
+                ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+        (magit-dash-keyboard-quit)
+        (should-not cancelled)
+        (magit-dash-keyboard-quit)
+        (should cancelled)))))
+
 (ert-deftest magit-dash/refresh-cancel-restores-cleared-cache ()
   "Cancelling a refresh puts back the stats it cleared, so rows keep details."
   (let* ((path "/tmp/cancel-restore")
