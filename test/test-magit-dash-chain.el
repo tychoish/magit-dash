@@ -594,23 +594,37 @@
           (should (eq :false (plist-get res :valid)))
           (should (eq :null (plist-get res :plan_id))))))))
 
+(defun magit-dash-chain-test--settle (plan)
+  "Let timers run until PLAN's first step leaves `waiting', for up to two seconds."
+  (let ((deadline (+ (float-time) 2)))
+    (while (and (eq 'waiting (hitl-plan-step-status (car (hitl-plan-steps plan))))
+                (< (float-time) deadline))
+      (sit-for 0.02))))
+
 (ert-deftest magit-dash-chain-test-interactive-plan-opens-review ()
-  "The interactive command creates the plan and opens its review buffer."
+  "The interactive command opens a collecting plan whose first step builds the chain."
   (magit-dash-chain-test--with-env (root)
     (require (quote hitl-plan-ui))
     (let ((repo (magit-dash-chain-test--setup-chain root)) reviewed)
       (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug) (lambda (&rest _) "o/r"))
+                ((symbol-function 'message) #'ignore)
                 ((symbol-function 'hitl-plan-review) (lambda (p &rest _) (setq reviewed p))))
         (let ((plan (magit-dash-chain-plan repo "1")))
           (should (eq plan reviewed))
           (should-not (hitl-plan-origin-mcp-p plan))
-          (should (= 2 (length (hitl-plan-steps plan)))))
-        ;; invalid chain: error, no review
-        (setq reviewed nil
-              magit-dash-chain-test--prs (list (magit-dash-chain-test--pr 1 "feat/zzz" "main")))
-        (should-error (magit-dash-chain-plan repo "1") :type 'user-error)
-        (should-not reviewed)
-        (kill-buffer "*magit-dash-chain*")))))
+          (should (eq 'waiting (hitl-plan-step-status (car (hitl-plan-steps plan)))))
+          (magit-dash-chain-test--settle plan)
+          (should (equal '(done pending pending)
+                         (seq-map #'hitl-plan-step-status (hitl-plan-steps plan))))
+          (should (string-match-p "feat/a" (plist-get (magit-dash-chain--meta plan) :tree)))
+          (should (file-exists-p (magit-dash-chain-record-file plan))))
+        ;; invalid chain: the collect step fails with the problems, nothing is appended
+        (setq magit-dash-chain-test--prs (list (magit-dash-chain-test--pr 1 "feat/zzz" "main")))
+        (let ((plan (magit-dash-chain-plan repo "1")))
+          (magit-dash-chain-test--settle plan)
+          (should (equal '(failed) (seq-map #'hitl-plan-step-status (hitl-plan-steps plan))))
+          (should (string-match-p "Chain is invalid"
+                                  (hitl-plan-step-message (car (hitl-plan-steps plan))))))))))
 
 (ert-deftest magit-dash-chain/validate-ignores-plain-directory-and-uses-real-worktree ()
   "Chain validation ignores plain dirs/unrelated worktrees and uses real branch worktree."

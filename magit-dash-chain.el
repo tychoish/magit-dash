@@ -46,6 +46,8 @@
 (require 'seq)
 (require 'subr-x)
 (require 'hitl-plan)
+(require 'hitl-plan-collect)
+(require 'magit-dash-collect)
 (require 'magit-dash-gh)
 (require 'magit-dash-pr-status)
 (require 'magit-dash-worktree)
@@ -427,6 +429,8 @@ Each node gains :worktree (the existing or planned path) and
 (defun magit-dash-chain--step-label (target)
   "Return a short label for plan step TARGET."
   (pcase (plist-get target :kind)
+    ((guard (plist-get target :collect))
+     (or (plist-get target :label) "collect"))
     ('update (format "update %s <- %s" (plist-get target :branch) (plist-get target :source)))
     ('land (format "land %s%s -> %s"
                    (if (plist-get target :number) (format "#%s " (plist-get target :number)) "")
@@ -786,7 +790,8 @@ the plan, leaving the rest pending.  RESOLVED maps steps to targets."
 
 (defun magit-dash-chain--format-target (target)
   "Return (FILE . LABEL) columns for TARGET."
-  (cons (or (plist-get target :worktree) "") (magit-dash-chain--step-label target)))
+  (or (hitl-plan-collect-format-target target)
+      (cons (or (plist-get target :worktree) "") (magit-dash-chain--step-label target))))
 
 (defun magit-dash-chain--visit-target (target &optional other-window)
   "Visit TARGET's worktree in Dired, in another window when OTHER-WINDOW."
@@ -838,13 +843,15 @@ the plan, leaving the rest pending.  RESOLVED maps steps to targets."
   (magit-dash-chain--write-record plan))
 
 (defun magit-dash-chain--target-directory (target)
-  "Return TARGET's existing branch worktree or parent repository."
-  (seq-find #'file-directory-p
-            (delq nil
-                  (list (magit-dash-chain--worktree-for-branch
-                         (plist-get target :repo-dir) (plist-get target :branch))
-                        (plist-get target :worktree)
-                        (plist-get target :repo-dir)))))
+  "Return TARGET's existing branch worktree or parent repository.
+A collect target has none."
+  (unless (plist-get target :collect)
+    (seq-find #'file-directory-p
+              (delq nil
+                    (list (magit-dash-chain--worktree-for-branch
+                           (plist-get target :repo-dir) (plist-get target :branch))
+                          (plist-get target :worktree)
+                          (plist-get target :repo-dir))))))
 
 (defun magit-dash-chain--recover-step (_plan step)
   "Dispatch an agent task to repair failed chain STEP."
@@ -886,6 +893,10 @@ the plan, leaving the rest pending.  RESOLVED maps steps to targets."
   :describe (lambda (&rest _) "merge parent/base into each chain branch (no rebase)")
   :schema '("none: each target carries its own kind (update or land)"))
 
+(hitl-plan-register-collect 'magit-dash-chain
+                           :collectors '(magit-dash-chain-collect)
+                           :collected #'magit-dash-chain--collected)
+
 ;;;; Plan construction
 
 (defun magit-dash-chain--targets (chain land)
@@ -911,6 +922,21 @@ the plan, leaving the rest pending.  RESOLVED maps steps to targets."
                 targets))))
     (nreverse targets)))
 
+(defun magit-dash-chain--description (chain ascii)
+  "Return the plan description for CHAIN rendered as ASCII."
+  (format "PR chain %s onto %s (merge commits only, no rebase)\n\n%s"
+          (plist-get chain :root) (plist-get chain :base) ascii))
+
+(defun magit-dash-chain--chain-metadata (chain land ascii)
+  "Return the `:chain' plan metadata for CHAIN, LAND and its rendered ASCII."
+  (list :repo-dir (plist-get chain :repo-dir)
+        :base (plist-get chain :base)
+        :root (plist-get chain :root)
+        :land (and land t)
+        :tree ascii
+        :chain-data chain
+        :results nil))
+
 (cl-defun magit-dash-chain-create-plan (chain &key land origin directory)
   "Create and save a plan for validated CHAIN and return it.
 LAND adds explicit push/merge-PR steps.  ORIGIN is `mcp' for plans created
@@ -921,18 +947,38 @@ on behalf of an MCP caller (making them subject to approval gating)."
                 :directory directory
                 :targets (magit-dash-chain--targets chain land)
                 :ops (list 'chain-step)
-                :description (format "PR chain %s onto %s (merge commits only, no rebase)\n\n%s"
-                                     (plist-get chain :root) (plist-get chain :base) ascii)
+                :description (magit-dash-chain--description chain ascii)
                 :metadata (append (and origin (list :origin origin))
-                                  (list :chain (list :repo-dir (plist-get chain :repo-dir)
-                                                     :base (plist-get chain :base)
-                                                     :root (plist-get chain :root)
-                                                     :land (and land t)
-                                                     :tree ascii
-                                                     :chain-data chain
-                                                     :results nil))))))
+                                  (list :chain (magit-dash-chain--chain-metadata
+                                                chain land ascii))))))
     (magit-dash-chain--write-record plan)
     plan))
+
+(defun magit-dash-chain-collect (repo-dir root base land)
+  "Discover and validate the chain under ROOT in REPO-DIR; return its plan work.
+Run by the plan's `collect' step, in a sprite when one is configured.  The
+result is a plist of the chain's `:targets', `:description' and `:metadata'.
+An invalid chain signals an error naming its problems."
+  (require 'magit-dash-mcp)
+  (let* ((slug (magit-dash-mcp--resolve-repo-slug repo-dir repo-dir))
+         (chain (magit-dash-chain-validate
+                 (plist-put (magit-dash-chain-discover
+                             repo-dir root base (magit-dash-chain--fetch-prs slug repo-dir))
+                            :slug slug)))
+         (errors (plist-get chain :errors))
+         (ascii (magit-dash-chain-render-ascii chain)))
+    (when errors
+      (error "Chain is invalid (%d error%s):\n%s\n\n%s" (length errors)
+             (if (= 1 (length errors)) "" "s")
+             (mapconcat (lambda (e) (concat "  - " e)) errors "\n")
+             ascii))
+    (list :targets (magit-dash-chain--targets chain land)
+          :description (magit-dash-chain--description chain ascii)
+          :metadata (list :chain (magit-dash-chain--chain-metadata chain land ascii)))))
+
+(defun magit-dash-chain--collected (plan _response)
+  "Write PLAN's org record once its chain has been collected."
+  (magit-dash-chain--write-record plan))
 
 ;;;; Resume
 
@@ -1078,8 +1124,10 @@ Refused branches still contain merges of the undone states"
 (defun magit-dash-chain-plan (repo-dir root &optional base land)
   "Plan a sequential merge of the PR chain under ROOT in REPO-DIR.
 Interactively, use the PR or repository at point in a magit-dash buffer
-\(else prompt), show the validated tree, and open the plan in the hitl
-review buffer; press the review buffer's execute key to run it.  With a
+\(else prompt) and open the plan in the hitl review buffer at once.  Its
+first step discovers and validates the chain (in `magit-dash-collect-sprite'
+when set) and appends the merge steps, or fails with the chain's errors;
+press the review buffer's execute key to run them.  With a
 prefix argument also add steps that push and merge each PR (LAND).
 Never rebases; merge conflicts halt the plan (see `magit-dash-chain-resume')."
   (interactive
@@ -1088,26 +1136,20 @@ Never rebases; merge conflicts halt the plan (see `magit-dash-chain-resume')."
                    (read-directory-name "Repository: " (magit-dash-chain--toplevel))))
           (root (read-string "Root PR number or branch: " (cdr ctx))))
      (list dir root nil current-prefix-arg)))
-  (let* ((slug (magit-dash-mcp--resolve-repo-slug repo-dir repo-dir))
-         (chain (magit-dash-chain-validate
-                 (plist-put (magit-dash-chain-discover
-                             repo-dir root base (magit-dash-chain--fetch-prs slug repo-dir))
-                            :slug slug)))
-         (errors (plist-get chain :errors)))
-    (if errors
-        (with-current-buffer (get-buffer-create "*magit-dash-chain*")
-          (let ((inhibit-read-only t))
-            (erase-buffer)
-            (insert (magit-dash-chain-render-ascii chain) "\n\nErrors:\n"
-                    (mapconcat (lambda (e) (concat "  - " e)) errors "\n") "\n"))
-          (special-mode)
-          (pop-to-buffer (current-buffer))
-          (user-error "Chain is invalid (%d error%s)" (length errors)
-                      (if (= 1 (length errors)) "" "s")))
-      (let ((plan (magit-dash-chain-create-plan chain :land land)))
-        (require 'hitl-plan-ui)
-        (hitl-plan-review plan)
-        plan))))
+  (let ((plan (hitl-plan-create-collecting
+               :domain 'magit-dash-chain
+               :collector 'magit-dash-chain-collect
+               :feature 'magit-dash-chain
+               :args (list repo-dir root base land)
+               :op 'chain-step
+               :label (format "discover and validate the chain under %s" root)
+               :description (format "PR chain %s (collecting)" root)
+               :metadata (list :chain (list :repo-dir repo-dir :root root :base base
+                                            :land (and land t) :results nil)))))
+    (require 'hitl-plan-ui)
+    (hitl-plan-review plan)
+    (magit-dash-collect-start plan)
+    plan))
 
 (defun magit-dash-chain--toplevel ()
   "Return the current repository root, or `default-directory'."
