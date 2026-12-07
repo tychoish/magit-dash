@@ -37,6 +37,7 @@
 
 (declare-function magit-dash-chain-plan "magit-dash-chain")
 (declare-function magit-dash-worktree-clean-plan "magit-dash-worktree-clean")
+(declare-function magit-dash-pr-worktrees-plan "magit-dash-pr-worktrees")
 (declare-function magit-dash-worktree-clean-plan-targets "magit-dash-worktree-clean")
 (declare-function magit-dash-worktree-clean-entry-target "magit-dash-worktree-clean")
 (declare-function magit-dash-chain-resume "magit-dash-chain")
@@ -123,9 +124,6 @@ registered or does not set KEY.  DIR identifies the registered checkout."
                          magit-dash-repo-list))
          (opts (and repo (magit-dash-repo-pr repo))))
     (if (plist-member opts key) (plist-get opts key) default)))
-
-(defvar magit-dash-pr--pending-worktrees (make-hash-table :test #'equal)
-  "PR worktrees currently being created, keyed by (REPO . NUMBER).")
 
 ;;; Internal helpers
 
@@ -1741,13 +1739,9 @@ marks freshly fetched data and is never dimmed."
                               (magit-dash-pr-dashboard--string-or-empty
                                (map-elt pr 'baseRefName)))
                              ('worktree
-                              (cond
-                               ((map-elt magit-dash-pr--pending-worktrees
-                                         (magit-dash-pr-dashboard--norm-key repo-name number))
-                                (propertize "?" 'face 'shadow))
-                               ((magit-dash-pr-dashboard--worktree-exists-p entry-id)
-                                (propertize "✓" 'face 'success))
-                               (t (propertize "·" 'face 'shadow))))
+                              (if (magit-dash-pr-dashboard--worktree-exists-p entry-id)
+                                  (propertize "✓" 'face 'success)
+                                (propertize "·" 'face 'shadow)))
                              ('pr
                               (let ((s (number-to-string number)))
                                 (if is-marked
@@ -4346,11 +4340,13 @@ explicit yes."
           :skipped))))))
 
 ;;;###autoload
-(defun magit-dash-pr-create-all-worktrees (&optional _repo-dir)
-  "Create worktrees for PRs in the current PR dashboard view.
-_REPO-DIR is retained for compatibility; the dashboard view determines scope."
+(defun magit-dash-pr-create-all-worktrees (&optional repo-dir)
+  "Plan worktrees for all of your open PRs in REPO-DIR.
+Without REPO-DIR, use the repository of the current PR dashboard."
   (interactive)
-  (magit-dash-pr-dashboard-create-all-worktrees))
+  (if repo-dir
+      (magit-dash-pr-worktrees-plan repo-dir)
+    (magit-dash-pr-dashboard-create-all-worktrees)))
 
 (defun magit-dash-pr-dashboard--repo-path-at-point ()
   "Return registered local repository path for PR at point.
@@ -4379,170 +4375,16 @@ execute it there."
         (magit-dash-worktree-clean-plan-targets targets "Delete worktrees of marked PRs"))
     (magit-dash-worktree-clean-plan (magit-dash-pr-dashboard--repo-path-at-point))))
 
-(defun magit-dash-pr--run-git-async (dir args callback)
-  "Run git ARGS in DIR and call CALLBACK with exit code and output."
-  (let ((default-directory dir)
-        (buffer (generate-new-buffer " *magit-dash-pr-git*")))
-    (condition-case err
-        (make-process
-         :name "magit-dash-pr-git" :buffer buffer :noquery t :connection-type 'pipe
-         :command (cons "git" args)
-         :sentinel (lambda (process _event)
-                     (when (memq (process-status process) '(exit signal))
-                       (let ((output (with-current-buffer (process-buffer process) (buffer-string)))
-                             (code (process-exit-status process)))
-                         (kill-buffer (process-buffer process))
-                         (funcall callback code output)))))
-      (error (kill-buffer buffer) (funcall callback 1 (error-message-string err))))))
-
-(defun magit-dash-pr--create-batch-async (targets buffer existing missing)
-  "Create TARGETS sequentially, updating BUFFER and reporting batch counts."
-  (let ((created 0)
-        (failed 0)
-        (refresh (lambda ()
-                   (when (buffer-live-p buffer)
-                     (with-current-buffer buffer
-                       (magit-dash-pr-dashboard--rebuild-entries)))))
-        (next nil))
-    (setq next
-          (lambda (remaining)
-            (if (null remaining)
-                (progn
-                  (funcall refresh)
-                  (message "magit-gh: batch creation complete — %d created, %d existing, %d without local checkout, %d failed"
-                           created existing missing failed))
-              (let* ((target (car remaining))
-                     (entry (car target))
-                     (branch (cdr target))
-                     (repo (plist-get entry :repo))
-                     (number (plist-get entry :number))
-                     (key (magit-dash-pr-dashboard--norm-key repo number))
-                     (dir (magit-dash-pr-dashboard--find-local-path repo))
-                     (path (and dir (magit-dash-pr--compute-worktree-path
-                                     dir (magit-dash-pr--entry-worktree-name entry dir) entry)))
-                     (finish (lambda (error-message)
-                               (map-delete magit-dash-pr--pending-worktrees key)
-                               (if error-message
-                                   (progn
-                                     (setq failed (1+ failed))
-                                     (message "magit-gh: failed to create %s #%d: %s"
-                                              repo number error-message))
-                                 (setq created (1+ created))
-                                 (message "magit-gh: created worktree for %s #%d" repo number))
-                               (funcall refresh)
-                               (funcall next (cdr remaining)))))
-                (cond
-                 ((not (and dir (file-directory-p dir)))
-                  (funcall finish "local checkout unavailable"))
-                 ((let* ((main-dir (magit-dash-worktree-main-dir dir))
-                         (pr-data (or (plist-get entry :pr)
-                                      (and branch (list (cons 'number number)
-                                                        (cons 'headRefName branch))))))
-                    (if pr-data
-                        (magit-dash-pr--find-corroborated-worktree main-dir number pr-data repo)
-                      (magit-dash-pr--find-existing-worktree main-dir number)))
-                  (map-delete magit-dash-pr--pending-worktrees key)
-                  (setq existing (1+ existing))
-                  (funcall refresh)
-                  (funcall next (cdr remaining)))
-                 (t
-                  (message "magit-gh: fetching %s #%d (%s)…" repo number branch)
-                  (magit-dash-pr--run-git-async
-                   dir (list "fetch" "origin" (format "pull/%d/head:%s" number branch))
-                   (lambda (code output)
-                     (if (not (zerop code))
-                         (funcall finish (string-trim output))
-                       (condition-case err
-                           (progn
-                             (make-directory (file-name-directory path) t)
-                             (magit-dash-pr--run-git-async
-                              dir (list "worktree" "add" path branch)
-                              (lambda (add-code add-output)
-                                (if (not (zerop add-code))
-                                    (funcall finish (string-trim add-output))
-                                  (condition-case symlink-error
-                                      (progn
-                                        (when (fboundp 'magit-dash-worktree-symlink-worktree)
-                                          (magit-dash-worktree-symlink-worktree path dir))
-                                        (funcall finish nil))
-                                    (error (funcall finish (error-message-string symlink-error))))))))
-                         (error (funcall finish (error-message-string err)))))))))))))
-    (funcall next targets)))
-
 (defun magit-dash-pr-dashboard-create-all-worktrees ()
-  "Confirm and create worktrees for PRs in the current dashboard view."
+  "Plan worktrees for all of your open PRs in the dashboard's repository.
+The repository is the view's repo filter, else that of the PR at point."
   (interactive)
   (unless (derived-mode-p 'magit-dash-pr-dashboard-mode)
     (user-error "Open a PR dashboard and run this command in its buffer"))
-  (let ((targets nil)
-        (existing 0)
-        (missing 0)
-        (queued 0))
-    (seq-do
-     (lambda (item)
-       (let* ((entry (car item))
-              (repo (plist-get entry :repo))
-              (number (plist-get entry :number))
-              (path (magit-dash-pr-dashboard--find-local-path repo)))
-         (if (not (and path (file-directory-p path)))
-             (setq missing (1+ missing))
-           (let* ((main-dir (magit-dash-worktree-main-dir path))
-                  (pr (plist-get entry :pr))
-                  (known-branch (or (plist-get entry :head-ref)
-                                    (and pr (map-elt pr 'headRefName))))
-                  (corrob-pr (or (and (map-elt pr 'headRefName) pr)
-                                 (and known-branch
-                                      (append pr (list (cons 'number number)
-                                                       (cons 'headRefName known-branch)))))))
-             (if (or (map-elt magit-dash-pr--pending-worktrees
-                              (magit-dash-pr-dashboard--norm-key repo number))
-                     (if corrob-pr
-                         (magit-dash-pr--find-corroborated-worktree main-dir number corrob-pr repo)
-                       (magit-dash-pr--find-existing-worktree main-dir number)))
-                 (setq existing (1+ existing))
-               (let* ((resolved-pr (or corrob-pr
-                                       (and repo number
-                                            (magit-dash-pr--fetch-pr repo number main-dir))
-                                       pr))
-                      (branch (or (and resolved-pr (map-elt resolved-pr 'headRefName))
-                                  (magit-dash-pr--resolve-remote-branch
-                                   repo number resolved-pr main-dir)))
-                      (check-pr (or (and (map-elt resolved-pr 'headRefName) resolved-pr)
-                                    (append resolved-pr
-                                            (list (cons 'number number)
-                                                  (cons 'headRefName branch)))))
-                      (prepared (copy-sequence entry)))
-                 (if (magit-dash-pr--find-corroborated-worktree main-dir number check-pr repo)
-                     (setq existing (1+ existing))
-                   ;; Preserve the reviewed branch for the actual creation.
-                   (setq prepared (plist-put prepared :pr check-pr))
-                   (push (cons prepared branch) targets))))))))
-     tabulated-list-entries)
-    (setq targets (nreverse targets))
-    (if (null targets)
-        (message "magit-gh: no worktrees to create (%d existing, %d without local checkout)"
-                 existing missing)
-      (with-output-to-temp-buffer "*PR worktrees to create*"
-        (princ "Worktrees to create from the current PR view:\n\n")
-        (seq-do (lambda (target)
-                  (let ((entry (car target)))
-                    (princ (format "%s #%s  %s\n" (plist-get entry :repo)
-                                   (plist-get entry :number) (cdr target)))))
-                targets)
-        (princ (format "\n%d existing; %d without local checkout.\n" existing missing)))
-      (when (yes-or-no-p (format "Create %d worktree(s) listed in *PR worktrees to create*? "
-                                 (length targets)))
-        (setq queued (length targets))
-        (seq-do (lambda (target)
-                  (let ((entry (car target)))
-                    (setf (map-elt magit-dash-pr--pending-worktrees
-                                   (magit-dash-pr-dashboard--norm-key
-                                    (plist-get entry :repo) (plist-get entry :number)))
-                          t)))
-                targets)
-        (magit-dash-pr-dashboard--rebuild-entries)
-        (magit-dash-pr--create-batch-async targets (current-buffer) existing missing)))
-    (list :queued queued :existing existing :missing missing)))
+  (magit-dash-pr-worktrees-plan
+   (or (when-let* ((repo (plist-get magit-dash-pr-dashboard--filters :repo)))
+         (magit-dash-pr-dashboard--find-local-path repo))
+       (magit-dash-pr-dashboard--repo-path-at-point))))
 
 (defun magit-dash-pr-dashboard-fetch-ci ()
   "Fetch GitHub Actions CI logs for the pull request at point."

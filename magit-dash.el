@@ -56,6 +56,7 @@
 (require 'magit-dash-submodules)
 (require 'magit-dash-worktree)
 (require 'magit-dash-worktree-clean)
+(require 'magit-dash-pr-worktrees)
 (require 'magit-dash-status)
 (require 'magit-dash-review)
 (require 'magit-dash-review-hitl)

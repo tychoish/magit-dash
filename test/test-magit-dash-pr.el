@@ -1123,77 +1123,11 @@
       (should (eq :skipped (magit-dash-pr--clean-worktree-for-entry entry nil)))
       (should-not deleted))))
 
-(ert-deftest magit-dash-pr/create-all-worktrees-respects-view-and-confirmation ()
-  "Only view entries without worktrees are proposed and created after confirmation."
-  (with-temp-buffer
-    (magit-dash-pr-dashboard-mode)
-    (setq magit-dash-pr-dashboard--filters '(:repo "o/r" :author "@me"))
-    (setq tabulated-list-entries
-          '(((:repo "o/r" :number 10 :pr ((headRefName . "existing"))) [])
-            ((:repo "o/r" :number 20 :pr ((headRefName . "feature"))) [])))
-    (let (created proposed (confirm nil)
-          (magit-dash-pr--pending-worktrees (make-hash-table :test #'equal)))
-      (cl-letf (((symbol-function 'magit-dash-pr-dashboard--find-local-path) (lambda (_) "/tmp"))
-                ((symbol-function 'magit-dash-pr--git-worktrees)
-                 (lambda (_) '(((path . "/tmp/existing") (branch . "existing")))))
-                ((symbol-function 'magit-dash-pr--find-existing-worktree)
-                 (lambda (_dir number &rest _) (when (= number 10) "/tmp/existing")))
-                ((symbol-function 'magit-dash-pr--fetch-repo-prs)
-                 (lambda (&rest _) (ert-fail "Must not fetch repository PRs")))
-                ((symbol-function 'magit-dash-pr-dashboard-refresh)
-                 (lambda () (ert-fail "Must not refresh the view")))
-                ((symbol-function 'magit-dash-pr-dashboard--rebuild-entries) #'ignore)
-                ((symbol-function 'yes-or-no-p)
-                 (lambda (_prompt)
-                   (setq proposed (with-current-buffer "*PR worktrees to create*" (buffer-string)))
-                   confirm))
-                ((symbol-function 'magit-dash-pr--create-batch-async)
-                 (lambda (targets &rest _)
-                   (setq created (mapcar (lambda (target) (plist-get (car target) :number)) targets)))))
-        (magit-dash-pr-create-all-worktrees)
-        (should-not created)
-        (should (string-match-p "o/r #20  feature" proposed))
-        (should-not (string-match-p "o/r #10" proposed))
-        (setq confirm t)
-        (let ((result (magit-dash-pr-dashboard-create-all-worktrees)))
-          (should (equal created '(20)))
-          (should (= 1 (plist-get result :queued)))
-          (should (= 1 (plist-get result :existing))))))))
 
-(ert-deftest magit-dash-pr/batch-creates-after-fetch-and-clears-pending ()
-  (let* ((entry '(:repo "o/r" :number 20 :pr ((headRefName . "feature"))))
-         (magit-dash-pr--pending-worktrees (make-hash-table :test #'equal))
-         calls callback)
-    (puthash '("o/r" . 20) t magit-dash-pr--pending-worktrees)
-    (cl-letf (((symbol-function 'magit-dash-pr-dashboard--find-local-path) (lambda (_) "/tmp"))
-              ((symbol-function 'magit-dash-pr--find-existing-worktree) (lambda (&rest _) nil))
-              ((symbol-function 'magit-dash-pr-dashboard--rebuild-entries) #'ignore)
-              ((symbol-function 'magit-dash-pr--compute-worktree-path) (lambda (&rest _) "/tmp/pr-20"))
-              ((symbol-function 'magit-dash-worktree-symlink-worktree) #'ignore)
-              ((symbol-function 'magit-dash-pr--run-git-async)
-               (lambda (_dir args cb) (push args calls) (setq callback cb))))
-      (magit-dash-pr--create-batch-async (list (cons entry "feature")) (current-buffer) 0 0)
-      (should (equal (caar calls) "fetch"))
-      (should (gethash '("o/r" . 20) magit-dash-pr--pending-worktrees))
-      (funcall callback 0 "")
-      (should (equal (car calls) '("worktree" "add" "/tmp/pr-20" "feature")))
-      (funcall callback 0 "")
-      (should-not (gethash '("o/r" . 20) magit-dash-pr--pending-worktrees)))))
 
-(ert-deftest magit-dash-pr/batch-fetch-failure-does-not-add-worktree ()
-  (let ((magit-dash-pr--pending-worktrees (make-hash-table :test #'equal))
-        calls callback)
-    (puthash '("o/r" . 20) t magit-dash-pr--pending-worktrees)
-    (cl-letf (((symbol-function 'magit-dash-pr-dashboard--find-local-path) (lambda (_) "/tmp"))
-              ((symbol-function 'magit-dash-pr--find-existing-worktree) (lambda (&rest _) nil))
-              ((symbol-function 'magit-dash-pr-dashboard--rebuild-entries) #'ignore)
-              ((symbol-function 'magit-dash-pr--run-git-async)
-               (lambda (_dir args cb) (push args calls) (setq callback cb))))
-      (magit-dash-pr--create-batch-async
-       (list (cons '(:repo "o/r" :number 20) "feature")) (current-buffer) 0 0)
-      (funcall callback 1 "fetch failed")
-      (should (= 1 (length calls)))
-      (should-not (gethash '("o/r" . 20) magit-dash-pr--pending-worktrees)))))
+
+
+
 
 (ert-deftest magit-dash-pr/fetch-pr-uses-account-aware-runner ()
   (let (called)
@@ -3177,37 +3111,7 @@ spawns (which also error, so no network)."
               (should-not (file-directory-p wt)))))
       (delete-directory repo t))))
 
-(ert-deftest magit-dash-pr/pending-worktrees-case-insensitive ()
-  "Pending worktrees table normalizes repo case across build-entry and batch creation."
-  (let ((magit-dash-pr--pending-worktrees (make-hash-table :test #'equal))
-        (repo (magit-dash-test--make-repo)))
-    (unwind-protect
-        (with-temp-buffer
-          (magit-dash-pr-dashboard-mode)
-          (setq tabulated-list-entries
-                (list (magit-dash-pr-dashboard--build-entry
-                       '((number . 7) (title . "t") (headRefName . "feat"))
-                       "Owner/Repo")))
-          (cl-letf (((symbol-function 'magit-dash-pr-dashboard--find-local-path) (lambda (_) repo))
-                    ((symbol-function 'magit-dash-pr--find-corroborated-worktree) (lambda (&rest _) nil))
-                    ((symbol-function 'magit-dash-pr--find-existing-worktree) (lambda (&rest _) nil))
-                    ((symbol-function 'magit-dash-pr-own-p) (lambda (&rest _) t))
-                    ((symbol-function 'yes-or-no-p) (lambda (_) t))
-                    ((symbol-function 'magit-dash-pr--create-batch-async) #'ignore))
-            (magit-dash-pr-dashboard-create-all-worktrees))
-          ;; Querying build-entry with lowercase repo sees the pending '?' marker.
-          (let* ((idx (seq-position (magit-dash-pr--active-columns) 'worktree))
-                 (entry (magit-dash-pr-dashboard--build-entry
-                         '((number . 7) (title . "t") (headRefName . "feat"))
-                         "owner/repo")))
-            (should (equal "?" (substring-no-properties (aref (cadr entry) idx)))))
-          ;; Batch cleanup with mixed case clears the pending entry.
-          (cl-letf (((symbol-function 'magit-dash-pr-dashboard--find-local-path) (lambda (_) nil)))
-            (magit-dash-pr--create-batch-async
-             (list (cons (list :repo "owner/repo" :number 7) "feat"))
-             (current-buffer) 0 0))
-          (should (= 0 (hash-table-count magit-dash-pr--pending-worktrees))))
-      (delete-directory repo t))))
+
 
 (ert-deftest magit-dash-pr/prune-keybinding-bound ()
   "PR dashboard binds `y' to `magit-dash-pr-cache-prune'."
