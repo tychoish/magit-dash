@@ -438,7 +438,7 @@ Can be:
   :group 'magit-dash)
 
 (defconst magit-dash-pr--default-columns
-  '((org . nil) (repo . t) (pr . t) (author . t) (ci . nil) (status . t) (drift . t) (title . t) (base . nil) (worktree . t) (updated . t) (age . nil) (comments . t) (review . t) (approvals . t) (threads . t) (new . nil))
+  '((org . nil) (repo . t) (pr . t) (author . t) (ci . nil) (status . t) (title . t) (base . nil) (worktree . t) (drift . t) (updated . t) (age . nil) (comments . t) (review . t) (approvals . t) (threads . t) (new . nil))
   "Default enabled state of each PR dashboard column.
 Columns missing from a persisted `magit-dash-pr-columns' fall back to this.")
 
@@ -449,10 +449,10 @@ Persisted across sessions via `savehist-additional-variables'.")
 
 
 (defconst magit-dash-pr--all-columns
-  '(org repo pr author ci status drift title base worktree updated age comments review approvals threads new)
+  '(org repo pr author ci status title base worktree drift updated age comments review approvals threads new)
   "All available PR dashboard columns in display order.
-Grouped into identity (org, repo, pr, author), branch/CI status (ci, status,
-drift), details (title, base, worktree, updated, age, comments), and review
+Grouped into identity (org, repo, pr, author), branch/CI status (ci, status),
+details (title, base, worktree, drift, updated, age, comments), and review
 status (review, approvals, threads, new).")
 
 (defconst magit-dash-pr--column-defs
@@ -581,13 +581,18 @@ and current buffer rows."
     (sort (delete-dups author-logins) #'string-lessp)))
 
 (defun magit-dash-pr--active-columns ()
-  "Return PR column symbols that are currently enabled, in display order."
+  "Return PR column symbols that are currently enabled, in display order.
+The author column is omitted for an `@me' view and the repo column for a
+view filtered to one repository, since every row would repeat the value."
   (seq-filter (lambda (column)
                 (and (magit-dash-pr--column-enabled-p column)
                      (not (and (eq column 'author)
                                (local-variable-p 'magit-dash-pr-dashboard--filters)
                                (equal (plist-get magit-dash-pr-dashboard--filters :author)
-                                      "@me")))))
+                                      "@me")))
+                     (not (and (eq column 'repo)
+                               (local-variable-p 'magit-dash-pr-dashboard--filters)
+                               (plist-get magit-dash-pr-dashboard--filters :repo)))))
               magit-dash-pr--all-columns))
 
 (defun magit-dash-pr-toggle-column (col)
@@ -1452,10 +1457,27 @@ See `magit-dash-pr-dashboard--norm-key'."
         (forward-line 1)))
     found))
 
+(defun magit-dash-pr-dashboard--rebuilt-entries (entries)
+  "Return ENTRIES rebuilt from their ids for the current marks and columns."
+  (seq-map (lambda (entry)
+             (let ((id (car entry)))
+               (magit-dash-pr-dashboard--build-entry
+                (plist-get id :pr)
+                (plist-get id :repo)
+                (plist-get id :fetched-at))))
+           entries))
+
 (defun magit-dash-pr-dashboard--print ()
   "Redraw the table, keeping every window's point and scroll position.
 Rows are matched by (REPO . NUMBER) because async CI enrichment rebuilds
-row ids, which defeats `tabulated-list-print's `equal' matching."
+row ids, which defeats `tabulated-list-print's `equal' matching.
+A filter change can add or drop a column (see `magit-dash-pr--active-columns');
+the format, header and rows are rebuilt first when their widths disagree."
+  (unless (= (length tabulated-list-format) (length (magit-dash-pr--active-columns)))
+    (setq tabulated-list-format (magit-dash-pr-dashboard--build-format))
+    (tabulated-list-init-header)
+    (setq tabulated-list-entries
+          (magit-dash-pr-dashboard--rebuilt-entries tabulated-list-entries)))
   (let ((saved (seq-map (lambda (win)
                           (list win
                                 (magit-dash-pr-dashboard--key-at (window-point win))
@@ -2431,13 +2453,7 @@ other buffers."
   "Rebuild `tabulated-list-entries' in place to reflect current marks."
   (when (derived-mode-p 'tabulated-list-mode)
     (setq tabulated-list-entries
-          (seq-map (lambda (entry)
-                     (let ((id (car entry)))
-                       (magit-dash-pr-dashboard--build-entry
-                        (plist-get id :pr)
-                        (plist-get id :repo)
-                        (plist-get id :fetched-at))))
-                   tabulated-list-entries))
+          (magit-dash-pr-dashboard--rebuilt-entries tabulated-list-entries))
     (magit-dash-pr-dashboard--print)))
 
 (defun magit-dash-pr-dashboard-toggle-mark ()

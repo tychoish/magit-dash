@@ -87,7 +87,15 @@
       (should (string-match-p "2\\*\\'" cell))
       (should (string-match-p "2 unpushed" (get-text-property 0 'help-echo cell))))))
 
-
+(ert-deftest magit-dash-pr-dashboard-repo-column-hidden-for-repo-filter ()
+  (with-temp-buffer
+    (setq-local magit-dash-pr-dashboard--filters (list :state "open" :repo "o/r"))
+    (should-not (memq 'repo (magit-dash-pr--active-columns)))
+    (setq-local magit-dash-pr-dashboard--filters (list :state "open"))
+    (should (memq 'repo (magit-dash-pr--active-columns)))
+    (should (equal '(worktree drift updated)
+                   (seq-filter (lambda (c) (memq c '(worktree drift updated)))
+                               magit-dash-pr--all-columns)))))
 
 
 

@@ -432,9 +432,9 @@
     (should (equal "Repo" (car (aref fmt 1))))
     (should (equal "PR#" (car (aref fmt 2))))
     (should (equal "Status" (car (aref fmt 3))))
-    (should (equal "Drift" (car (aref fmt 4))))
-    (should (equal "Title" (car (aref fmt 5))))
-    (should (equal "WT" (car (aref fmt 6))))
+    (should (equal "Title" (car (aref fmt 4))))
+    (should (equal "WT" (car (aref fmt 5))))
+    (should (equal "Drift" (car (aref fmt 6))))
     (should (equal "Updated" (car (aref fmt 7))))))
 
 (ert-deftest magit-dash-pr/build-format-fallback-no-entries ()
@@ -574,7 +574,7 @@
   (should (eq t (alist-get 'title magit-dash-pr-columns)))
   (should (eq t (alist-get 'worktree magit-dash-pr-columns)))
   (should (eq t (alist-get 'updated magit-dash-pr-columns)))
-  (should (equal '(repo pr author status drift title worktree updated comments review approvals threads)
+  (should (equal '(repo pr author status title worktree drift updated comments review approvals threads)
                  (magit-dash-pr--active-columns)))
   (let ((was-on (bound-and-true-p magit-dash-global-mode)))
     (unwind-protect
@@ -695,11 +695,12 @@
     (should (equal "15" (substring-no-properties (aref vec 1))))
     ;; Status shows CI without clean/stack- clutter; Drift is its own column.
     (should (equal "x" (substring-no-properties (aref vec 2))))
-    (should (equal "" (substring-no-properties (aref vec 3))))
-    ;; Title column is aref 4 -> "Fix stuff"
-    (should (equal "Fix stuff" (substring-no-properties (aref vec 4))))
-    ;; WT column is aref 5 -> "·"
-    (should (equal "·" (substring-no-properties (aref vec 5))))
+    ;; Title column is aref 3 -> "Fix stuff"
+    (should (equal "Fix stuff" (substring-no-properties (aref vec 3))))
+    ;; WT column is aref 4 -> "·"
+    (should (equal "·" (substring-no-properties (aref vec 4))))
+    ;; Drift is aref 5 and empty without counts.
+    (should (equal "" (substring-no-properties (aref vec 5))))
     ;; Updated column is aref 6
     (should-not (string-empty-p (aref vec 6)))))
 
