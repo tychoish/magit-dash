@@ -70,7 +70,22 @@
     (should (equal "(3)" (substring-no-properties
                            (magit-dash-pr-dashboard--format-comments pr nil))))))
 
-
+(ert-deftest magit-dash-pr-dashboard-local-state-marker ()
+  (should (equal '(:ahead 2 :dirty t)
+                 (magit-dash-pr-dashboard--parse-local-state
+                  "# branch.oid abc\n# branch.head x\n# branch.ab +2 -1\n1 .M N... a b c d e f\n")))
+  (should (equal '(:ahead 0 :dirty nil)
+                 (magit-dash-pr-dashboard--parse-local-state "# branch.ab +0 -0\n")))
+  (let ((magit-dash-pr-dashboard--local-state (make-hash-table :test #'equal)))
+    (should-not (magit-dash-pr-dashboard--format-local "o/r" 7))
+    (setf (map-elt magit-dash-pr-dashboard--local-state '("o/r" . 7))
+          '(:ahead 0 :dirty nil))
+    (should-not (magit-dash-pr-dashboard--format-local "o/r" 7))
+    (setf (map-elt magit-dash-pr-dashboard--local-state '("o/r" . 7))
+          '(:ahead 2 :dirty t))
+    (let ((cell (magit-dash-pr-dashboard--format-local "o/R" 7)))
+      (should (string-match-p "2\\*\\'" cell))
+      (should (string-match-p "2 unpushed" (get-text-property 0 'help-echo cell))))))
 
 
 

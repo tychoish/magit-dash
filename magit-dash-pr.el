@@ -867,6 +867,93 @@ Uses the same ✓/x/⟳ indicators as the repository dashboard."
 
 ;;;; Combined merge, CI, divergence and stack status
 
+(defvar-local magit-dash-pr-dashboard--local-state nil
+  "Hash table of (REPO . NUMBER) to the local worktree state of that PR.
+Each value is a plist (:ahead N :dirty BOOL) read from the PR's existing
+worktree.  Nil until the first scan after a refresh; the scan fills it
+asynchronously, one worktree at a time.")
+
+(defun magit-dash-pr-dashboard--parse-local-state (output)
+  "Parse `git status --porcelain=v2 --branch' OUTPUT into (:ahead N :dirty BOOL)."
+  (let ((ahead 0)
+        (dirty nil))
+    (seq-do (lambda (line)
+              (cond
+               ((string-match "\\`# branch\\.ab \\+\\([0-9]+\\)" line)
+                (setq ahead (string-to-number (match-string 1 line))))
+               ((and (not (string-empty-p line))
+                     (not (string-prefix-p "#" line)))
+                (setq dirty t))))
+            (split-string output "\n"))
+    (list :ahead ahead :dirty dirty)))
+
+(defun magit-dash-pr-dashboard--scan-local (buf queue)
+  "Fill BUF's local state from QUEUE, a list of (KEY . DIRECTORY), one at a time.
+Rebuild the rows once the queue is empty."
+  (cond
+   ((not (buffer-live-p buf))
+    nil)
+   ((null queue)
+    (with-current-buffer buf
+      (magit-dash-pr-dashboard--rebuild-entries)))
+   (t
+    (let ((key (caar queue))
+          (out (generate-new-buffer " *magit-dash-pr-local*")))
+      (make-process
+       :name "magit-dash-pr-local"
+       :buffer out
+       :command (list "git" "-C" (cdar queue) "status" "--porcelain=v2" "--branch")
+       :noquery t
+       :sentinel
+       (lambda (proc _event)
+         (when (memq (process-status proc) '(exit signal))
+           (let ((output (and (zerop (process-exit-status proc))
+                              (with-current-buffer out (buffer-string)))))
+             (kill-buffer out)
+             (when (buffer-live-p buf)
+               (with-current-buffer buf
+                 (when output
+                   (setf (map-elt magit-dash-pr-dashboard--local-state key)
+                         (magit-dash-pr-dashboard--parse-local-state output)))))
+             (magit-dash-pr-dashboard--scan-local buf (cdr queue))))))))))
+
+(defun magit-dash-pr-dashboard--enrich-local (buf)
+  "Scan the existing worktrees of BUF's rows for unpushed work, once per refresh."
+  (when (and (buffer-live-p buf)
+             (with-current-buffer buf
+               (null magit-dash-pr-dashboard--local-state)))
+    (with-current-buffer buf
+      (setq magit-dash-pr-dashboard--local-state (make-hash-table :test #'equal))
+      (when-let* ((queue
+                   (seq-keep (lambda (entry)
+                               (let* ((id (car entry))
+                                      (dir (magit-dash-pr-dashboard--worktree-path id)))
+                                 (when (and dir (file-directory-p dir))
+                                   (cons (magit-dash-pr-dashboard--norm-key
+                                          (plist-get id :repo) (plist-get id :number))
+                                         dir))))
+                             tabulated-list-entries)))
+        (magit-dash-pr-dashboard--scan-local buf queue)))))
+
+(defun magit-dash-pr-dashboard--format-local (repo number)
+  "Return the unpushed-work marker for the worktree of REPO and NUMBER, or nil.
+Shows an up-arrow icon with the count of unpushed commits, and `*' when
+the worktree has uncommitted changes."
+  (when-let* ((state (and magit-dash-pr-dashboard--local-state
+                          (map-elt magit-dash-pr-dashboard--local-state
+                                   (magit-dash-pr-dashboard--norm-key repo number))))
+              (ahead (plist-get state :ahead))
+              (dirty (plist-get state :dirty))
+              ((or (> ahead 0) dirty)))
+    (concat (magit-dash-pr-dashboard--icon
+             "nf-oct-arrow_up" "↑" 'warning
+             (format "Local worktree: %d unpushed commit(s)%s" ahead
+                     (if dirty ", uncommitted changes" "")))
+            (when (> ahead 0)
+              (number-to-string ahead))
+            (when dirty
+              "*"))))
+
 (defvar-local magit-dash-pr-dashboard--comparisons nil
   "Hash table of (REPO BASE-SHA HEAD-SHA) to (AHEAD . BEHIND) counts.
 Counts are immutable for a SHA pair and never reused for a changed head/base.
@@ -947,6 +1034,7 @@ when review threads await a reply from the current user."
                             "nf-oct-arrow_right" "→" nil
                             "Stacked onto this PR (its head branch is this PR's base)")
                            (number-to-string (map-elt (plist-get (car parent) :pr) 'number))))
+                 (magit-dash-pr-dashboard--format-local repo number)
                  (when (> awaiting 0)
                    (magit-dash-pr-dashboard--icon
                     "nf-oct-comment" "💬" 'warning
@@ -975,6 +1063,7 @@ Parse OUTPUT if present; failed or malformed replies retain unknown counts."
   "Fetch exact PR base/head divergence for BUF asynchronously from DIR.
 Requests run one at a time and are deduplicated by repository and SHA pair.
 Failures leave unknown counts and can be retried on the next refresh."
+  (magit-dash-pr-dashboard--enrich-local buf)
   (when (buffer-live-p buf)
     (with-current-buffer buf
       (unless magit-dash-pr-dashboard--comparisons
@@ -2270,6 +2359,7 @@ other buffers."
         (when (called-interactively-p 'interactive)
           (user-error "No PR dashboard buffer exists")))
     (clrhash magit-dash-pr-dashboard--reviewed-heads)
+    (setq magit-dash-pr-dashboard--local-state nil)
     (when magit-dash-pr-dashboard--comparisons
       (map-do (lambda (key value)
                 (unless value
