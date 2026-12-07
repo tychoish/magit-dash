@@ -2789,7 +2789,8 @@ ordinary working-tree repos."
      ((eq submodule 'missing)
       (propertize "SUBM.EMPTY" 'face 'warning))
      ((magit-dash-repo-worktree repo)
-      (propertize "WT" 'face 'magit-dash-repo-branch-face))
+      (propertize "WT" 'face 'magit-dash-repo-branch-face
+                  'help-echo (abbreviate-file-name path)))
      ((and submodule
            magit-dash--submodule-path-set
            (gethash path magit-dash--submodule-path-set))
@@ -3335,7 +3336,10 @@ until `magit-dash--populate-stats-async' updates them."
                               (final-face (if is-missing
                                              (list '(:strike-through t) base-face)
                                            base-face)))
-                         (propertize display 'face final-face)))
+                         (if (magit-dash-repo-worktree repo)
+                             (propertize display 'face final-face
+                                         'help-echo (abbreviate-file-name (magit-dash-repo-path repo)))
+                           (propertize display 'face final-face))))
                       ('org
                        (let* ((slug (or (magit-dash-repo-upstream-repo repo)
                                         (magit-dash-repo-repo repo)
