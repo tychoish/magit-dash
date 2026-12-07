@@ -23,6 +23,8 @@
 (require 'subr-x)
 (require 'map)
 (require 'hitl-plan)
+(require 'hitl-plan-collect)
+(require 'magit-dash-collect)
 (require 'magit-dash-pr)
 (require 'magit-dash-worktree)
 
@@ -161,6 +163,11 @@ Open PRs are not candidates, so nil is returned for them too."
 
 (defun magit-dash-worktree-clean--format-target (target)
   "Return (FILE . LABEL) columns for TARGET."
+  (or (hitl-plan-collect-format-target target)
+      (magit-dash-worktree-clean--format-worktree-target target)))
+
+(defun magit-dash-worktree-clean--format-worktree-target (target)
+  "Return (FILE . LABEL) columns for the worktree TARGET."
   (cons (abbreviate-file-name (or (plist-get target :worktree) ""))
         (string-join
          (delq nil
@@ -276,6 +283,9 @@ rather than `failed'.  Genuine deletion errors still signal an error."
   :describe (lambda (&rest _) "remove the worktree (branch kept until pruning)")
   :schema '("none: each target names its own worktree"))
 
+(hitl-plan-register-collect 'magit-dash-worktree-clean
+                           :collectors '(magit-dash-worktree-clean-scan))
+
 (add-hook 'hitl-plan-after-apply-functions #'magit-dash-worktree-clean--after-apply)
 
 ;;;; Entry points
@@ -300,19 +310,30 @@ Return the plan, or nil (after saying so) when TARGETS is empty."
 ;;;###autoload
 (defun magit-dash-worktree-clean-plan (&optional repo-dir)
   "Plan deletion of merged or closed PR worktrees in REPO-DIR and review it.
-Execute from the review buffer: `x' runs every pending step, `m' skips the
-step at point."
+The plan opens at once with a `collect' step that scans REPO-DIR (in
+`magit-dash-collect-sprite' when set) and appends one delete step per
+merged or closed worktree.  Execute from the review buffer: `x' runs every
+pending step, `m' skips the step at point."
   (interactive)
-  (let ((repo-dir (expand-file-name
-                   (or repo-dir
-                       (magit-dash-worktree-main-dir)
-                       (magit-toplevel)
-                       default-directory))))
-    (message "magit-gh: scanning worktrees in %s..." repo-dir)
-    (magit-dash-worktree-clean-plan-targets
-     (magit-dash-worktree-clean-scan repo-dir)
-     (format "Delete worktrees of merged or closed PRs in %s"
-             (abbreviate-file-name repo-dir)))))
+  (let* ((repo-dir (expand-file-name
+                    (or repo-dir
+                        (magit-dash-worktree-main-dir)
+                        (magit-toplevel)
+                        default-directory)))
+         (plan (hitl-plan-create-collecting
+                :domain 'magit-dash-worktree-clean
+                :collector 'magit-dash-worktree-clean-scan
+                :feature 'magit-dash-worktree-clean
+                :args (list repo-dir)
+                :op 'delete-worktree
+                :label (format "scan %s for merged or closed PR worktrees"
+                               (abbreviate-file-name repo-dir))
+                :description (format "Delete worktrees of merged or closed PRs in %s"
+                                     (abbreviate-file-name repo-dir)))))
+    (require 'hitl-plan-ui)
+    (hitl-plan-review plan)
+    (magit-dash-collect-start plan)
+    plan))
 
 (provide 'magit-dash-worktree-clean)
 ;;; magit-dash-worktree-clean.el ends here

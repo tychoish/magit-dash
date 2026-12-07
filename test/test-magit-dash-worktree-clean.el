@@ -72,6 +72,67 @@
 (ert-deftest magit-dash-worktree-clean/empty-targets-make-no-plan ()
   (should-not (magit-dash-worktree-clean-plan-targets nil)))
 
+(defun magit-dash-test--settle-collect (plan)
+  "Let timers run until PLAN's first step leaves `waiting', for up to two seconds."
+  (let ((deadline (+ (float-time) 2)))
+    (while (and (eq 'waiting (hitl-plan-step-status (car (hitl-plan-steps plan))))
+                (< (float-time) deadline))
+      (sit-for 0.02))))
+
+(defun magit-dash-worktree-clean-test--collect (scan)
+  "Create and start a collect plan whose scan is SCAN; return it after it settles."
+  (let ((magit-dash-collect-sprite nil)
+        (plan (cl-letf (((symbol-function 'magit-dash-worktree-clean-scan) scan)
+                        ((symbol-function 'message) #'ignore))
+                (let ((plan (hitl-plan-create-collecting
+                             :domain 'magit-dash-worktree-clean
+                             :collector 'magit-dash-worktree-clean-scan
+                             :feature 'magit-dash-worktree-clean
+                             :args '("/tmp/repo") :op 'delete-worktree
+                             :label "scan")))
+                  (magit-dash-collect-start plan)
+                  (should (eq 'waiting (hitl-plan-step-status (car (hitl-plan-steps plan)))))
+                  (magit-dash-test--settle-collect plan)
+                  plan))))
+    plan))
+
+(ert-deftest magit-dash-worktree-clean/collect-step-appends-delete-steps ()
+  (magit-dash-worktree-clean-test--with-store
+    (let ((plan (magit-dash-worktree-clean-test--collect
+                 (lambda (_dir)
+                   (list (magit-dash-worktree-clean-test--target "clean" nil)
+                         (magit-dash-worktree-clean-test--target "dirty" t))))))
+      (should (equal '(done pending skipped)
+                     (seq-map #'hitl-plan-step-status (hitl-plan-steps plan))))
+      (should (equal '(collect delete-worktree delete-worktree)
+                     (seq-map (lambda (step)
+                                (hitl-plan-op-name (hitl-plan-step-op step)))
+                              (hitl-plan-steps plan))))
+      (should (eq 'paused (hitl-plan-status plan))))))
+
+(ert-deftest magit-dash-worktree-clean/collect-nothing-completes-plan ()
+  (magit-dash-worktree-clean-test--with-store
+    (let ((plan (magit-dash-worktree-clean-test--collect (lambda (_dir) nil))))
+      (should (equal '(done) (seq-map #'hitl-plan-step-status (hitl-plan-steps plan))))
+      (should (eq 'complete (hitl-plan-status plan))))))
+
+(ert-deftest magit-dash-worktree-clean/collect-error-fails-the-step ()
+  (magit-dash-worktree-clean-test--with-store
+    (let ((plan (magit-dash-worktree-clean-test--collect
+                 (lambda (_dir) (error "gh unreachable")))))
+      (should (eq 'failed (hitl-plan-step-status (car (hitl-plan-steps plan)))))
+      (should (string-match-p "gh unreachable"
+                              (hitl-plan-step-message (car (hitl-plan-steps plan))))))))
+
+(ert-deftest magit-dash-worktree-clean/collect-refuses-unregistered-collector ()
+  (magit-dash-worktree-clean-test--with-store
+    (let* ((plan (hitl-plan-create
+                  :domain 'magit-dash-worktree-clean :execution 'steps
+                  :targets '((:collect delete-file :args ("/tmp/x") :op delete-worktree))
+                  :ops '(collect))))
+      (hitl-plan-execute plan nil 1)
+      (should (eq 'failed (hitl-plan-step-status (car (hitl-plan-steps plan))))))))
+
 (defun magit-dash-worktree-clean-test--match (name branch pr)
   "Match a worktree called NAME on BRANCH against merged PR, fetching PR."
   (let* ((dir (make-temp-file "mdwc-wt-" t))
