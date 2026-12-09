@@ -505,35 +505,31 @@ Signals `user-error' when not inside a git repository."
 (defun magit-dash-gh--git-worktrees (repo-dir)
   "Return worktree alists for REPO-DIR.
 Each entry is ((path . PATH) (branch . BRANCH) (head . HEAD))."
-  (when (and repo-dir (file-directory-p repo-dir))
-    (with-temp-buffer
-      (when (zerop (let ((default-directory (magit-dash-gh--live-directory repo-dir)))
-                     (call-process "git" nil (current-buffer) nil
-                                   "-C" (expand-file-name repo-dir)
-                                   "worktree" "list" "--porcelain")))
-        (let ((lines (split-string (buffer-string) "\n" t))
-              (worktrees nil)
-              (cur-path nil)
-              (cur-head nil)
-              (cur-branch nil))
-          (seq-do
-           (lambda (line)
-             (cond
-              ((string-prefix-p "worktree " line)
-               (when cur-path
-                 (push `((path . ,cur-path) (head . ,cur-head) (branch . ,cur-branch)) worktrees)
-                 (setq cur-head nil)
-                 (setq cur-branch nil))
-               (setq cur-path (string-trim (substring line 9))))
-              ((string-prefix-p "HEAD " line)
-               (setq cur-head (string-trim (substring line 5))))
-              ((string-prefix-p "branch " line)
-               (let ((ref (string-trim (substring line 7))))
-                 (setq cur-branch (replace-regexp-in-string "^refs/heads/" "" ref))))))
-           lines)
-          (when cur-path
-            (push `((path . ,cur-path) (head . ,cur-head) (branch . ,cur-branch)) worktrees))
-          (nreverse worktrees))))))
+  (when-let* (((and repo-dir (file-directory-p repo-dir)))
+              (out (magit-dash-gh--git-string repo-dir "worktree" "list" "--porcelain")))
+    (let ((lines (split-string out "\n" t))
+          (worktrees nil)
+          (cur-path nil)
+          (cur-head nil)
+          (cur-branch nil))
+      (seq-do
+       (lambda (line)
+         (cond
+          ((string-prefix-p "worktree " line)
+           (when cur-path
+             (push `((path . ,cur-path) (head . ,cur-head) (branch . ,cur-branch)) worktrees)
+             (setq cur-head nil)
+             (setq cur-branch nil))
+           (setq cur-path (string-trim (substring line 9))))
+          ((string-prefix-p "HEAD " line)
+           (setq cur-head (string-trim (substring line 5))))
+          ((string-prefix-p "branch " line)
+           (let ((ref (string-trim (substring line 7))))
+             (setq cur-branch (replace-regexp-in-string "^refs/heads/" "" ref))))))
+       lines)
+      (when cur-path
+        (push `((path . ,cur-path) (head . ,cur-head) (branch . ,cur-branch)) worktrees))
+      (nreverse worktrees))))
 
 (defun magit-dash-gh--has-sub-worktrees-p (repo-dir)
   "Return non-nil if REPO-DIR contains secondary git worktrees."
@@ -695,20 +691,28 @@ Falls back to `default-directory' when it exists, else \"/\" so
     default-directory)
    (t "/")))
 
+(defun magit-dash-gh--git-exit (dir &rest args)
+  "Run git ARGS in DIR with a live `default-directory'; return exit code."
+  (let ((default-directory (magit-dash-gh--live-directory dir)))
+    (apply #'call-process "git" nil nil nil "-C" (expand-file-name dir) args)))
+
 (defun magit-dash-gh--git-ok-p (path &rest args)
   "Return non-nil when git ARGS run in PATH exit 0.  Output is discarded."
-  (let ((default-directory (magit-dash-gh--live-directory path)))
-    (zerop (apply #'call-process "git" nil nil nil "-C" (expand-file-name path) args))))
+  (zerop (apply #'magit-dash-gh--git-exit path args)))
+
+(defun magit-dash-gh--git-string (dir &rest args)
+  "Run git ARGS in DIR and return trimmed stdout on exit 0, else nil."
+  (with-temp-buffer
+    (let ((default-directory (magit-dash-gh--live-directory dir)))
+      (when (zerop (apply #'call-process "git" nil (list (current-buffer) nil) nil
+                          "-C" (expand-file-name dir) args))
+        (string-trim (buffer-string))))))
 
 (defun magit-dash-gh--branch-tip (branch path)
   "Return the commit hash of local BRANCH in PATH, or nil."
-  (with-temp-buffer
-    (let ((default-directory (magit-dash-gh--live-directory path)))
-      (when (zerop (call-process "git" nil (list (current-buffer) nil) nil
-                                 "-C" (expand-file-name path)
-                                 "rev-parse" "--verify" "--quiet"
-                                 (concat "refs/heads/" branch "^{commit}")))
-        (string-trim (buffer-string))))))
+  (magit-dash-gh--git-string
+   path "rev-parse" "--verify" "--quiet"
+   (concat "refs/heads/" branch "^{commit}")))
 
 (defun magit-dash-gh--commit-verified (oid pr path default-branch)
   "Return why commit OID in PATH is safe to discard, or nil.
@@ -723,14 +727,11 @@ proves nothing, so nil means the commits may exist nowhere else."
      ((and default-branch
            (magit-dash-gh--git-ok-p path "merge-base" "--is-ancestor" oid default-branch))
       'merged)
-     ((with-temp-buffer
-        (let ((default-directory (magit-dash-gh--live-directory path)))
-          (and (zerop (call-process "git" nil (list (current-buffer) nil) nil
-                                    "-C" (expand-file-name path)
-                                    "for-each-ref" "--count=1" "--format=%(refname)"
-                                    "--contains" oid "refs/remotes"))
-               (not (string-empty-p (string-trim (buffer-string)))))))
-      'remote))))
+     ((when-let* ((ref (magit-dash-gh--git-string
+                        path "for-each-ref" "--count=1" "--format=%(refname)"
+                        "--contains" oid "refs/remotes"))
+                  ((not (string-empty-p ref))))
+        'remote)))))
 
 (defun magit-dash-gh--branch-verified (branch pr path default-branch)
   "Return why local BRANCH in PATH is safe to delete, or nil.

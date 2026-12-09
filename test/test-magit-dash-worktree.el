@@ -352,5 +352,10 @@
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-directory repo t))))
 
+(ert-deftest magit-dash-worktree/main-dir-returns-missing-path-without-error ()
+  "A nonexistent path must not signal `file-missing' from `magit-toplevel'."
+  (let ((missing (expand-file-name "nonexistent-wt" temporary-file-directory)))
+    (should (equal missing (magit-dash-worktree-main-dir missing)))))
+
 (provide 'test-magit-dash-worktree)
 ;;; test-magit-dash-worktree.el ends here

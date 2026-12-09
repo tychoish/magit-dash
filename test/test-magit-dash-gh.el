@@ -1519,4 +1519,23 @@ fi")
       (delete-directory repo t)
       (delete-directory cache-dir t))))
 
+(ert-deftest magit-dash-gh/live-directory-and-git-helpers-survive-deleted-cwd ()
+  "Live-directory fallback keeps git helpers working when cwd is deleted."
+  (let ((repo (magit-dash-test--make-repo))
+        (gone (make-temp-file "mdgh-gone-" t)))
+    (unwind-protect
+        (progn
+          (delete-directory gone)
+          (let ((default-directory (file-name-as-directory gone)))
+            (should (equal (file-name-as-directory repo)
+                           (magit-dash-gh--live-directory repo)))
+            (should (equal "/" (magit-dash-gh--live-directory gone)))
+            (should (equal "main"
+                           (magit-dash-gh--git-string repo "rev-parse" "--abbrev-ref" "HEAD")))
+            (should (magit-dash-gh--git-ok-p repo "rev-parse" "--verify" "HEAD")))
+          (let ((default-directory (file-name-as-directory repo)))
+            (should (equal (file-name-as-directory repo)
+                           (magit-dash-gh--live-directory gone)))))
+      (delete-directory repo t))))
+
 ;;; test-magit-dash-gh.el ends here

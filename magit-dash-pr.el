@@ -79,6 +79,9 @@
 (declare-function magit-dash-worktree-symlink-worktree "magit-dash-worktree")
 (declare-function magit-dash-worktree-main-dir "magit-dash-worktree")
 (declare-function magit-dash-gh--live-directory "magit-dash-gh" (&optional dir))
+(declare-function magit-dash-gh--git-exit "magit-dash-gh" (dir &rest args))
+(declare-function magit-dash-gh--git-ok-p "magit-dash-gh" (path &rest args))
+(declare-function magit-dash-gh--git-string "magit-dash-gh" (dir &rest args))
 (declare-function magit-dash-gh-actions-fetch-for-pr "magit-dash-gh-actions")
 (declare-function magit-dash-review-file "magit-dash-review" (root pr-number &optional repo))
 (declare-function magit-dash-review-pr "magit-dash-review" (&optional pr-number-or-url repo-dir))
@@ -3683,15 +3686,11 @@ patch-N, or the origin default branch of REPO-DIR."
     (let ((short (string-remove-prefix "wt/" branch)))
       (and (or (member short magit-dash-pr--generic-branches)
                (string-match-p "\\`patch-[0-9]+\\'" short)
-               (and repo-dir
-                    (equal short
-                           (with-temp-buffer
-                             (let ((default-directory (magit-dash-gh--live-directory repo-dir)))
-                               (when (zerop (call-process
-                                             "git" nil (list (current-buffer) nil) nil
-                                             "-C" (expand-file-name repo-dir)
-                                             "symbolic-ref" "--short" "refs/remotes/origin/HEAD"))
-                                 (string-remove-prefix "origin/" (string-trim (buffer-string)))))))))
+               (when-let* ((repo-dir)
+                           (head (magit-dash-gh--git-string
+                                  repo-dir "symbolic-ref" "--short"
+                                  "refs/remotes/origin/HEAD")))
+                 (equal short (string-remove-prefix "origin/" head))))
            t))))
 
 (defun magit-dash-pr--worktree-pr-branch (wt)
@@ -3976,10 +3975,7 @@ Returns NEW-PATH on success, nil on failure."
       (user-error "Destination worktree path already exists: %s" new-path))
     (when parent
       (make-directory parent t))
-    (let* ((default-directory (magit-dash-gh--live-directory repo-dir))
-           (exit-code (call-process "git" nil nil nil
-                                    "-C" repo-dir
-                                    "worktree" "move" old-path new-path)))
+    (let ((exit-code (magit-dash-gh--git-exit repo-dir "worktree" "move" old-path new-path)))
       (if (zerop exit-code)
           (progn
             (magit-dash-worktree-symlink-worktree new-path repo-dir)
@@ -4006,13 +4002,10 @@ Preserves the underlying branch until branch pruning."
                 ((not risks-confirmed))
                 ((not (magit-dash-worktree-confirm-risks wt-path risks))))
       (user-error "Not deleting worktree %s: %s" wt-path (string-join risks "; ")))
-    (let* ((default-directory (magit-dash-gh--live-directory repo-dir))
-           (exit-code (call-process "git" nil nil nil
-                                    "-C" repo-dir
-                                    "worktree" "remove" wt-path)))
+    (let ((exit-code (magit-dash-gh--git-exit repo-dir "worktree" "remove" wt-path)))
       (if (zerop exit-code)
           (progn
-            (call-process "git" nil nil nil "-C" repo-dir "worktree" "prune")
+            (magit-dash-gh--git-exit repo-dir "worktree" "prune")
             (message "magit-gh: deleted worktree at %s (branch preserved)" wt-path)
             t)
         (user-error "Failed to remove worktree %s (git exit %d)" wt-path exit-code)))))
@@ -4052,10 +4045,9 @@ When SWITCH is non-nil, switches to the worktree's magit status buffer."
                      (magit-dash-pr--find-existing-worktree
                       repo-dir pr-num nil target-name)))
          (local-branch (if (or (magit-dash-pr--generic-branch-p branch-name repo-dir)
-                               (let ((default-directory (magit-dash-gh--live-directory repo-dir)))
-                                 (zerop (call-process "git" nil nil nil "-C" repo-dir
-                                                      "rev-parse" "--verify" "--quiet"
-                                                      (concat "refs/heads/" branch-name)))))
+                               (magit-dash-gh--git-ok-p
+                                repo-dir "rev-parse" "--verify" "--quiet"
+                                (concat "refs/heads/" branch-name)))
                            target-name
                          branch-name))
          (target-path (magit-dash-pr--compute-worktree-path repo-dir target-name entry))
