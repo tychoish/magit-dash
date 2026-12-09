@@ -57,6 +57,64 @@
           (magit-dash-pr-dashboard--update-directory)
           (should (equal default-directory "/tmp/")))))))
 
+(ert-deftest magit-dash-pr/generic-branch-p-survives-deleted-default-directory ()
+  "A deleted `default-directory' must not break `magit-dash-pr--generic-branch-p'."
+  (let ((dir (make-temp-file "md-repo-" t))
+        (gone (make-temp-file "md-gone-" t)))
+    (unwind-protect
+        (progn
+          (let ((default-directory (file-name-as-directory dir)))
+            (call-process "git" nil nil nil "init" "-q")
+            (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t"
+                          "commit" "--allow-empty" "-q" "-m" "init")
+            (call-process "git" nil nil nil "update-ref" "refs/remotes/origin/trunk" "HEAD")
+            (call-process "git" nil nil nil "symbolic-ref" "refs/remotes/origin/HEAD"
+                          "refs/remotes/origin/trunk"))
+          (delete-directory gone)
+          (with-temp-buffer
+            (setq default-directory (file-name-as-directory gone))
+            (should (magit-dash-pr--generic-branch-p "trunk" dir))
+            (should-not (magit-dash-pr--generic-branch-p "feature-x" dir))))
+      (delete-directory dir t))))
+
+(ert-deftest magit-dash-pr/delete-worktree-survives-worktree-default-directory ()
+  "Deleting a worktree while `default-directory' points inside it must succeed."
+  (let ((dir (make-temp-file "md-repo-" t))
+        (wt nil))
+    (unwind-protect
+        (progn
+          (let ((default-directory (file-name-as-directory dir)))
+            (call-process "git" nil nil nil "init" "-q")
+            (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t"
+                          "commit" "--allow-empty" "-q" "-m" "init")
+            (setq wt (expand-file-name ".wt/pr-42" dir))
+            (make-directory (file-name-directory wt) t)
+            (call-process "git" nil nil nil "worktree" "add" "-q" "-b" "pr-42" wt "HEAD"))
+          (cl-letf (((symbol-function 'magit-dash-worktree-uncommitted-changes-p) #'ignore)
+                    ((symbol-function 'magit-dash-worktree-risks) #'ignore))
+            (with-temp-buffer
+              (setq default-directory (file-name-as-directory wt))
+              (should (magit-dash-pr-delete-worktree wt dir))
+              (should-not (file-exists-p wt)))))
+      (when (file-exists-p dir)
+        (delete-directory dir t)))))
+
+(ert-deftest magit-dash-pr/dashboard-directory-recovers-from-deleted-dir ()
+  "Dashboard directory update leaves a deleted directory for an existing one."
+  (with-temp-buffer
+    (let ((entry '(:repo "owner/repo" :number 1)))
+      (insert (propertize "PR row\n" 'tabulated-list-id entry))
+      (goto-char (point-min))
+      (setq-local default-directory "/tmp/magit-dash-nonexistent-wt/")
+      (setq-local magit-dash-pr-dashboard--parent-directory
+                  "/tmp/magit-dash-nonexistent-parent/")
+      (cl-letf (((symbol-function 'magit-dash-pr-dashboard--find-local-path)
+                 (lambda (_) nil))
+                ((symbol-function 'magit-dash-pr-dashboard--worktree-path)
+                 (lambda (_) nil)))
+        (magit-dash-pr-dashboard--update-directory)
+        (should (file-directory-p default-directory))))))
+
 (ert-deftest magit-dash-pr/dashboard-actions-use-row-context ()
   (let ((entry '(:repo "owner/repo" :number 1
                  :pr ((headRefName . "topic"))))

@@ -39,6 +39,7 @@
 (declare-function magit-dash-pr-review-worktrees "magit-dash-pr")
 (declare-function magit-dash-pr-delete-worktree "magit-dash-pr")
 (declare-function magit-dash-pr-clean-merged-worktrees "magit-dash-pr")
+(declare-function magit-dash-gh--live-directory "magit-dash-gh" (&optional dir))
 
 
 ;; Forward declarations for magit-dash core functions and variables
@@ -125,17 +126,19 @@ Hooked via `magit-post-worktree-add-hook'."
   "Return the main repository checkout root directory for PATH.
 If PATH is in a linked worktree, follows git's common directory back to
 the main checkout.  If PATH is nil, uses `default-directory'."
-  (let* ((dir (expand-file-name (or path default-directory)))
-         (default-directory (file-name-as-directory dir))
-         (common-dir (condition-case nil
-                         (magit-git-string "rev-parse" "--path-format=absolute" "--git-common-dir")
-                       (error nil))))
-    (if (and common-dir (not (string-empty-p common-dir)))
-        (let ((common-abs (expand-file-name common-dir)))
-          (if (string-suffix-p "/.git" common-abs)
-              (file-name-directory (directory-file-name common-abs))
-            (file-name-directory (directory-file-name (or (magit-toplevel) dir)))))
-      (or (magit-toplevel dir) dir))))
+  (let ((dir (expand-file-name (or path default-directory))))
+    (if (not (file-directory-p dir))
+        dir
+      (let* ((default-directory (file-name-as-directory dir))
+             (common-dir (condition-case nil
+                             (magit-git-string "rev-parse" "--path-format=absolute" "--git-common-dir")
+                           (error nil))))
+        (if (and common-dir (not (string-empty-p common-dir)))
+            (let ((common-abs (expand-file-name common-dir)))
+              (if (string-suffix-p "/.git" common-abs)
+                  (file-name-directory (directory-file-name common-abs))
+                (file-name-directory (directory-file-name (or (magit-toplevel) dir)))))
+          (or (magit-toplevel dir) dir))))))
 
 (defun magit-dash-worktree-for-branch (repo-dir branch)
   "Return the path of the worktree (main or linked) of REPO-DIR on BRANCH, or nil."
@@ -298,7 +301,8 @@ Creates configured symlinks in PATH from the main repository checkout."
 
 (defun magit-dash-worktree--git-ok (dir &rest args)
   "Run git ARGS in DIR; return non-nil on exit 0.  Output is discarded."
-  (zerop (apply #'call-process "git" nil nil nil "-C" (expand-file-name dir) args)))
+  (let ((default-directory (magit-dash-gh--live-directory dir)))
+    (zerop (apply #'call-process "git" nil nil nil "-C" (expand-file-name dir) args))))
 
 (defun magit-dash-worktree-short-name (branch)
   "Return BRANCH with any leading `<prefix>/' components stripped."
@@ -308,11 +312,12 @@ Creates configured symlinks in PATH from the main repository checkout."
   "Return the default base ref for new branches in REPO-DIR.
 Prefers origin/HEAD, then local main or master, then HEAD."
   (or (with-temp-buffer
-        (when (zerop (call-process "git" nil (list (current-buffer) nil) nil
-                                   "-C" (expand-file-name repo-dir)
-                                   "symbolic-ref" "--short" "refs/remotes/origin/HEAD"))
-          (let ((ref (string-trim (buffer-string))))
-            (and (not (string-empty-p ref)) ref))))
+        (let ((default-directory (magit-dash-gh--live-directory repo-dir)))
+          (when (zerop (call-process "git" nil (list (current-buffer) nil) nil
+                                     "-C" (expand-file-name repo-dir)
+                                     "symbolic-ref" "--short" "refs/remotes/origin/HEAD"))
+            (let ((ref (string-trim (buffer-string))))
+              (and (not (string-empty-p ref)) ref)))))
       (seq-find (lambda (b)
                   (magit-dash-worktree--git-ok
                    repo-dir "rev-parse" "--verify" "--quiet" (concat "refs/heads/" b)))
@@ -345,10 +350,11 @@ if BRANCH or WT-PATH already exist."
     (make-directory (file-name-directory (directory-file-name wt-path)) t)
     (let ((out (generate-new-buffer " *magit-dash-worktree-create*")))
       (unwind-protect
-          (unless (zerop (call-process "git" nil out nil "-C" repo-dir
-                                       "worktree" "add" "--no-track" "-b" branch wt-path base))
-            (user-error "Failed to create worktree %s: %s" wt-path
-                        (with-current-buffer out (string-trim (buffer-string)))))
+          (let ((default-directory (magit-dash-gh--live-directory repo-dir)))
+            (unless (zerop (call-process "git" nil out nil "-C" repo-dir
+                                         "worktree" "add" "--no-track" "-b" branch wt-path base))
+              (user-error "Failed to create worktree %s: %s" wt-path
+                          (with-current-buffer out (string-trim (buffer-string))))))
         (kill-buffer out)))
     (magit-dash-worktree-post-add-hook-function wt-path branch)
     wt-path))
@@ -380,9 +386,10 @@ changed submodules via `git status --porcelain', forcing
 local config cannot hide them."
   (when (and path (file-directory-p path))
     (with-temp-buffer
-      (let ((exit (apply #'call-process "git" nil (current-buffer) nil
-                         "-C" (expand-file-name path)
-                         magit-dash-worktree--status-args)))
+      (let* ((default-directory (magit-dash-gh--live-directory path))
+             (exit (apply #'call-process "git" nil (current-buffer) nil
+                          "-C" (expand-file-name path)
+                          magit-dash-worktree--status-args)))
         (if (zerop exit)
             (not (string-empty-p (string-trim (buffer-string))))
           t)))))
@@ -390,8 +397,9 @@ local config cannot hide them."
 (defun magit-dash-worktree--git-output (path &rest args)
   "Run git ARGS in PATH; return (EXIT . OUTPUT-STRING)."
   (with-temp-buffer
-    (let ((exit (apply #'call-process "git" nil (list (current-buffer) nil) nil
-                       "-C" (expand-file-name path) args)))
+    (let* ((default-directory (magit-dash-gh--live-directory path))
+           (exit (apply #'call-process "git" nil (list (current-buffer) nil) nil
+                        "-C" (expand-file-name path) args)))
       (cons exit (string-trim (buffer-string))))))
 
 (defun magit-dash-worktree--count (path &rest rev-list-args)

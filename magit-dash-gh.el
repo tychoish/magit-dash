@@ -507,9 +507,10 @@ Signals `user-error' when not inside a git repository."
 Each entry is ((path . PATH) (branch . BRANCH) (head . HEAD))."
   (when (and repo-dir (file-directory-p repo-dir))
     (with-temp-buffer
-      (when (zerop (call-process "git" nil (current-buffer) nil
-                                 "-C" (expand-file-name repo-dir)
-                                 "worktree" "list" "--porcelain"))
+      (when (zerop (let ((default-directory (magit-dash-gh--live-directory repo-dir)))
+                     (call-process "git" nil (current-buffer) nil
+                                   "-C" (expand-file-name repo-dir)
+                                   "worktree" "list" "--porcelain")))
         (let ((lines (split-string (buffer-string) "\n" t))
               (worktrees nil)
               (cur-path nil)
@@ -683,18 +684,31 @@ Uses a single gh call fetching up to `magit-dash-prune-pr-limit' PRs."
     (magit-dash-gh--prune-save-cache table)
     table))
 
+(defun magit-dash-gh--live-directory (&optional dir)
+  "Return an existing directory for spawning subprocesses, preferring DIR.
+Falls back to `default-directory' when it exists, else \"/\" so
+`call-process' never fails when the current buffer's directory was deleted."
+  (cond
+   ((and (stringp dir) (file-directory-p dir))
+    (file-name-as-directory (expand-file-name dir)))
+   ((and (stringp default-directory) (file-directory-p default-directory))
+    default-directory)
+   (t "/")))
+
 (defun magit-dash-gh--git-ok-p (path &rest args)
   "Return non-nil when git ARGS run in PATH exit 0.  Output is discarded."
-  (zerop (apply #'call-process "git" nil nil nil "-C" (expand-file-name path) args)))
+  (let ((default-directory (magit-dash-gh--live-directory path)))
+    (zerop (apply #'call-process "git" nil nil nil "-C" (expand-file-name path) args))))
 
 (defun magit-dash-gh--branch-tip (branch path)
   "Return the commit hash of local BRANCH in PATH, or nil."
   (with-temp-buffer
-    (when (zerop (call-process "git" nil (list (current-buffer) nil) nil
-                               "-C" (expand-file-name path)
-                               "rev-parse" "--verify" "--quiet"
-                               (concat "refs/heads/" branch "^{commit}")))
-      (string-trim (buffer-string)))))
+    (let ((default-directory (magit-dash-gh--live-directory path)))
+      (when (zerop (call-process "git" nil (list (current-buffer) nil) nil
+                                 "-C" (expand-file-name path)
+                                 "rev-parse" "--verify" "--quiet"
+                                 (concat "refs/heads/" branch "^{commit}")))
+        (string-trim (buffer-string))))))
 
 (defun magit-dash-gh--commit-verified (oid pr path default-branch)
   "Return why commit OID in PATH is safe to discard, or nil.
@@ -710,11 +724,12 @@ proves nothing, so nil means the commits may exist nowhere else."
            (magit-dash-gh--git-ok-p path "merge-base" "--is-ancestor" oid default-branch))
       'merged)
      ((with-temp-buffer
-        (and (zerop (call-process "git" nil (list (current-buffer) nil) nil
-                                  "-C" (expand-file-name path)
-                                  "for-each-ref" "--count=1" "--format=%(refname)"
-                                  "--contains" oid "refs/remotes"))
-             (not (string-empty-p (string-trim (buffer-string))))))
+        (let ((default-directory (magit-dash-gh--live-directory path)))
+          (and (zerop (call-process "git" nil (list (current-buffer) nil) nil
+                                    "-C" (expand-file-name path)
+                                    "for-each-ref" "--count=1" "--format=%(refname)"
+                                    "--contains" oid "refs/remotes"))
+               (not (string-empty-p (string-trim (buffer-string)))))))
       'remote))))
 
 (defun magit-dash-gh--branch-verified (branch pr path default-branch)
