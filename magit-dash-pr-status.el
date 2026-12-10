@@ -466,9 +466,10 @@ an approval."
              reviews))
 
 (defun magit-dash-pr-status--thread-last-authors (threads)
-  "Return the login of the last commenter of each live unresolved thread in THREADS.
-A thread with no known commenter contributes an empty string, so it still
-counts as one awaiting a response."
+  "Return the last commenter's login for each live unresolved thread.
+THREADS is the list of review threads.  A thread with no known
+commenter contributes an empty string, so it still counts as one
+awaiting a response."
   (thread-last threads
                (seq-remove (lambda (th)
                              (or (memq th '(nil :null))

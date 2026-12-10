@@ -1000,7 +1000,7 @@ FACE and HELP (a `help-echo' string) are applied to the result."
               'help-echo help))
 
 (defun magit-dash-pr-dashboard--threads-awaiting (status repo)
-  "Return the number of unresolved threads in STATUS awaiting a reply from the user.
+  "Return the number of unresolved threads in STATUS awaiting the user.
 A thread awaits a reply when its last comment is not by the current user
 of REPO.  GitHub does not expose per-thread read state, so a thread the
 user has replied to last counts as answered."
