@@ -92,6 +92,14 @@ A non-zero exit status fails (halts) the step."
   :type '(choice (const nil) string)
   :group 'magit-dash-chain)
 
+(defcustom magit-dash-chain-pr-limit 500
+  "Maximum number of PRs of each state requested when discovering a chain.
+Reaching the limit for open PRs is an error, since a PR may then be
+missing from the graph; for merged or closed PRs it only warns, because
+the PRs left out are the oldest.  Raise it for a busier repository."
+  :type 'natnum
+  :group 'magit-dash-chain)
+
 (defvar magit-dash-chain-land-function #'magit-dash-chain--land-default
   "Function called with a `land' target plist to push and merge its PR.")
 
@@ -280,10 +288,53 @@ ignored."
 
 ;;;; Discovery
 
+(defconst magit-dash-chain--pr-json-fields
+  "number,title,url,state,isDraft,headRefName,baseRefName,isCrossRepository"
+  "The `gh pr list --json' fields read for the PR graph.")
+
+(defun magit-dash-chain--pr-plist (row slug)
+  "Return the PR plist for the parsed `gh pr list' ROW of repository SLUG."
+  (list :number (plist-get row :number) :title (plist-get row :title)
+        :url (plist-get row :url) :state (plist-get row :state)
+        :draft (plist-get row :isDraft) :branch (plist-get row :headRefName)
+        :base (plist-get row :baseRefName) :repo slug))
+
+(defun magit-dash-chain--list-prs (slug dir state)
+  "Return the PRs of SLUG in STATE (\"open\", \"merged\" or \"closed\"), from DIR.
+Cross-repository (fork) PRs are left out.  Reaching
+`magit-dash-chain-pr-limit' is an error for open PRs and a warning
+otherwise, as the list may then be missing PRs."
+  (let* ((limit magit-dash-chain-pr-limit)
+         (res (magit-dash-gh--call-process
+               (list "pr" "list" "-R" slug "--state" state
+                     "--limit" (number-to-string limit)
+                     "--json" magit-dash-chain--pr-json-fields)
+               dir))
+         (rows (and (zerop (car res))
+                    (ignore-errors
+                      (json-parse-string (cdr res) :object-type 'plist
+                                         :array-type 'list :null-object nil
+                                         :false-object nil)))))
+    (unless (and (zerop (car res)) (listp rows))
+      (user-error "gh pr list (%s) failed: %s" state (string-trim (cdr res))))
+    (when (>= (length rows) limit)
+      (let ((msg (format "%s has at least %d %s PRs: the list may be incomplete (see `magit-dash-chain-pr-limit')"
+                         slug limit state)))
+        (if (equal state "open")
+            (user-error "%s" msg)
+          (display-warning 'magit-dash-chain msg))))
+    (seq-map (lambda (row) (magit-dash-chain--pr-plist row slug))
+             (seq-remove (lambda (row) (plist-get row :isCrossRepository)) rows))))
+
 (defun magit-dash-chain--fetch-prs (slug dir)
-  "Return PR plists for repository SLUG (run from DIR), or nil without a SLUG.
-This is the seam tests stub; it performs the `gh' query."
-  (and slug (magit-dash-pr-status-collect slug dir)))
+  "Return PR plists of every state for repository SLUG (run from DIR).
+Nil without a SLUG.  Each PR has :number :title :url :state :draft
+:branch :base and :repo; fork PRs are excluded.  This is the seam tests
+stub; it performs the `gh' queries."
+  (when slug
+    (magit-dash-pr-status--check-slug slug)
+    (seq-mapcat (lambda (state) (magit-dash-chain--list-prs slug dir state))
+                '("open" "merged" "closed"))))
 
 (defun magit-dash-chain--parse-root (root)
   "Return (number . N) or (branch . NAME) for the ROOT argument."
@@ -294,50 +345,92 @@ This is the seam tests stub; it performs the `gh' query."
          (cons 'branch (string-trim root)))
         (t (user-error "A root PR number or branch is required"))))
 
+(defun magit-dash-chain--pr-state (pr)
+  "Return the upcased state of PR, OPEN when it has none."
+  (upcase (or (plist-get pr :state) "OPEN")))
+
+(defun magit-dash-chain--graph-prs (prs)
+  "Return PRS as the PR graph: no fork PRs, one state per head branch.
+A PR with a non-nil `:cross-repo' is dropped.  When a head branch has an
+open PR, its merged or closed PRs are dropped; otherwise only the newest
+survives.  Several open PRs on one branch are all kept, so discovery can
+report them."
+  (let (out)
+    (dolist (group (seq-group-by (lambda (p) (plist-get p :branch))
+                                 (seq-remove (lambda (p) (plist-get p :cross-repo)) prs)))
+      (let ((open (seq-filter (lambda (p) (equal (magit-dash-chain--pr-state p) "OPEN"))
+                              (cdr group))))
+        (setq out (append out (or open
+                                  (list (car (sort (copy-sequence (cdr group))
+                                                   (lambda (a b) (> (or (plist-get a :number) 0)
+                                                                    (or (plist-get b :number) 0)))))))))))
+    out))
+
 (defun magit-dash-chain-discover (repo-dir root &optional base prs)
   "Discover the PR chain/tree under ROOT in REPO-DIR.
 ROOT is a PR number or a branch name.  BASE is the branch the chain
 lands on (default: the root PR's base, else the repository default).
-PRS is the list of open PR plists (see `magit-dash-pr-status-collect');
-edges are PR `:base' -> `:branch'.  Signal `user-error' on a cycle.
-Return a plist (:repo-dir :base :root :nodes :problems); :nodes are in
-topological (parents first, depth-first) order."
+PRS is the list of PR plists of any state (see `magit-dash-chain-fetch-prs');
+edges are PR `:base' -> `:branch'.  Fork PRs (`:cross-repo') are ignored.
+
+A MERGED PR is skipped: its changes are in the branch below, so the PRs
+above it hang from the nearest surviving branch (the base for the
+bottom).  A CLOSED PR other than ROOT stops its subtree, which is left
+unplanned.  Both are reported in :notes.  Signal `user-error' on a cycle.
+Return a plist (:repo-dir :base :root :nodes :problems :notes); :nodes
+are in topological (parents first, depth-first) order."
   (let* ((spec (magit-dash-chain--parse-root root))
+         (all (seq-remove (lambda (p) (plist-get p :cross-repo)) prs))
+         (prs (magit-dash-chain--graph-prs prs))
          (root-pr (pcase spec
                     (`(number . ,n)
-                     (or (seq-find (lambda (p) (eql (plist-get p :number) n)) prs)
-                         (user-error "PR #%d not found among the open PRs" n)))
+                     (or (seq-find (lambda (p) (eql (plist-get p :number) n)) all)
+                         (user-error "PR #%d not found among the repository's PRs" n)))
                     (`(branch . ,b)
                      (seq-find (lambda (p) (equal (plist-get p :branch) b)) prs))))
          (root-branch (if root-pr (plist-get root-pr :branch) (cdr spec)))
          (base (or base (and root-pr (plist-get root-pr :base))
                    (magit-dash-chain--default-base repo-dir)))
          (nodes nil)
+         (notes nil)
          (problems nil))
     (cl-labels
-        ((walk (pr branch parent path)
+        ((label (pr) (format "#%s %s" (plist-get pr :number) (plist-get pr :branch)))
+         (walk (pr branch parent path)
            (when (member branch path)
              (user-error "Cycle detected in PR chain: %s"
                          (string-join (reverse (cons branch path)) " -> ")))
-           (push (list :branch branch :parent parent
-                       :number (plist-get pr :number) :url (plist-get pr :url)
-                       :title (plist-get pr :title) :state (plist-get pr :state)
-                       :draft (plist-get pr :draft) :pr-base (plist-get pr :base))
-                 nodes)
-           (let* ((kids (sort (seq-filter (lambda (p) (equal (plist-get p :base) branch))
-                                          prs)
-                              (lambda (a b) (< (or (plist-get a :number) 0)
-                                               (or (plist-get b :number) 0)))))
-                  (seen nil))
+           (let* ((state (and pr (magit-dash-chain--pr-state pr)))
+                  (merged (equal state "MERGED"))
+                  (stop (and path (equal state "CLOSED"))))
+             (cond
+              (merged (push (format "Skipped %s: already merged" (label pr)) notes))
+              (stop (push (format "Stopped at %s: closed without merging; the PRs above it are not planned"
+                                  (label pr))
+                          notes))
+              (t (push (list :branch branch :parent parent
+                             :number (plist-get pr :number) :url (plist-get pr :url)
+                             :title (plist-get pr :title) :state (plist-get pr :state)
+                             :draft (plist-get pr :draft) :pr-base (plist-get pr :base))
+                       nodes)))
+             (unless stop
+               (walk-kids branch (if merged parent branch) path))))
+         (walk-kids (branch parent path)
+           (let ((kids (sort (seq-filter (lambda (p) (equal (plist-get p :base) branch))
+                                         prs)
+                             (lambda (a b) (< (or (plist-get a :number) 0)
+                                              (or (plist-get b :number) 0)))))
+                 (seen nil))
              (dolist (kid kids)
                (let ((kb (plist-get kid :branch)))
                  (if (member kb seen)
                      (push (format "Several open PRs share head branch %s" kb) problems)
                    (push kb seen)
-                   (walk kid kb branch (cons branch path))))))))
+                   (walk kid kb parent (cons branch path))))))))
       (walk root-pr root-branch nil nil))
     (list :repo-dir (expand-file-name repo-dir) :base base :root root-branch
-          :nodes (nreverse nodes) :problems (nreverse problems))))
+          :nodes (nreverse nodes) :problems (nreverse problems)
+          :notes (nreverse notes))))
 
 (defalias 'magit-dash-chain-fetch-prs #'magit-dash-chain--fetch-prs
   "Return PR plists for repository SLUG (run from DIR); the public PR-data seam.
@@ -345,14 +438,50 @@ Callers outside this module (the stack visualizer) use this name.")
 
 ;;;; Validation
 
+(defun magit-dash-chain--stale-problem (dir branch)
+  "Return a problem string when local BRANCH in DIR lags origin's copy, or nil.
+Only a branch that exists both locally and on origin is checked; being
+ahead of origin is fine, being behind or diverged is not."
+  (when-let* ((local (magit-dash-chain--local-ref dir branch))
+              (remote (magit-dash-chain--remote-ref dir branch))
+              (res (magit-dash-chain--git dir "rev-list" "--left-right" "--count"
+                                          (concat local "..." remote)))
+              ((zerop (car res)))
+              (counts (mapcar #'string-to-number (split-string (cdr res))))
+              (ahead (nth 0 counts))
+              (behind (nth 1 counts))
+              ((> behind 0)))
+    (if (> ahead 0)
+        (format "Branch %s has diverged from origin/%s (%d ahead, %d behind)"
+                branch branch ahead behind)
+      (format "Branch %s is %d commit%s behind origin/%s; update it first"
+              branch behind (if (= behind 1) "" "s") branch))))
+
+(defun magit-dash-chain--branch-problems (dir branch wt)
+  "Return the problems with merging into BRANCH of the repository DIR.
+WT is BRANCH's worktree or nil.  Nothing is modified."
+  (let (problems)
+    (unless (or (magit-dash-chain--local-ref dir branch)
+                (magit-dash-chain--remote-ref dir branch))
+      (push (format "Branch %s does not exist locally or on origin" branch) problems))
+    (when wt
+      (cond ((magit-dash-chain--merge-in-progress-p wt)
+             (push (format "Worktree %s has a merge in progress" wt) problems))
+            ((magit-dash-chain--dirty-p wt)
+             (push (format "Worktree %s (%s) has uncommitted changes" wt branch) problems))))
+    (when-let* ((stale (magit-dash-chain--stale-problem dir branch)))
+      (push stale problems))
+    (nreverse problems)))
+
 (defun magit-dash-chain-validate (chain)
   "Validate CHAIN; return it with :nodes annotated and :errors/:warnings set.
 Each node gains :worktree (the existing or planned path) and
-:worktree-exists.  Nothing in the repository is modified."
+:worktree-exists.  The chain's :notes become leading warnings.  Nothing
+in the repository is modified."
   (let* ((dir (plist-get chain :repo-dir))
          (base (plist-get chain :base))
-         (errors (copy-sequence (plist-get chain :problems)))
-         (warnings nil)
+         (errors (reverse (plist-get chain :problems)))
+         (warnings (reverse (plist-get chain :notes)))
          (nodes (plist-get chain :nodes)))
     (cl-flet ((err (fmt &rest a) (push (apply #'format fmt a) errors))
               (warn* (fmt &rest a) (push (apply #'format fmt a) warnings)))
@@ -370,18 +499,12 @@ Each node gains :worktree (the existing or planned path) and
                       (wt (magit-dash-chain--worktree-for-branch dir b)))
                  (when (equal b base)
                    (err "Branch %s is both a chain node and the base" b))
-                 (unless (or (magit-dash-chain--local-ref dir b)
-                             (magit-dash-chain--remote-ref dir b))
-                   (err "Branch %s does not exist locally or on origin" b))
                  (when (and n (not (equal (and state (upcase state)) "OPEN")))
                    (err "PR #%s is %s, not OPEN" n (or state "in an unknown state")))
                  (when (plist-get node :draft)
                    (warn* "PR #%s is a draft" n))
-                 (when wt
-                   (cond ((magit-dash-chain--merge-in-progress-p wt)
-                          (err "Worktree %s has a merge in progress" wt))
-                         ((magit-dash-chain--dirty-p wt)
-                          (err "Worktree %s (%s) has uncommitted changes" wt b))))
+                 (dolist (problem (magit-dash-chain--branch-problems dir b wt))
+                   (push problem errors))
                  (append (list :worktree (or wt (magit-dash-chain--worktree-path dir b))
                                :worktree-exists (and wt t))
                          node)))
@@ -418,13 +541,14 @@ Each node gains :worktree (the existing or planned path) and
     (nreverse lines)))
 
 (defun magit-dash-chain-render-ascii (chain)
-  "Return CHAIN as an ASCII tree rooted at the base branch."
-  (let* ((root (car (plist-get chain :nodes)))
-         (lines (cons (format "%s (base)" (plist-get chain :base))
-                      (cons (concat "`-- " (magit-dash-chain--node-label root))
-                            (magit-dash-chain--render-children
-                             chain (plist-get root :branch) "    ")))))
-    (concat (string-join lines "\n") "\n")))
+  "Return CHAIN as an ASCII tree rooted at the base branch.
+Nodes without a parent hang from the base; there is more than one when
+a merged PR at the bottom was skipped."
+  (concat (string-join
+           (cons (format "%s (base)" (plist-get chain :base))
+                 (magit-dash-chain--render-children chain nil ""))
+           "\n")
+          "\n"))
 
 (defun magit-dash-chain--step-label (target)
   "Return a short label for plan step TARGET."
@@ -668,11 +792,58 @@ scan and an ancestry check (`status' costs more on a large tree)."
       (unless (zerop (call-process-shell-command magit-dash-chain-verify-command nil nil))
         (error "Verification command failed in %s" dir)))))
 
+(defun magit-dash-chain--started-p (plan)
+  "Return non-nil when any step of PLAN has started to run."
+  (seq-some (lambda (res) (plist-get (cdr res) :started))
+            (plist-get (magit-dash-chain--meta plan) :results)))
+
+(defun magit-dash-chain--preflight (targets)
+  "Return every problem that would stop the `update' TARGETS, touching nothing.
+For each target: the branch exists locally or on origin and is not behind
+origin, its worktree (when there is one) is clean with no merge in
+progress, a missing worktree can be created, and a base source exists."
+  (let (problems bases)
+    (dolist (target (seq-filter (lambda (tg) (eq (plist-get tg :kind) 'update)) targets))
+      (let* ((repo (plist-get target :repo-dir))
+             (branch (plist-get target :branch))
+             (source (plist-get target :source))
+             (wt (magit-dash-chain--worktree-for-branch repo branch)))
+        (dolist (problem (magit-dash-chain--branch-problems repo branch wt))
+          (push problem problems))
+        (when (and (null wt) (plist-get target :worktree)
+                   (file-exists-p (plist-get target :worktree)))
+          (push (format "Cannot create worktree for %s: %s exists"
+                        branch (plist-get target :worktree))
+                problems))
+        (when (and (eq (plist-get target :source-kind) 'base)
+                   (not (member source bases)))
+          (push source bases)
+          (unless (or (magit-dash-chain--local-ref repo source)
+                      (magit-dash-chain--remote-ref repo source))
+            (push (format "Base branch %s does not resolve locally or on origin" source)
+                  problems)))))
+    (nreverse problems)))
+
+(defun magit-dash-chain--check-preflight (plan step)
+  "Signal one error listing every problem of PLAN, before its first step runs.
+STEP is the step about to run; it is marked failed.  Nothing has been
+merged or created when this signals."
+  (unless (magit-dash-chain--started-p plan)
+    (when-let* ((problems (magit-dash-chain--preflight
+                           (mapcar #'hitl-plan-step-target (hitl-plan-steps plan)))))
+      (let ((msg (format "Preflight found %d problem%s; nothing was changed:\n%s"
+                         (length problems) (if (cdr problems) "s" "")
+                         (mapconcat (lambda (p) (concat "  - " p)) problems "\n"))))
+        (magit-dash-chain--set-result plan (hitl-plan-step-id step)
+                                      :status 'failed :error msg)
+        (error "%s" msg)))))
+
 (defun magit-dash-chain--apply-update (plan step target)
   "Run the `update' STEP of PLAN for TARGET."
   (let* ((id (hitl-plan-step-id step))
          (branch (plist-get target :branch))
          (prior (magit-dash-chain--result plan id)))
+    (magit-dash-chain--check-preflight plan step)
     (magit-dash-chain--set-result
      plan id :status 'running :branch branch
      :started (or (plist-get prior :started) (magit-dash-chain--now))
@@ -992,6 +1163,47 @@ An invalid chain signals an error naming its problems."
       (user-error "Plan %s is not a PR chain plan" (hitl-plan-id plan)))
     plan))
 
+(defun magit-dash-chain--planned-branches (plan)
+  "Return the branches PLAN still has to update, in step order.
+In a `land' plan a branch whose land step is done has been merged on
+GitHub, so discovery no longer returns it and it is left out."
+  (let* ((steps (hitl-plan-steps plan))
+         (landed (seq-keep
+                  (lambda (s)
+                    (let ((tg (hitl-plan-step-target s)))
+                      (and (eq (plist-get tg :kind) 'land)
+                           (eq (hitl-plan-step-status s) 'done)
+                           (plist-get tg :branch))))
+                  steps)))
+    (seq-remove (lambda (b) (member b landed))
+                (seq-keep (lambda (s)
+                            (let ((tg (hitl-plan-step-target s)))
+                              (and (eq (plist-get tg :kind) 'update)
+                                   (plist-get tg :branch))))
+                          steps))))
+
+(defun magit-dash-chain--check-unchanged (plan)
+  "Signal a `user-error' when PLAN's chain no longer matches its steps.
+Rediscover the chain from the PR data and compare its branches, in
+order, with PLAN's update steps.  A plan without a repository slug
+\(one built from a branch stack rather than from PRs) has nothing to
+rediscover from and is not checked."
+  (let* ((meta (magit-dash-chain--meta plan))
+         (slug (plist-get (plist-get meta :chain-data) :slug))
+         (repo (plist-get meta :repo-dir)))
+    (when slug
+      (let* ((fresh (mapcar (lambda (n) (plist-get n :branch))
+                            (plist-get (magit-dash-chain-discover
+                                        repo (plist-get meta :root) (plist-get meta :base)
+                                        (magit-dash-chain--fetch-prs slug repo))
+                                       :nodes)))
+             (planned (magit-dash-chain--planned-branches plan)))
+        (unless (equal fresh planned)
+          (user-error "Chain changed since plan %s was made (planned: %s; now: %s); regenerate the plan"
+                      (hitl-plan-id plan)
+                      (if planned (string-join planned ", ") "nothing")
+                      (if fresh (string-join fresh ", ") "nothing")))))))
+
 ;;;###autoload
 (defun magit-dash-chain-resume (plan-or-id)
   "Retry the failed or blocked steps of chain PLAN-OR-ID and continue the plan.
@@ -999,12 +1211,15 @@ A step halted by a merge conflict finds the in-progress merge, checks that
 the conflicts are resolved (committing the merge when they are staged but
 not yet committed), and the plan then proceeds with the remaining steps.
 This works from a plan loaded from disk after an Emacs restart.
+The chain is rediscovered first; when its branches or their order differ
+from the plan's steps, signal a `user-error' rather than continue.
 Return the plan."
   (interactive
    (list (completing-read "Resume chain plan: "
                           (mapcar #'hitl-plan-id
                                   (hitl-plan-list '(draft running paused) nil 'magit-dash-chain)))))
   (let ((plan (magit-dash-chain--plan plan-or-id)))
+    (magit-dash-chain--check-unchanged plan)
     (dolist (step (hitl-plan-steps plan))
       (when (eq (hitl-plan-step-status step) 'failed)
         (setf (hitl-plan-step-status step) 'pending

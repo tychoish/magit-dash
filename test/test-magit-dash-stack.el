@@ -182,6 +182,17 @@ Each branch gets a worktree.  Return the repo path."
       ;; no-record: nothing written
       (should-error (stack-test--git repo "config" "branch.s/b.magit-dash-stack-parent")))))
 
+(ert-deftest magit-dash-stack/pr-base-ignores-closed-and-merged-prs ()
+  (stack-test--with-env (root)
+    (let* ((repo (stack-test--setup root
+                                    '("s/a" "main" "a.txt" "a\n")
+                                    '("s/b" "main" "b.txt" "b\n")))
+           (stack (magit-dash-stack-discover
+                   repo "s/*" "main"
+                   (list (magit-dash-chain-test--pr 2 "s/b" "s/a" :state "CLOSED")) t)))
+      (should-not (plist-get (stack-test--node stack "s/b") :parent))
+      (should-not (eq 'pr (plist-get (stack-test--node stack "s/b") :parent-source))))))
+
 ;;;; Drift
 
 (ert-deftest magit-dash-stack/drift-keeps-child-under-recorded-parent ()

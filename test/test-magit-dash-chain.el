@@ -150,8 +150,15 @@
       (let ((errs (plist-get (magit-dash-chain-validate
                               (magit-dash-chain-discover repo 1 nil magit-dash-chain-test--prs))
                              :errors)))
-        (should (seq-some (lambda (e) (string-match-p "#2 is MERGED" e)) errs))
+        ;; a merged PR mid-stack is skipped, not an error
+        (should-not (seq-some (lambda (e) (string-match-p "#2" e)) errs))
         (should (seq-some (lambda (e) (string-match-p "feat/ghost does not exist" e)) errs)))
+      (setq magit-dash-chain-test--prs
+            (list (magit-dash-chain-test--pr 1 "feat/a" "main" :state "CLOSED")))
+      (should (seq-some (lambda (e) (string-match-p "#1 is CLOSED" e))
+                        (plist-get (magit-dash-chain-validate
+                                    (magit-dash-chain-discover repo 1 nil magit-dash-chain-test--prs))
+                                   :errors)))
       ;; dirty worktree + unresolvable base
       (magit-dash-chain-test--git repo "checkout" "-q" "feat/a")
       (magit-dash-chain-test--write repo "a.txt" "dirty\n")
@@ -646,6 +653,291 @@
           (should (plist-get node-a :worktree-exists))
           (should (equal (directory-file-name (file-truename real-wt))
                          (directory-file-name (file-truename (plist-get node-a :worktree))))))))))
+
+;;;; PR state, fork PRs and the PR list
+
+(defun magit-dash-chain-test--branches (chain)
+  (mapcar (lambda (n) (plist-get n :branch)) (plist-get chain :nodes)))
+
+(defun magit-dash-chain-test--parent-of (chain branch)
+  (plist-get (seq-find (lambda (n) (equal (plist-get n :branch) branch))
+                       (plist-get chain :nodes))
+             :parent))
+
+(ert-deftest magit-dash-chain/discover-skips-merged-pr-in-the-middle ()
+  (let* ((prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                    (magit-dash-chain-test--pr 2 "feat/b" "feat/a" :state "MERGED")
+                    (magit-dash-chain-test--pr 3 "feat/c" "feat/b")))
+         (chain (magit-dash-chain-discover "/nonexistent" 1 "main" prs)))
+    (should (equal '("feat/a" "feat/c") (magit-dash-chain-test--branches chain)))
+    (should (equal "feat/a" (magit-dash-chain-test--parent-of chain "feat/c")))
+    (should (seq-some (lambda (n) (string-match-p "#2 feat/b: already merged" n))
+                      (plist-get chain :notes)))))
+
+(ert-deftest magit-dash-chain/discover-merged-bottom-merges-the-base ()
+  (let* ((prs (list (magit-dash-chain-test--pr 1 "feat/a" "main" :state "MERGED")
+                    (magit-dash-chain-test--pr 2 "feat/b" "feat/a")
+                    (magit-dash-chain-test--pr 3 "feat/c" "feat/b")))
+         (chain (magit-dash-chain-discover "/nonexistent" 1 nil prs))
+         (targets (magit-dash-chain--targets chain nil)))
+    (should (equal '("feat/b" "feat/c") (magit-dash-chain-test--branches chain)))
+    (should (equal "main" (plist-get chain :base)))
+    (should (null (magit-dash-chain-test--parent-of chain "feat/b")))
+    (should (equal '(base "main") (list (plist-get (car targets) :source-kind)
+                                        (plist-get (car targets) :source))))
+    (should (equal '(branch "feat/b") (list (plist-get (cadr targets) :source-kind)
+                                            (plist-get (cadr targets) :source))))
+    (should (string-match-p "`-- #2 feat/b" (magit-dash-chain-render-ascii chain)))))
+
+(ert-deftest magit-dash-chain/discover-merged-bottom-with-two-children-renders-both ()
+  (let* ((prs (list (magit-dash-chain-test--pr 1 "feat/a" "main" :state "MERGED")
+                    (magit-dash-chain-test--pr 2 "feat/b" "feat/a")
+                    (magit-dash-chain-test--pr 3 "feat/c" "feat/a")))
+         (ascii (magit-dash-chain-render-ascii
+                 (magit-dash-chain-discover "/nonexistent" 1 nil prs))))
+    (should (string-match-p "|-- #2 feat/b" ascii))
+    (should (string-match-p "`-- #3 feat/c" ascii))))
+
+(ert-deftest magit-dash-chain/discover-closed-pr-stops-the-plan-with-a-note ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                      (magit-dash-chain-test--pr 2 "feat/b" "feat/a" :state "CLOSED")
+                      (magit-dash-chain-test--pr 3 "feat/c" "feat/b")))
+           (chain (magit-dash-chain-discover repo 1 nil prs)))
+      (should (equal '("feat/a") (magit-dash-chain-test--branches chain)))
+      (should (seq-some (lambda (n) (string-match-p "Stopped at #2 feat/b: closed" n))
+                        (plist-get chain :notes)))
+      (let ((validated (magit-dash-chain-validate chain)))
+        (should-not (plist-get validated :errors))
+        (should (seq-some (lambda (w) (string-match-p "Stopped at #2" w))
+                          (plist-get validated :warnings)))))))
+
+(ert-deftest magit-dash-chain/discover-closed-sibling-leaves-the-other-branch ()
+  (let* ((prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                    (magit-dash-chain-test--pr 2 "feat/b" "feat/a" :state "CLOSED")
+                    (magit-dash-chain-test--pr 3 "feat/c" "feat/a")))
+         (chain (magit-dash-chain-discover "/nonexistent" 1 nil prs)))
+    (should (equal '("feat/a" "feat/c") (magit-dash-chain-test--branches chain)))))
+
+(ert-deftest magit-dash-chain/discover-prefers-the-open-pr-of-a-reused-branch ()
+  (let* ((prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                    (magit-dash-chain-test--pr 2 "feat/b" "feat/a" :state "CLOSED")
+                    (magit-dash-chain-test--pr 5 "feat/b" "feat/a")))
+         (chain (magit-dash-chain-discover "/nonexistent" 1 nil prs)))
+    (should (equal '("feat/a" "feat/b") (magit-dash-chain-test--branches chain)))
+    (should-not (plist-get chain :problems))
+    (should (equal 5 (plist-get (cadr (plist-get chain :nodes)) :number)))))
+
+(ert-deftest magit-dash-chain/discover-ignores-cross-repository-prs ()
+  (let* ((prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                    (magit-dash-chain-test--pr 2 "feat/b" "feat/a")
+                    (magit-dash-chain-test--pr 9 "fork/x" "feat/a" :cross-repo t)))
+         (chain (magit-dash-chain-discover "/nonexistent" 1 nil prs)))
+    (should (equal '("feat/a" "feat/b") (magit-dash-chain-test--branches chain)))))
+
+(defun magit-dash-chain-test--gh-rows (&rest rows)
+  "Return a `magit-dash-gh--call-process' stub serving ROWS by --state."
+  (lambda (args _dir)
+    (cons 0 (json-serialize
+             (vconcat (alist-get (nth (1+ (cl-position "--state" args :test #'equal)) args)
+                                 rows nil nil #'equal))))))
+
+(defun magit-dash-chain-test--row (number head base state &rest props)
+  (append props (list :number number :title "t" :url "u" :state state
+                      :isDraft :false :headRefName head :baseRefName base
+                      :isCrossRepository :false)))
+
+(ert-deftest magit-dash-chain/fetch-prs-reads-all-states-and-drops-forks ()
+  (let ((magit-dash-chain-pr-limit 10))
+    (cl-letf (((symbol-function 'magit-dash-gh--call-process)
+               (magit-dash-chain-test--gh-rows
+                (list "open"
+                      (magit-dash-chain-test--row 1 "a" "main" "OPEN")
+                      (magit-dash-chain-test--row 4 "x" "a" "OPEN" :isCrossRepository t))
+                (list "merged" (magit-dash-chain-test--row 2 "b" "a" "MERGED"))
+                (list "closed" (magit-dash-chain-test--row 3 "c" "b" "CLOSED")))))
+      (let ((prs (magit-dash-chain--fetch-prs "o/r" "/tmp")))
+        (should (equal '(1 2 3) (mapcar (lambda (p) (plist-get p :number)) prs)))
+        (should (equal '("OPEN" "MERGED" "CLOSED") (mapcar (lambda (p) (plist-get p :state)) prs)))
+        (should (equal '("main" "a" "b") (mapcar (lambda (p) (plist-get p :base)) prs)))
+        (should-not (magit-dash-chain--fetch-prs nil "/tmp"))))))
+
+(ert-deftest magit-dash-chain/fetch-prs-errors-when-open-list-is-truncated ()
+  (let ((magit-dash-chain-pr-limit 2))
+    (cl-letf (((symbol-function 'magit-dash-gh--call-process)
+               (magit-dash-chain-test--gh-rows
+                (list "open"
+                      (magit-dash-chain-test--row 1 "a" "main" "OPEN")
+                      (magit-dash-chain-test--row 2 "b" "a" "OPEN")))))
+      (should-error (magit-dash-chain--fetch-prs "o/r" "/tmp") :type 'user-error))))
+
+(ert-deftest magit-dash-chain/fetch-prs-warns-when-closed-list-is-truncated ()
+  (let ((magit-dash-chain-pr-limit 2) warned)
+    (cl-letf (((symbol-function 'magit-dash-gh--call-process)
+               (magit-dash-chain-test--gh-rows
+                (list "closed"
+                      (magit-dash-chain-test--row 1 "a" "main" "CLOSED")
+                      (magit-dash-chain-test--row 2 "b" "a" "CLOSED"))))
+              ((symbol-function 'display-warning)
+               (lambda (_type msg &rest _) (setq warned msg))))
+      (should (= 2 (length (magit-dash-chain--fetch-prs "o/r" "/tmp"))))
+      (should (string-match-p "closed PRs" warned)))))
+
+(ert-deftest magit-dash-chain/fetch-prs-reports-gh-failure ()
+  (cl-letf (((symbol-function 'magit-dash-gh--call-process)
+             (lambda (&rest _) (cons 1 "boom"))))
+    (should-error (magit-dash-chain--fetch-prs "o/r" "/tmp") :type 'user-error)))
+
+;;;; Preflight
+
+(defun magit-dash-chain-test--add-worktree (repo branch)
+  "Create a worktree of BRANCH beside REPO and return its path."
+  (let ((path (expand-file-name (replace-regexp-in-string "/" "-" branch)
+                                (expand-file-name "../wt" repo))))
+    (make-directory (file-name-directory path) t)
+    (magit-dash-chain-test--git repo "worktree" "add" "-q" path branch)
+    path))
+
+(ert-deftest magit-dash-chain/preflight-reports-every-problem-before-any-mutation ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (wt-a (magit-dash-chain-test--add-worktree repo "feat/a"))
+           (wt-b (magit-dash-chain-test--add-worktree repo "feat/b"))
+           (plan (magit-dash-chain-test--plan repo))
+           (a (magit-dash-chain-test--git repo "rev-parse" "feat/a"))
+           (b (magit-dash-chain-test--git repo "rev-parse" "feat/b")))
+      ;; untracked files count; the first branch is clean
+      (magit-dash-chain-test--write wt-b "scratch.txt" "x\n")
+      (magit-dash-chain-test--write wt-a "scratch.txt" "x\n")
+      (hitl-plan-execute plan)
+      (let ((msg (hitl-plan-step-message (car (hitl-plan-steps plan)))))
+        (should (eq 'failed (hitl-plan-step-status (car (hitl-plan-steps plan)))))
+        (should (string-match-p "Preflight found 2 problems" msg))
+        (should (string-match-p "feat/a" msg))
+        (should (string-match-p "feat/b" msg)))
+      (should-not (magit-dash-chain--started-p plan))
+      (should (equal a (magit-dash-chain-test--git repo "rev-parse" "feat/a")))
+      (should (equal b (magit-dash-chain-test--git repo "rev-parse" "feat/b")))
+      ;; cleaning up lets a resume go through
+      (delete-file (expand-file-name "scratch.txt" wt-a))
+      (delete-file (expand-file-name "scratch.txt" wt-b))
+      (magit-dash-chain-resume plan)
+      (should (eq 'complete (hitl-plan-status plan))))))
+
+(ert-deftest magit-dash-chain/preflight-reports-merge-in-progress-and-missing-branch ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--conflict-setup root))
+           (wt-a (magit-dash-chain-test--add-worktree repo "feat/a"))
+           (plan (magit-dash-chain-test--plan repo))
+           (targets (mapcar #'hitl-plan-step-target (hitl-plan-steps plan))))
+      (should-not (magit-dash-chain--preflight targets))
+      (ignore-errors   ; the conflict leaves the merge in progress
+        (magit-dash-chain-test--git wt-a "merge" "--no-ff" "main" "-m" "x"))
+      (magit-dash-chain-test--git repo "branch" "-D" "feat/b")
+      (let ((problems (magit-dash-chain--preflight targets)))
+        (should (seq-some (lambda (p) (string-match-p "merge in progress" p)) problems))
+        (should (seq-some (lambda (p) (string-match-p "Branch feat/b does not exist" p)) problems))))))
+
+(ert-deftest magit-dash-chain/preflight-reports-missing-base-and-blocked-worktree-path ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (plan (magit-dash-chain-test--plan repo))
+           (targets (mapcar #'hitl-plan-step-target (hitl-plan-steps plan))))
+      (make-directory (plist-get (car targets) :worktree) t)
+      (let ((problems (magit-dash-chain--preflight
+                       (cons (plist-put (copy-sequence (car targets)) :source "nobase")
+                             (cdr targets)))))
+        (should (seq-some (lambda (p) (string-match-p "Cannot create worktree for feat/a" p))
+                          problems))
+        (should (seq-some (lambda (p) (string-match-p "Base branch nobase" p)) problems))))))
+
+;;;; Stale local branches
+
+(ert-deftest magit-dash-chain/behind-origin-branch-is-reported ()
+  (magit-dash-chain-test--with-env (root)
+    (let ((repo (magit-dash-chain-test--setup-chain root)))
+      (magit-dash-chain-test--git repo "push" "-q" "origin" "feat/a")
+      (should-not (magit-dash-chain--stale-problem repo "feat/a"))
+      ;; local ahead of origin only: fine
+      (magit-dash-chain-test--git repo "checkout" "-q" "feat/a")
+      (magit-dash-chain-test--commit repo "a2.txt" "a2\n" "ahead")
+      (magit-dash-chain-test--git repo "checkout" "-q" "main")
+      (should-not (magit-dash-chain--stale-problem repo "feat/a"))
+      ;; local behind origin
+      (magit-dash-chain-test--git repo "push" "-q" "origin" "feat/a")
+      (magit-dash-chain-test--git repo "branch" "-f" "feat/a" "feat/a~1")
+      (should (string-match-p "1 commit behind origin/feat/a"
+                              (magit-dash-chain--stale-problem repo "feat/a")))
+      (let ((errs (plist-get (magit-dash-chain-validate
+                              (magit-dash-chain-discover repo 1 nil magit-dash-chain-test--prs))
+                             :errors)))
+        (should (seq-some (lambda (e) (string-match-p "behind origin/feat/a" e)) errs)))
+      ;; diverged
+      (magit-dash-chain-test--git repo "checkout" "-q" "feat/a")
+      (magit-dash-chain-test--commit repo "a3.txt" "a3\n" "diverge")
+      (magit-dash-chain-test--git repo "checkout" "-q" "main")
+      (should (string-match-p "diverged from origin/feat/a (1 ahead, 1 behind)"
+                              (magit-dash-chain--stale-problem repo "feat/a"))))))
+
+;;;; Resume re-derivation
+
+(defun magit-dash-chain-test--slug-plan (repo)
+  "Return a plan for the PRs in `magit-dash-chain-test--prs', with a slug."
+  (let ((chain (magit-dash-chain-validate
+                (plist-put (magit-dash-chain-discover repo 1 nil magit-dash-chain-test--prs)
+                           :slug "o/r"))))
+    (should-not (plist-get chain :errors))
+    (magit-dash-chain-create-plan chain)))
+
+(ert-deftest magit-dash-chain/resume-refuses-a-changed-chain ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (plan (magit-dash-chain-test--slug-plan repo)))
+      ;; PR 2 gets merged meanwhile: the stored steps are stale
+      (setq magit-dash-chain-test--prs
+            (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                  (magit-dash-chain-test--pr 2 "feat/b" "feat/a" :state "MERGED")))
+      (let ((err (should-error (magit-dash-chain-resume plan) :type 'user-error)))
+        (should (string-match-p "Chain changed since plan" (cadr err)))
+        (should (string-match-p "planned: feat/a, feat/b; now: feat/a" (cadr err))))
+      (should (equal '(pending pending) (mapcar #'hitl-plan-step-status (hitl-plan-steps plan))))
+      (should-not (magit-dash-chain--started-p plan)))))
+
+(ert-deftest magit-dash-chain/resume-of-an-unchanged-chain-continues ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (plan (magit-dash-chain-test--slug-plan repo)))
+      (magit-dash-chain-resume plan)
+      (should (eq 'complete (hitl-plan-status plan))))))
+
+(ert-deftest magit-dash-chain/resume-check-skips-plans-without-a-slug ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (plan (magit-dash-chain-test--plan repo)))
+      (setq magit-dash-chain-test--prs nil)
+      (should-not (magit-dash-chain--check-unchanged plan)))))
+
+;;;; Worktree lookup
+
+(ert-deftest magit-dash-chain/worktree-lookup-skips-deleted-worktrees ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (wt (magit-dash-chain-test--add-worktree repo "feat/a")))
+      (should (equal (file-truename wt)
+                     (file-truename (magit-dash-worktree-for-branch repo "feat/a"))))
+      (delete-directory wt t)
+      (should-not (magit-dash-worktree-for-branch repo "feat/a"))
+      (should (alist-get 'prunable
+                         (seq-find (lambda (w) (equal (alist-get 'branch w) "feat/a"))
+                                   (magit-dash-gh--git-worktrees repo)))))))
+
+(ert-deftest magit-dash-chain/worktree-lookup-skips-missing-directory-entries ()
+  (cl-letf (((symbol-function 'magit-dash-gh--git-worktrees)
+             (lambda (_dir) '(((path . "/nonexistent/wt") (branch . "topic"))
+                              ((path . "/tmp") (branch . "topic") (prunable . t))
+                              ((path . "/tmp") (branch . "topic"))))))
+    (should (equal "/tmp" (magit-dash-worktree-for-branch "/repo" "topic")))))
 
 (provide 'test-magit-dash-chain)
 ;;; test-magit-dash-chain.el ends here

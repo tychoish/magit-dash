@@ -148,8 +148,12 @@ the main checkout.  If PATH is nil, uses `default-directory'."
           (or (magit-toplevel dir) dir)))))))
 
 (defun magit-dash-worktree-for-branch (repo-dir branch)
-  "Return the path of the worktree (main or linked) of REPO-DIR on BRANCH, or nil."
-  (when-let* ((wt (seq-find (lambda (w) (equal (alist-get 'branch w) branch))
+  "Return the path of the worktree (main or linked) of REPO-DIR on BRANCH, or nil.
+A prunable worktree, or one whose directory no longer exists, is ignored."
+  (when-let* ((wt (seq-find (lambda (w)
+                              (and (equal (alist-get 'branch w) branch)
+                                   (not (alist-get 'prunable w))
+                                   (file-directory-p (alist-get 'path w))))
                             (magit-dash-gh--git-worktrees repo-dir))))
     (alist-get 'path wt)))
 

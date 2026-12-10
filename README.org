@@ -354,6 +354,16 @@ push is ever invoked. Nothing is pushed unless the plan was created with
 =land=, which adds separate =land= steps (push, =gh pr merge=, fetch) that
 refuse to run for an unapproved MCP-origin plan.
 
+Discovery reads PRs of every state (=magit-dash-chain-pr-limit= bounds each
+list; reaching it for open PRs is an error) and ignores fork PRs. A merged PR
+in the chain is skipped, so the branch above it merges from the nearest
+surviving branch (the base for the bottom); a closed PR stops its subtree, and
+both are reported as warnings. Before the first merge, every target is
+preflighted together (clean worktree, no merge in progress, branch and base
+exist, local branch not behind or diverged from =origin/<branch>=) and all
+problems are reported at once. Resuming a plan made from PRs rediscovers the
+chain and refuses to continue when its branches or their order changed.
+
 A conflict halts the plan with the worktree left in its merge state and the
 files recorded in the plan. After resolving (committed or not), =chain_resume=
 (or =M-x magit-dash-chain-resume=, also from a plan reloaded after a restart)

@@ -248,8 +248,8 @@ the :recorded-parent, :observed-parent and :parent-source keys."
 (defun magit-dash-stack-discover (repo-dir prefix &optional base prs no-record)
   "Discover the stack of branches matching glob PREFIX in REPO-DIR.
 BASE is the branch the stack is built on (`origin/main' and `main' are
-equivalent; default main or master).  PRS is a list of open PR plists
-\(see `magit-dash-chain-fetch-prs') used as a parent source.
+equivalent; default main or master).  PRS is a list of PR plists
+\(see `magit-dash-chain-fetch-prs'); the open ones are a parent source.
 
 The parent of a branch comes, in order, from the recorded parent in git
 config, the PR base, and ancestry (the nearest other branch in the set
@@ -283,9 +283,13 @@ parent (or base) the branch lacks, or nil.  The :branch, :parent and
     (dolist (b names)
       (let* ((anc (magit-dash-stack--ancestry-parent dir b branches))
              (rec (cdr (assoc b recorded)))
-             (pr-base (and prs (plist-get (seq-find (lambda (p) (equal (plist-get p :branch) b))
-                                                    prs)
-                                          :base)))
+             (pr-base (and prs (plist-get
+                                (seq-find (lambda (p)
+                                            (and (equal (plist-get p :branch) b)
+                                                 (equal (upcase (or (plist-get p :state) "OPEN"))
+                                                        "OPEN")))
+                                          prs)
+                                :base)))
              (choice (magit-dash-stack--select-parent b anc rec pr-base base names)))
         (when (and rec (not (eq (cdr choice) 'recorded)))
           (push (format "Recorded parent %s of %s is not %s or in the stack; ignored"

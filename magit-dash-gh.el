@@ -504,32 +504,40 @@ Signals `user-error' when not inside a git repository."
 
 (defun magit-dash-gh--git-worktrees (repo-dir)
   "Return worktree alists for REPO-DIR.
-Each entry is ((path . PATH) (branch . BRANCH) (head . HEAD))."
+Each entry is ((path . PATH) (branch . BRANCH) (head . HEAD)), plus
+\(prunable . t) when git reports the worktree as prunable."
   (when-let* (((and repo-dir (file-directory-p repo-dir)))
               (out (magit-dash-gh--git-string repo-dir "worktree" "list" "--porcelain")))
     (let ((lines (split-string out "\n" t))
           (worktrees nil)
           (cur-path nil)
           (cur-head nil)
-          (cur-branch nil))
-      (seq-do
-       (lambda (line)
-         (cond
-          ((string-prefix-p "worktree " line)
-           (when cur-path
-             (push `((path . ,cur-path) (head . ,cur-head) (branch . ,cur-branch)) worktrees)
-             (setq cur-head nil)
-             (setq cur-branch nil))
-           (setq cur-path (string-trim (substring line 9))))
-          ((string-prefix-p "HEAD " line)
-           (setq cur-head (string-trim (substring line 5))))
-          ((string-prefix-p "branch " line)
-           (let ((ref (string-trim (substring line 7))))
-             (setq cur-branch (replace-regexp-in-string "^refs/heads/" "" ref))))))
-       lines)
-      (when cur-path
-        (push `((path . ,cur-path) (head . ,cur-head) (branch . ,cur-branch)) worktrees))
-      (nreverse worktrees))))
+          (cur-branch nil)
+          (cur-prunable nil))
+      (cl-flet ((entry ()
+                  `((path . ,cur-path) (head . ,cur-head) (branch . ,cur-branch)
+                    ,@(and cur-prunable '((prunable . t))))))
+        (seq-do
+         (lambda (line)
+           (cond
+            ((string-prefix-p "worktree " line)
+             (when cur-path
+               (push (entry) worktrees)
+               (setq cur-head nil)
+               (setq cur-branch nil)
+               (setq cur-prunable nil))
+             (setq cur-path (string-trim (substring line 9))))
+            ((string-prefix-p "prunable" line)
+             (setq cur-prunable t))
+            ((string-prefix-p "HEAD " line)
+             (setq cur-head (string-trim (substring line 5))))
+            ((string-prefix-p "branch " line)
+             (let ((ref (string-trim (substring line 7))))
+               (setq cur-branch (replace-regexp-in-string "^refs/heads/" "" ref))))))
+         lines)
+        (when cur-path
+          (push (entry) worktrees))
+        (nreverse worktrees)))))
 
 (defun magit-dash-gh--has-sub-worktrees-p (repo-dir)
   "Return non-nil if REPO-DIR contains secondary git worktrees."
