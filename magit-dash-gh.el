@@ -691,10 +691,21 @@ Falls back to `default-directory' when it exists, else \"/\" so
     default-directory)
    (t "/")))
 
+(defun magit-dash-gh--call-git (dir destination &rest args)
+  "Run git ARGS in DIR with `call-process' DESTINATION; return exit code.
+Falls back to \"/\" when `default-directory' disappears or `file-directory-p'
+is stubbed on a nonexistent directory."
+  (let ((full-args (append (list "-C" (expand-file-name dir)) args)))
+    (condition-case nil
+        (let ((default-directory (magit-dash-gh--live-directory dir)))
+          (apply #'call-process "git" nil destination nil full-args))
+      (file-missing
+       (let ((default-directory "/"))
+         (apply #'call-process "git" nil destination nil full-args))))))
+
 (defun magit-dash-gh--git-exit (dir &rest args)
   "Run git ARGS in DIR with a live `default-directory'; return exit code."
-  (let ((default-directory (magit-dash-gh--live-directory dir)))
-    (apply #'call-process "git" nil nil nil "-C" (expand-file-name dir) args)))
+  (apply #'magit-dash-gh--call-git dir nil args))
 
 (defun magit-dash-gh--git-ok-p (path &rest args)
   "Return non-nil when git ARGS run in PATH exit 0.  Output is discarded."
@@ -703,10 +714,8 @@ Falls back to `default-directory' when it exists, else \"/\" so
 (defun magit-dash-gh--git-string (dir &rest args)
   "Run git ARGS in DIR and return trimmed stdout on exit 0, else nil."
   (with-temp-buffer
-    (let ((default-directory (magit-dash-gh--live-directory dir)))
-      (when (zerop (apply #'call-process "git" nil (list (current-buffer) nil) nil
-                          "-C" (expand-file-name dir) args))
-        (string-trim (buffer-string))))))
+    (when (zerop (apply #'magit-dash-gh--call-git dir (list (current-buffer) nil) args))
+      (string-trim (buffer-string)))))
 
 (defun magit-dash-gh--branch-tip (branch path)
   "Return the commit hash of local BRANCH in PATH, or nil."

@@ -357,5 +357,12 @@
   (let ((missing (expand-file-name "nonexistent-wt" temporary-file-directory)))
     (should (equal missing (magit-dash-worktree-main-dir missing)))))
 
+(ert-deftest magit-dash-worktree/git-helpers-survive-stubbed-missing-dir ()
+  "Worktree git helpers do not signal `file-missing' when `file-directory-p' is stubbed."
+  (let ((missing (expand-file-name "mdwt-never-exists-xyz" temporary-file-directory)))
+    (cl-letf (((symbol-function 'file-directory-p) (lambda (_) t)))
+      (should (eq t (magit-dash-worktree-uncommitted-changes-p missing)))
+      (should-not (zerop (car (magit-dash-worktree--git-output missing "status")))))))
+
 (provide 'test-magit-dash-worktree)
 ;;; test-magit-dash-worktree.el ends here

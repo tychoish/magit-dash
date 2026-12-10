@@ -1538,4 +1538,12 @@ fi")
                            (magit-dash-gh--live-directory gone)))))
       (delete-directory repo t))))
 
+(ert-deftest magit-dash-gh/git-helpers-survive-stubbed-missing-dir ()
+  "Git helpers do not signal `file-missing' when `file-directory-p' is stubbed."
+  (let ((missing (expand-file-name "mdgh-never-exists-xyz" temporary-file-directory)))
+    (cl-letf (((symbol-function 'file-directory-p) (lambda (_) t)))
+      (should-not (magit-dash-gh--git-string missing "rev-parse" "--verify" "HEAD"))
+      (should-not (magit-dash-gh--git-ok-p missing "rev-parse" "--verify" "HEAD"))
+      (should-not (zerop (magit-dash-gh--git-exit missing "rev-parse" "--verify" "HEAD"))))))
+
 ;;; test-magit-dash-gh.el ends here

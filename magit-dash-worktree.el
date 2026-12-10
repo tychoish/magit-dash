@@ -40,6 +40,7 @@
 (declare-function magit-dash-pr-delete-worktree "magit-dash-pr")
 (declare-function magit-dash-pr-clean-merged-worktrees "magit-dash-pr")
 (declare-function magit-dash-gh--live-directory "magit-dash-gh" (&optional dir))
+(declare-function magit-dash-gh--call-git "magit-dash-gh" (dir destination &rest args))
 (declare-function magit-dash-gh--git-ok-p "magit-dash-gh" (path &rest args))
 (declare-function magit-dash-gh--git-string "magit-dash-gh" (dir &rest args))
 
@@ -388,21 +389,17 @@ changed submodules via `git status --porcelain', forcing
 `status.showUntrackedFiles=all' and `status.ignoreSubmodules=none' so a
 local config cannot hide them."
   (when (and path (file-directory-p path))
-    (with-temp-buffer
-      (let* ((default-directory (magit-dash-gh--live-directory path))
-             (exit (apply #'call-process "git" nil (current-buffer) nil
-                          "-C" (expand-file-name path)
-                          magit-dash-worktree--status-args)))
-        (if (zerop exit)
-            (not (string-empty-p (string-trim (buffer-string))))
-          t)))))
+    (pcase-let ((`(,exit . ,out)
+                 (apply #'magit-dash-worktree--git-output
+                        path magit-dash-worktree--status-args)))
+      (if (zerop exit)
+          (not (string-empty-p out))
+        t))))
 
 (defun magit-dash-worktree--git-output (path &rest args)
   "Run git ARGS in PATH; return (EXIT . OUTPUT-STRING)."
   (with-temp-buffer
-    (let* ((default-directory (magit-dash-gh--live-directory path))
-           (exit (apply #'call-process "git" nil (list (current-buffer) nil) nil
-                        "-C" (expand-file-name path) args)))
+    (let ((exit (apply #'magit-dash-gh--call-git path (list (current-buffer) nil) args)))
       (cons exit (string-trim (buffer-string))))))
 
 (defun magit-dash-worktree--count (path &rest rev-list-args)
