@@ -307,6 +307,19 @@ ORIG, PROMPT, STRING, SUCCESS-CALLBACK, and REST are forwarded."
       (when (and magit-dash-diffrx--in-read-body
                  (buffer-live-p magit-dash-diffrx--edit-buffer))
         (with-current-buffer magit-dash-diffrx--edit-buffer
+          ;; Modes like `markdown-mode' put `rear-nonsticky' in
+          ;; `font-lock-extra-managed-props', stripping it from `string-edit's
+          ;; read-only prompt separator and trapping `point-max' as read-only.
+          (font-lock-set-defaults)
+          (setq-local font-lock-extra-managed-props
+                      (remq 'rear-nonsticky font-lock-extra-managed-props))
+          (when (get-text-property (point-min) 'string-edit--prompt)
+            (let ((prompt-end (next-single-property-change
+                               (point-min) 'string-edit--prompt nil (point-max))))
+              (when (and (> prompt-end (point-min))
+                         (get-text-property (1- prompt-end) 'read-only))
+                (with-silent-modifications
+                  (put-text-property (1- prompt-end) prompt-end 'rear-nonsticky t)))))
           (visual-line-mode 1)
           (setq-local header-line-format
                       (substitute-command-keys

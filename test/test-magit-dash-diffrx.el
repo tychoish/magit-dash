@@ -415,5 +415,35 @@
               (should (equal body "Looks **good** to me."))))))
     (magit-dash-diffrx-mode -1)))
 
+(ert-deftest magit-dash-diffrx-test/comment-buffer-writable-after-font-lock ()
+  "Font-locking `gfm-mode' must not make `string-edit' prompt read-only at end."
+  (skip-unless (and (locate-library "diff-review")
+                    (locate-library "markdown-mode")))
+  (require 'diff-review)
+  (require 'markdown-mode)
+  (unwind-protect
+      (progn
+        (magit-dash-diffrx-mode 1)
+        (let ((edit-buf nil))
+          (cl-letf (((symbol-function 'pop-to-buffer)
+                     (lambda (buf &rest _) (setq edit-buf buf)))
+                    ((symbol-function 'recursive-edit)
+                     (lambda ()
+                       (with-current-buffer edit-buf
+                         (font-lock-mode 1)
+                         (font-lock-ensure)
+                         (goto-char (point-max))
+                         (insert "Looks **good** to me.")
+                         (font-lock-ensure)
+                         (goto-char (point-max))
+                         (insert "\nMore.")
+                         (cl-letf (((symbol-function 'quit-window)
+                                    (lambda (&rest _) (kill-buffer)))
+                                   ((symbol-function 'exit-recursive-edit) #'ignore))
+                           (string-edit-done))))))
+            (let ((body (diff-review--read-body "Comment on a.txt:1")))
+              (should (equal body "Looks **good** to me.\nMore."))))))
+    (magit-dash-diffrx-mode -1)))
+
 (provide 'test-magit-dash-diffrx)
 ;;; test-magit-dash-diffrx.el ends here
