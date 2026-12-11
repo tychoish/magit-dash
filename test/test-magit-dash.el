@@ -5754,3 +5754,114 @@ The bug was that add-text-properties returns t, not the modified string."
              (plain-cells (cadr (magit-dash--build-entry plain))))
         (dolist (idx '(0 1 2))
           (should-not (get-text-property 0 'help-echo (aref plain-cells idx))))))))
+
+;;;; Opening existing vs default dashboard
+
+(ert-deftest magit-dash/open-switches-to-first-open-dashboard ()
+  "magit-dash-open switches to an existing view without creating [all]."
+  (let* ((magit-dash-buffer-name "*magit-dash-repos[all-test]*")
+         (foo-name (magit-dash-view-buffer-name "foo-open-test"))
+         (foo-buf (get-buffer-create foo-name))
+         (same-calls nil)
+         (pop-calls nil)
+         (refreshed nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer foo-buf
+            (magit-dash-mode))
+          (cl-letf (((symbol-function 'magit-dash-refresh)
+                     (lambda (&rest _) (setq refreshed t)))
+                    ((symbol-function 'pop-to-buffer-same-window)
+                     (lambda (b &rest _) (push b same-calls)))
+                    ((symbol-function 'pop-to-buffer)
+                     (lambda (b &rest _) (push b pop-calls))))
+            (let ((current-prefix-arg nil))
+              (magit-dash-open))
+            (should (equal same-calls (list foo-buf)))
+            (should-not pop-calls)
+            (should-not refreshed)
+            (should-not (get-buffer magit-dash-buffer-name))))
+      (when (buffer-live-p foo-buf) (kill-buffer foo-buf))
+      (when-let* ((all-buf (get-buffer magit-dash-buffer-name)))
+        (kill-buffer all-buf)))))
+
+(ert-deftest magit-dash/open-creates-all-when-none-open ()
+  "magit-dash-open creates and refreshes [all] when no dashboard is open."
+  (require 'magit-dash-actionable)
+  (let* ((magit-dash-buffer-name "*magit-dash-repos[all-create-test]*")
+         (existing-dash (seq-filter
+                         (lambda (b)
+                           (and (not (string-prefix-p " " (buffer-name b)))
+                                (eq (buffer-local-value 'major-mode b) 'magit-dash-mode)))
+                         (buffer-list)))
+         (actions-buf (get-buffer-create "*magit-dash-actions-open-test*"))
+         (foo-buf (get-buffer-create (magit-dash-view-buffer-name "mru-test")))
+         (same-calls nil)
+         (pop-calls nil)
+         (refreshed nil))
+    (unwind-protect
+        (progn
+          ;; Ensure an actionable-mode buffer does not block opening the full dashboard
+          (with-current-buffer actions-buf
+            (magit-dash-actionable-mode))
+          (with-current-buffer foo-buf
+            (magit-dash-mode))
+          ;; With both open, magit-dash-mode is preferred over actionable-mode
+          (cl-letf (((symbol-function 'buffer-list)
+                     (lambda (&rest _) (list actions-buf foo-buf))))
+            (should (eq foo-buf (magit-dash--first-open-dashboard))))
+          ;; With only actionable-mode open, magit-dash-open creates [all]
+          (cl-letf (((symbol-function 'buffer-list)
+                     (lambda (&rest _)
+                       (seq-difference (list actions-buf (current-buffer)) existing-dash)))
+                    ((symbol-function 'magit-dash-refresh)
+                     (lambda (&rest _) (setq refreshed t)))
+                    ((symbol-function 'pop-to-buffer-same-window)
+                     (lambda (b &rest _) (push b same-calls)))
+                    ((symbol-function 'pop-to-buffer)
+                     (lambda (b &rest _) (push b pop-calls))))
+            (let ((current-prefix-arg nil))
+              (magit-dash-open))
+            (let ((all-buf (get-buffer magit-dash-buffer-name)))
+              (should (buffer-live-p all-buf))
+              (should refreshed)
+              (should (equal same-calls (list all-buf)))
+              (should-not pop-calls))))
+      (when (buffer-live-p actions-buf) (kill-buffer actions-buf))
+      (when (buffer-live-p foo-buf) (kill-buffer foo-buf))
+      (when-let* ((all-buf (get-buffer magit-dash-buffer-name)))
+        (kill-buffer all-buf)))))
+
+(ert-deftest magit-dash/open-prefix-arg-pops-other-window-only ()
+  "Prefix arg and magit-dash-open-other-window call pop-to-buffer only."
+  (should (commandp 'magit-dash-open-other-window))
+  (let* ((magit-dash-buffer-name "*magit-dash-repos[all-prefix-test]*")
+         (foo-buf (get-buffer-create (magit-dash-view-buffer-name "prefix-test")))
+         (same-calls nil)
+         (pop-calls nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer foo-buf
+            (magit-dash-mode))
+          (cl-letf (((symbol-function 'magit-dash-refresh) #'ignore)
+                    ((symbol-function 'pop-to-buffer-same-window)
+                     (lambda (b &rest _) (push b same-calls)))
+                    ((symbol-function 'pop-to-buffer)
+                     (lambda (b &rest _) (push b pop-calls))))
+            ;; Prefix arg on existing dashboard
+            (let ((current-prefix-arg '(4)))
+              (magit-dash-open))
+            (should (equal pop-calls (list foo-buf)))
+            (should-not same-calls)
+            ;; magit-dash-open-other-window when no dashboard is open
+            (kill-buffer foo-buf)
+            (setq pop-calls nil same-calls nil)
+            (cl-letf (((symbol-function 'magit-dash--first-open-dashboard) #'ignore))
+              (magit-dash-open-other-window))
+            (let ((all-buf (get-buffer magit-dash-buffer-name)))
+              (should (buffer-live-p all-buf))
+              (should (equal pop-calls (list all-buf)))
+              (should-not same-calls))))
+      (when (buffer-live-p foo-buf) (kill-buffer foo-buf))
+      (when-let* ((all-buf (get-buffer magit-dash-buffer-name)))
+        (kill-buffer all-buf)))))

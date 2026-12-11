@@ -5239,23 +5239,40 @@ Prompts for agent config and session choice before creating the shell."
    ("w"  "Trigger workflow" magit-dash-gh-workflow-run
     :inapt-if-not magit-dash--repo-has-ci-p)])
 
+(defun magit-dash--first-open-dashboard ()
+  "Return the first open `magit-dash-mode' dashboard buffer, or nil.
+Scans `buffer-list' in MRU order for live non-internal buffers whose
+`major-mode' is `magit-dash-mode' (ignoring derived modes such as
+`magit-dash-actionable-mode')."
+  (seq-find (lambda (buf)
+              (and (buffer-live-p buf)
+                   (not (string-prefix-p " " (buffer-name buf)))
+                   (eq (buffer-local-value 'major-mode buf) 'magit-dash-mode)))
+            (buffer-list)))
+
 ;;;###autoload
 (defun magit-dash-open-other-window ()
   "Open the repository dashboard buffer in another window.
-Signals `user-error' when `magit-dash-repo-list' is empty."
+Uses `magit-dash-open' with a non-nil prefix argument."
+  (interactive)
   (let ((current-prefix-arg t))
     (magit-dash-open)))
 
 ;;;###autoload
 (defun magit-dash-open ()
-  "Open the repository dashboard buffer in another window.
-Signals `user-error' when `magit-dash-repo-list' is empty."
+  "Switch to the first open dashboard buffer, or open the default view.
+If a `magit-dash-mode' buffer is already open, display it without
+creating or reopening `*magit-dash-repos[all]*'.  With a prefix
+argument, display in another window instead of the current window."
   (interactive)
-
-  (with-magit-dash
-   (if current-prefix-arg
-       (pop-to-buffer buf))
-   (pop-to-buffer-same-window buf)))
+  (if-let* ((existing (magit-dash--first-open-dashboard)))
+      (if current-prefix-arg
+          (pop-to-buffer existing)
+        (pop-to-buffer-same-window existing))
+    (with-magit-dash
+     (if current-prefix-arg
+         (pop-to-buffer buf)
+       (pop-to-buffer-same-window buf)))))
 
 ;;;###autoload
 (defalias 'magit-dash #'magit-dash-open)
