@@ -2709,6 +2709,46 @@ See `magit-dash-render-branch-name-as-basename'."
       (file-name-nondirectory branch)
     branch))
 
+(defcustom magit-dash-branch-show-worktree-name nil
+  "When non-nil, the Branch column shows the worktree name for worktrees.
+Ordinary repositories continue to display their branch name.  Purely
+cosmetic — git operations always use the full branch name."
+  :type 'boolean
+  :group 'magit-dash)
+
+(defun magit-dash-toggle-branch-worktree-name ()
+  "Toggle whether the Branch column shows worktree names for worktrees."
+  (interactive)
+  (setq magit-dash-branch-show-worktree-name
+        (not magit-dash-branch-show-worktree-name))
+  (magit-dash-refresh)
+  (message "magit-dash: Branch column shows %s for worktrees"
+           (if magit-dash-branch-show-worktree-name
+               "worktree name"
+             "branch name")))
+
+(defun magit-dash--branch-column-text (repo &optional stats fallback)
+  "Return the Branch column text for REPO using optional STATS.
+When `magit-dash-branch-show-worktree-name' is non-nil and REPO is a
+worktree, return its worktree name instead of its branch.  FALLBACK is
+used when no branch is known and defaults to \"?\"."
+  (let ((path (magit-dash-repo-path repo)))
+    (if (and magit-dash-branch-show-worktree-name
+             (magit-dash-repo-worktree repo)
+             (stringp path)
+             (not (string-empty-p path)))
+        (let ((clean (directory-file-name path)))
+          (if (string-match "/\\.wt/\\(.+\\)\\'" clean)
+              (match-string 1 clean)
+            (file-name-nondirectory clean)))
+      (let* ((stats (or stats (and (stringp path)
+                                   (magit-dash-gh--cache-get path :stats))))
+             (b (plist-get stats :branch))
+             (raw (if (and (stringp b) (not (string-empty-p b)))
+                      b
+                    (or (magit-dash-repo-branch repo) fallback "?"))))
+        (magit-dash--display-branch-name raw)))))
+
 (defun magit-dash--format-age (seconds)
   "Format SECONDS duration as a compact string, or \"┄\" if nil."
   (cond
@@ -2934,12 +2974,7 @@ right-aligned."
                     repos 0))
          (raw-branch (seq-reduce
                       (lambda (w r)
-                        (max w (length (magit-dash--display-branch-name
-                                        (or (plist-get (magit-dash-gh--cache-get
-                                                        (magit-dash-repo-path r) :stats)
-                                                       :branch)
-                                            (magit-dash-repo-branch r)
-                                            "")))))
+                        (max w (length (magit-dash--branch-column-text r nil ""))))
                       repos 0))
          (name-width (min cap (max (length "Name") (+ raw-name 2))))
          (branch-width (min cap (max 8 (1+ raw-branch))))
@@ -3096,6 +3131,7 @@ right-aligned."
     (keymap-set m "t r" #'magit-dash-remove-tag)
     (keymap-set m "t d" #'magit-dash-clear-tags)
     (keymap-set m "t c" #'magit-dash-toggle-column)
+    (keymap-set m "t b" #'magit-dash-toggle-branch-worktree-name)
     (keymap-set m "t s" #'magit-dash-toggle-submodules)
     (keymap-set m "t w" #'magit-dash-toggle-worktrees)
     (keymap-set m "t x" #'magit-dash-clear-filter)
@@ -3374,11 +3410,7 @@ until `magit-dash--populate-stats-async' updates them."
                          (or pair (magit-dash-repo-account repo) "")))
                       ('branch
                        (apply #'propertize
-                              (magit-dash--display-branch-name
-                               (let ((b (plist-get stats :branch)))
-                                 (if (and b (not (string-empty-p b)))
-                                     b
-                                   (or (magit-dash-repo-branch repo) "?"))))
+                              (magit-dash--branch-column-text repo stats "?")
                               'face 'magit-dash-repo-branch-face
                               (when wt-tooltip (list 'help-echo wt-tooltip))))
                       ('fetched
@@ -5862,6 +5894,11 @@ Indicates whether batch operations target all repos or marked repos."
                           "Branch basename [on]"
                         "Branch basename [off]"))
      magit-dash-toggle-branch-basename
+     :transient t)
+    ("nw"  (lambda () (if magit-dash-branch-show-worktree-name
+                          "Branch worktree name [on]"
+                        "Branch worktree name [off]"))
+     magit-dash-toggle-branch-worktree-name
      :transient t)
     ("tc"  "Toggle column"   magit-dash-toggle-column)
     ("gg"  "Refresh"         magit-dash-refresh)

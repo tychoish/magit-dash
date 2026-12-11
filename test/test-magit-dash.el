@@ -5865,3 +5865,87 @@ The bug was that add-text-properties returns t, not the modified string."
       (when (buffer-live-p foo-buf) (kill-buffer foo-buf))
       (when-let* ((all-buf (get-buffer magit-dash-buffer-name)))
         (kill-buffer all-buf)))))
+
+;;;; Toggle Branch column between branch name and worktree name
+
+(ert-deftest magit-dash/branch-column-shows-worktree-name-when-toggled ()
+  "When enabled, Branch column displays worktree name for worktrees only."
+  (let ((magit-dash-columns
+         '((name . t) (branch . t) (fetched . nil) (ci . nil) (status . nil)
+           (worktree . t) (sync . nil) (cached . nil)))
+        (magit-dash-gh--cache (make-hash-table :test #'equal))
+        (magit-dash-render-branch-name-as-basename nil)
+        (wt-pr (magit-dash-repo--make :name "r@feat/x"
+                                      :path "/tmp/r/.wt/pr-42"
+                                      :worktree t :branch "feat/x"))
+        (wt-cr (magit-dash-repo--make :name "r@other"
+                                      :path "/tmp/r/.wt/cr/7/"
+                                      :worktree t :branch "other"))
+        (wt-sib (magit-dash-repo--make :name "r@sib"
+                                       :path "/tmp/r--sib-wt"
+                                       :worktree t :branch "sib"))
+        (plain (magit-dash-repo--make :name "r" :path "/tmp/r" :branch "main")))
+    (cl-letf (((symbol-function 'magit-dash--get-stats-fast)
+               (lambda (r)
+                 (list :branch (magit-dash-repo-branch r)
+                       :ahead 0 :behind 0 :dirty nil :fetch-age nil
+                       :head-hash "abc" :recent-log "" :remote-origin nil
+                       :uncommitted-files nil))))
+      ;; Off by default: shows branch names
+      (let ((magit-dash-branch-show-worktree-name nil))
+        (should (equal "feat/x" (substring-no-properties
+                                 (aref (cadr (magit-dash--build-entry wt-pr)) 1))))
+        (should (equal "main" (substring-no-properties
+                               (aref (cadr (magit-dash--build-entry plain)) 1)))))
+      ;; On: worktrees show worktree name, non-worktree shows branch, tooltip stays intact
+      (let ((magit-dash-branch-show-worktree-name t))
+        (let* ((entry (magit-dash--build-entry wt-pr))
+               (branch-cell (aref (cadr entry) 1))
+               (tip (get-text-property 0 'help-echo branch-cell)))
+          (should (equal "pr-42" (substring-no-properties branch-cell)))
+          (should (string-match-p "feat/x" tip))
+          (should (string-match-p "/tmp/r/\\.wt/pr-42" tip)))
+        (should (equal "cr/7" (substring-no-properties
+                               (aref (cadr (magit-dash--build-entry wt-cr)) 1))))
+        (should (equal "r--sib-wt" (substring-no-properties
+                                    (aref (cadr (magit-dash--build-entry wt-sib)) 1))))
+        (should (equal "main" (substring-no-properties
+                               (aref (cadr (magit-dash--build-entry plain)) 1))))))))
+
+(ert-deftest magit-dash/build-format-aligns-branch-width-with-worktree-name ()
+  "magit-dash--build-format sizes the Branch column using the active formatter."
+  (let* ((magit-dash-columns '((name . t) (branch . t)))
+         (magit-dash-gh--cache (make-hash-table :test #'equal))
+         (wt (magit-dash-repo--make :name "r@a"
+                                    :path "/tmp/r/.wt/very-long-worktree-name"
+                                    :worktree t :branch "a")))
+    (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 200)))
+      (let ((magit-dash-branch-show-worktree-name nil))
+        (let* ((fmt (magit-dash--build-format (list wt)))
+               (branch-col (aref fmt 1)))
+          (should (= 8 (cadr branch-col)))))
+      (let ((magit-dash-branch-show-worktree-name t))
+        (let* ((fmt (magit-dash--build-format (list wt)))
+               (branch-col (aref fmt 1)))
+          (should (= (1+ (length "very-long-worktree-name"))
+                     (cadr branch-col))))))))
+
+(ert-deftest magit-dash/toggle-branch-worktree-name-command-and-bindings ()
+  "magit-dash-toggle-branch-worktree-name toggles, refreshes, and is bound."
+  (let ((magit-dash-branch-show-worktree-name nil)
+        (refreshes 0))
+    (cl-letf (((symbol-function 'magit-dash-refresh)
+               (lambda (&rest _) (setq refreshes (1+ refreshes))))
+              ((symbol-function 'message) #'ignore))
+      (magit-dash-toggle-branch-worktree-name)
+      (should magit-dash-branch-show-worktree-name)
+      (should (= refreshes 1))
+      (magit-dash-toggle-branch-worktree-name)
+      (should-not magit-dash-branch-show-worktree-name)
+      (should (= refreshes 2))))
+  (should (eq (lookup-key magit-dash-mode-map (kbd "t b"))
+              #'magit-dash-toggle-branch-worktree-name))
+  (let* ((suffixes (test-magit-dash--all-transient-suffixes 'magit-dash-menu))
+         (nw (seq-find (lambda (s) (equal "nw" (plist-get s :key))) suffixes)))
+    (should nw)
+    (should (eq (plist-get nw :command) 'magit-dash-toggle-branch-worktree-name))))
