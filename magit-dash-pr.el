@@ -42,6 +42,7 @@
 (declare-function magit-dash-worktree-clean-entry-target "magit-dash-worktree-clean")
 (declare-function magit-dash-chain-resume "magit-dash-chain")
 (declare-function magit-dash-chain-open "magit-dash-chain")
+(declare-function magit-dash-chain-push-plan "magit-dash-chain")
 
 (autoload 'magit-dash-pr-status-sync "magit-dash-pr-status-org" nil t)
 (autoload 'magit-dash-pr-status-sync-here "magit-dash-pr-status-org" nil t)
@@ -4425,7 +4426,8 @@ Key groups mirror `magit-dash-menu': w worktree, c CI, v view, f filter, m mark.
    ["Chain"
     ("wc"  "Plan chain merge (from PR)" magit-dash-chain-plan)
     ("wm"  "Resume chain"             magit-dash-chain-resume)
-    ("wh"  "Open chain plan"          magit-dash-chain-open)]
+    ("wh"  "Open chain plan"          magit-dash-chain-open)
+    ("wp"  "Push merged chain"        magit-dash-chain-push-plan)]
    ["CI"
     ("cf"  "Fetch CI logs"            magit-dash-pr-dashboard-fetch-ci)
     ("cx"  "Fix branch CI"            magit-dash-pr-dashboard-fix-ci)]

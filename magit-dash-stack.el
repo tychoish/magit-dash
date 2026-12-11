@@ -714,14 +714,15 @@ BASE is the branch the stack is built on.  Return the buffer."
 ;;;; Sync
 
 ;;;###autoload
-(defun magit-dash-stack-sync (stack &optional root fetch)
+(defun magit-dash-stack-sync (stack &optional root fetch push)
   "Bring STACK up to date by merging each parent forward, through chain.
 Convert STACK to a `magit-dash-chain' (the subtree under branch ROOT when
 the stack has several bottoms), validate it, create the plan with origin
 `stack', and open it in the hitl review buffer; nothing runs until it is
 executed there.  With FETCH (interactively, on confirmation) run
-`git fetch origin' first so the base is current.  Never rebases and never
-pushes.  Return the plan."
+`git fetch origin' first so the base is current.  Never rebases; pushes
+only when PUSH is non-nil (default nil), after all merges finish.
+Return the plan."
   (interactive
    (let* ((stack (magit-dash-stack--interactive-stack))
           (bottoms (magit-dash-stack--bottoms stack))
@@ -729,8 +730,9 @@ pushes.  Return the plan."
                      (completing-read "Sync the subtree under: "
                                       (mapcar (lambda (n) (plist-get n :branch)) bottoms)
                                       nil t)))
-          (fetch (y-or-n-p "Run `git fetch origin' first? ")))
-     (list stack root fetch)))
+          (fetch (y-or-n-p "Run `git fetch origin' first? "))
+          (push (y-or-n-p "Push merged branches at the end (opt-in)? ")))
+     (list stack root fetch push)))
   (when (null (cdr (plist-get stack :nodes)))
     (user-error "Nothing to sync: the stack has %d branch%s"
                 (length (plist-get stack :nodes))
@@ -746,10 +748,17 @@ pushes.  Return the plan."
          (errors (plist-get chain :errors)))
     (when errors
       (user-error "Stack cannot be synced: %s" (string-join errors "; ")))
-    (let ((plan (magit-dash-chain-create-plan chain :origin 'stack)))
+    (let ((plan (magit-dash-chain-create-plan chain :origin 'stack :push push)))
       (require 'hitl-plan-ui)
       (hitl-plan-review plan)
       plan)))
+
+;;;###autoload
+(cl-defun magit-dash-stack-plan (stack &key root fetch push)
+  "Create and review a merge plan for STACK via `magit-dash-stack-sync'.
+ROOT selects a subtree, FETCH runs `git fetch origin' first, and PUSH
+adds opt-in branch push steps after all merges complete."
+  (magit-dash-stack-sync stack root fetch push))
 
 (provide 'magit-dash-stack)
 

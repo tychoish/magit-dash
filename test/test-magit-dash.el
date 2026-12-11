@@ -2876,9 +2876,14 @@ A conflict (e.g. \"b\" and \"bp\" coexisting) causes transient to raise
   (let* ((suffixes (test-magit-dash--all-transient-suffixes 'magit-dash-menu))
          (resume-suffix (seq-find (lambda (s)
                                     (eq (plist-get s :command) 'magit-dash-chain-resume))
-                                  suffixes)))
+                                  suffixes))
+         (push-suffix (seq-find (lambda (s)
+                                  (eq (plist-get s :command) 'magit-dash-chain-push-plan))
+                                suffixes)))
     (should resume-suffix)
-    (should (equal "wm" (plist-get resume-suffix :key)))))
+    (should (equal "wm" (plist-get resume-suffix :key)))
+    (should push-suffix)
+    (should (equal "wu" (plist-get push-suffix :key)))))
 
 (ert-deftest magit-dash/transient-menu-no-batch-all-toggle ()
   "`magit-dash-menu' does not have the redundant ma toggle."

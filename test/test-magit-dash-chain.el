@@ -939,5 +939,190 @@
                               ((path . "/tmp") (branch . "topic"))))))
     (should (equal "/tmp" (magit-dash-worktree-for-branch "/repo" "topic")))))
 
+;;;; Opt-in post-merge push phase
+
+(ert-deftest magit-dash-chain/push-option-orders-updates-before-pushes ()
+  "With :push t (and not :land), all updates run first, then pushes at the end."
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (chain (magit-dash-chain-validate
+                   (magit-dash-chain-discover repo 1 nil magit-dash-chain-test--prs))))
+      ;; Default has no push steps
+      (let ((plain (magit-dash-chain-create-plan chain)))
+        (should (equal '(update update)
+                       (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                               (hitl-plan-steps plain)))))
+      ;; :push t emits all updates first, then all pushes at the end
+      (let* ((plan (magit-dash-chain-create-plan chain :push t))
+             (steps (hitl-plan-steps plan)))
+        (should (equal '(update update push push)
+                       (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                               steps)))
+        (should (equal '("feat/a" "feat/b" "feat/a" "feat/b")
+                       (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :branch))
+                               steps)))
+        ;; Child update still merges from parent branch, not base
+        (should (equal '(base branch)
+                       (list (plist-get (hitl-plan-step-target (nth 0 steps)) :source-kind)
+                             (plist-get (hitl-plan-step-target (nth 1 steps)) :source-kind))))
+        ;; Labels clearly identify push steps
+        (should (string-match-p "^push #1 feat/a -> origin/feat/a$"
+                                (magit-dash-chain--step-label (hitl-plan-step-target (nth 2 steps))))))
+      ;; Positional and keyword forms of magit-dash-chain--targets agree
+      (should (equal (mapcar (lambda (tg) (cons (plist-get tg :kind) (plist-get tg :branch)))
+                             (magit-dash-chain--targets chain nil t))
+                     '((update . "feat/a") (update . "feat/b")
+                       (push . "feat/a") (push . "feat/b"))))
+      (should (equal (mapcar (lambda (tg) (cons (plist-get tg :kind) (plist-get tg :branch)))
+                             (magit-dash-chain--targets chain :push t))
+                     '((update . "feat/a") (update . "feat/b")
+                       (push . "feat/a") (push . "feat/b"))))
+      ;; Land preserves land semantics without duplicate trailing push steps
+      (should (equal '((update . "feat/a") (land . "feat/a")
+                       (update . "feat/b") (land . "feat/b"))
+                     (mapcar (lambda (tg) (cons (plist-get tg :kind) (plist-get tg :branch)))
+                             (magit-dash-chain--targets chain t :push t)))))))
+
+(ert-deftest magit-dash-chain/push-executes-git-push-without-gh-merge ()
+  "With :push t, all merges finish first, then git push origin <branch> runs."
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (gh-calls nil)
+           (plan (magit-dash-chain-test--plan repo :push t)))
+      (cl-letf (((symbol-function 'magit-dash-gh--call-process)
+                 (lambda (args _dir) (push args gh-calls) (cons 0 ""))))
+        (hitl-plan-execute plan))
+      (should (eq 'complete (hitl-plan-status plan)))
+      (should (equal '(done done done done)
+                     (mapcar #'hitl-plan-step-status (hitl-plan-steps plan))))
+      (should-not gh-calls)
+      ;; Origin now points to the merged tips of feat/a and feat/b
+      (should (equal (magit-dash-chain-test--git repo "rev-parse" "feat/a")
+                     (car (split-string (magit-dash-chain-test--git
+                                         repo "ls-remote" "origin" "refs/heads/feat/a")))))
+      (should (equal (magit-dash-chain-test--git repo "rev-parse" "feat/b")
+                     (car (split-string (magit-dash-chain-test--git
+                                         repo "ls-remote" "origin" "refs/heads/feat/b")))))
+      ;; Guard remains nil after push finishes
+      (should-not magit-dash-chain--allow-push))))
+
+(ert-deftest magit-dash-chain/push-requires-mcp-approval-and-blocks-on-failed-merge ()
+  "Push refuses unapproved MCP plans and refuses when any update step failed."
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (origin-before (magit-dash-chain-test--git repo "ls-remote" "origin"))
+           (pushed nil)
+           (magit-dash-chain-push-function
+            (lambda (tg)
+              (should magit-dash-chain--allow-push)
+              (push (plist-get tg :branch) pushed))))
+      ;; Unapproved MCP plan: updates run, push step fails with approval error
+      (let ((plan (magit-dash-chain-test--plan repo :push t :origin 'mcp)))
+        (hitl-plan-execute plan)
+        (should (null pushed))
+        (should (eq 'done (hitl-plan-step-status (nth 0 (hitl-plan-steps plan)))))
+        (should (eq 'done (hitl-plan-step-status (nth 1 (hitl-plan-steps plan)))))
+        (should (eq 'failed (hitl-plan-step-status (nth 2 (hitl-plan-steps plan)))))
+        (should (string-match-p "requires user approval"
+                                (hitl-plan-step-message (nth 2 (hitl-plan-steps plan))))))
+      ;; Approved MCP plan pushes all branches in order
+      (setq pushed nil)
+      (let ((hitl-plan-agent-may-apply t)
+            (plan (magit-dash-chain-test--plan repo :push t :origin 'mcp)))
+        (hitl-plan-execute plan)
+        (should (eq 'complete (hitl-plan-status plan)))
+        (should (equal '("feat/a" "feat/b") (nreverse pushed))))
+      (should (equal origin-before (magit-dash-chain-test--git repo "ls-remote" "origin")))))
+  ;; Failed/blocked merge prevents push both via driver halt and direct step run
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--conflict-setup root))
+           (origin-before (magit-dash-chain-test--git repo "ls-remote" "origin"))
+           (pushed nil)
+           (magit-dash-chain-push-function
+            (lambda (tg) (push (plist-get tg :branch) pushed)))
+           (plan (magit-dash-chain-test--plan repo :push t)))
+      (hitl-plan-execute plan)
+      (should (eq 'paused (hitl-plan-status plan)))
+      (should (null pushed))
+      (should (equal '(failed pending pending pending)
+                     (mapcar #'hitl-plan-step-status (hitl-plan-steps plan))))
+      ;; Direct invocation of a push step while merge step 1 is blocked still refuses
+      (let* ((push-step (nth 2 (hitl-plan-steps plan)))
+             (op (car (hitl-plan-ops plan)))
+             (status (hitl-plan-run-step plan push-step op
+                                         (hitl-plan-step-target push-step))))
+        (should (eq 'failed status))
+        (should (string-match-p "Refusing to push feat/a"
+                                (hitl-plan-step-message push-step)))
+        (should (null pushed)))
+      (should (equal origin-before (magit-dash-chain-test--git repo "ls-remote" "origin"))))))
+
+(ert-deftest magit-dash-chain/push-plan-collect-interactive-and-mcp ()
+  "Test collect, interactive magit-dash-chain-plan, magit-dash-chain-push-plan, and MCP."
+  (magit-dash-chain-test--with-env (root)
+    (require 'hitl-plan-ui)
+    (let ((repo (magit-dash-chain-test--setup-chain root)))
+      (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug) (lambda (&rest _) "o/r"))
+                ((symbol-function 'message) #'ignore)
+                ((symbol-function 'hitl-plan-review) #'ignore))
+        ;; Collector with :push emits update then push
+        (let ((res (magit-dash-chain-collect repo "1" nil nil :push t)))
+          (should (equal '(update update push push)
+                         (mapcar (lambda (tg) (plist-get tg :kind))
+                                 (plist-get res :targets)))))
+        ;; Interactive collecting plan with :push t
+        (let ((plan (magit-dash-chain-plan repo "1" :push t)))
+          (magit-dash-chain-test--settle plan)
+          (should (equal '(done pending pending pending pending)
+                         (seq-map #'hitl-plan-step-status (hitl-plan-steps plan))))
+          (should (equal '(update update push push)
+                         (seq-map (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                                  (cdr (hitl-plan-steps plan))))))
+        ;; Interactive prompt opts into push only on explicit confirmation
+        (cl-letf (((symbol-function 'read-directory-name) (lambda (&rest _) repo))
+                  ((symbol-function 'read-string) (lambda (&rest _) "1"))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+          (let ((current-prefix-arg nil)
+                (plan (call-interactively #'magit-dash-chain-plan)))
+            (magit-dash-chain-test--settle plan)
+            (should (equal '(update update push push)
+                           (seq-map (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                                    (cdr (hitl-plan-steps plan)))))))
+        ;; MCP chain_plan without push -> no push steps
+        (let* ((res-no-push (magit-dash-mcp-call-tool "chain_plan" (list :repo repo :root "1")))
+               (p0 (hitl-plan-get (plist-get res-no-push :plan_id) nil 'magit-dash-chain)))
+          (should (equal '(update update)
+                         (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                                 (hitl-plan-steps p0))))
+          ;; Post-merge magit-dash-chain-push-plan refuses before updates complete
+          (should-error (magit-dash-chain-push-plan p0) :type 'user-error)
+          ;; Complete the merge plan, then build a push plan
+          (hitl-plan-execute p0)
+          (should (eq 'complete (hitl-plan-status p0)))
+          (let ((push-plan (magit-dash-chain-push-plan p0)))
+            (should (equal '(push push)
+                           (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                                   (hitl-plan-steps push-plan))))
+            (should (hitl-plan-origin-mcp-p push-plan))
+            ;; Needs approval for MCP origin, then pushes cleanly when approved
+            (let ((hitl-plan-agent-may-apply t))
+              (hitl-plan-execute push-plan)
+              (should (eq 'complete (hitl-plan-status push-plan)))
+              (should (equal (magit-dash-chain-test--git repo "rev-parse" "feat/b")
+                             (car (split-string
+                                   (magit-dash-chain-test--git
+                                    repo "ls-remote" "origin" "refs/heads/feat/b"))))))))
+        ;; MCP chain_plan with :push t creates update...push plan
+        (let* ((res-push (magit-dash-mcp-call-tool
+                          "chain_plan" (list :repo repo :root "1" :push t)))
+               (p1 (hitl-plan-get (plist-get res-push :plan_id) nil 'magit-dash-chain)))
+          (should (equal '(update update push push)
+                         (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                                 (hitl-plan-steps p1))))
+          ;; Regenerate preserves :push t
+          (should (equal '(update update push push)
+                         (mapcar (lambda (tg) (plist-get tg :kind))
+                                 (magit-dash-chain--regenerate p1)))))))))
+
 (provide 'test-magit-dash-chain)
 ;;; test-magit-dash-chain.el ends here

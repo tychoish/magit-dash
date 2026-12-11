@@ -595,7 +595,7 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
 ;;;; Tools 6-7: chain_plan, chain_resume
 
 (mcpkit-register-tool "chain_plan" 'magit-dash
-  :description "Discover and validate a chain or tree of dependent PRs (PR base -> head edges) under a root PR or branch, render it, and create a hitl-plan (domain magit-dash-chain) that merges parent/base branches into each child with --no-ff merge commits in topological order. Never rebases. Nothing is executed and nothing is pushed; with land=true the plan also contains separate push/merge-PR steps that need plan approval. No plan is created when validation fails. Execute with hitl plan_execute (needs approval) and resume after a conflict with chain_resume."
+  :description "Discover and validate a chain or tree of dependent PRs (PR base -> head edges) under a root PR or branch, render it, and create a hitl-plan (domain magit-dash-chain) that merges parent/base branches into each child with --no-ff merge commits in topological order. Never rebases. Nothing is executed and nothing is pushed by default; with push=true the plan adds opt-in push steps at the end after all merges complete, and with land=true the plan contains push/merge-PR steps (both need plan approval). No plan is created when validation fails. Execute with hitl plan_execute (needs approval) and resume after a conflict with chain_resume."
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -605,7 +605,9 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
                 :base (:type "string"
                        :description "Optional branch the chain lands on (default: the root PR's base).")
                 :land (:type "boolean"
-                       :description "Also add explicit push + gh pr merge steps (default false)."))
+                       :description "Also add explicit push + gh pr merge steps (default false).")
+                :push (:type "boolean"
+                       :description "Opt-in: push merged branches at the end after all merges complete (default false)."))
     :required ["repo" "root"])
   (let* ((repo (plist-get args :repo))
          (repo-dir (magit-dash-mcp--resolve-repo-dir repo))
@@ -614,7 +616,8 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
     (magit-dash-chain-plan-json repo-dir slug (plist-get args :root)
                                 (and (stringp base) (not (string-empty-p base)) base)
                                 (eq (plist-get args :land) t)
-                                'mcp)))
+                                'mcp
+                                (eq (plist-get args :push) t))))
 
 (mcpkit-register-tool "chain_resume" 'magit-dash
   :description "Resume a chain plan after a halt (typically a merge conflict): retries failed/blocked steps, finishing an in-progress merge once its conflicts are resolved, then continues with the remaining steps. Subject to the same approval gating as plan_execute. Use hitl plan_status for read-only status."
@@ -706,7 +709,7 @@ commit count and drift; the base line is shown once."
             :mermaid (magit-dash-stack-mermaid stack)))))
 
 (mcpkit-register-tool "stack_sync" 'magit-dash
-  :description "Create a chain plan (domain magit-dash-chain, origin mcp) that merges each parent branch of a local branch stack forward into its children with --no-ff merge commits. Nothing is executed and nothing is pushed or rebased; the plan needs user approval, then run it with hitl plan_execute and resume after a conflict with chain_resume. Returns the plan id and record file. No plan is created when validation fails."
+  :description "Create a chain plan (domain magit-dash-chain, origin mcp) that merges each parent branch of a local branch stack forward into its children with --no-ff merge commits. Nothing is executed and nothing is pushed by default (with push=true, opt-in push steps run at the end after all merges complete) or rebased; the plan needs user approval, then run it with hitl plan_execute and resume after a conflict with chain_resume. Returns the plan id and record file. No plan is created when validation fails."
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -716,7 +719,9 @@ commit count and drift; the base line is shown once."
                 :base (:type "string"
                        :description "Optional base branch (default main or master).")
                 :root (:type "string"
-                       :description "Optional bottom branch whose subtree to sync; required when the stack has several bottoms."))
+                       :description "Optional bottom branch whose subtree to sync; required when the stack has several bottoms.")
+                :push (:type "boolean"
+                       :description "Opt-in: push merged branches at the end after all merges complete (default false)."))
     :required ["repo" "prefix"])
   (cl-destructuring-bind (repo-dir prefix base) (magit-dash-mcp--stack-args args)
     (let* ((root (plist-get args :root))
@@ -728,7 +733,8 @@ commit count and drift; the base line is shown once."
                        (plist-get chain :errors)
                      (list "Nothing to sync: the stack has fewer than two branches")))
            (plan (and (null errors)
-                      (magit-dash-chain-create-plan chain :origin 'mcp))))
+                      (magit-dash-chain-create-plan
+                       chain :origin 'mcp :push (eq (plist-get args :push) t)))))
       (list :valid (if errors :false t)
             :errors (vconcat errors)
             :warnings (vconcat (and chain (plist-get chain :warnings)))

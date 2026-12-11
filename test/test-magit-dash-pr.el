@@ -843,6 +843,7 @@
       (should (string-match-p "magit-dash-pr-dashboard-toggle-mark" flat))
       (should (string-match-p "magit-dash-pr-dashboard-unmark-all" flat))
       (should (string-match-p ":key \"wm\" :description \"Resume chain\" :command magit-dash-chain-resume" flat))
+      (should (string-match-p ":key \"wp\" :description \"Push merged chain\" :command magit-dash-chain-push-plan" flat))
       (should-not (string-match-p ":key \"wC\"" flat)))))
 
 (ert-deftest magit-dash-pr/dashboard-menu-keys-bound-and-unique ()

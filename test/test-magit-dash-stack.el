@@ -660,3 +660,29 @@ digraph tycho_FND_1340 {
         (let ((res (magit-dash-mcp-call-tool "stack_sync" (list :repo repo :prefix "s/c"))))
           (should (eq :false (plist-get res :valid)))
           (should (eq :null (plist-get res :plan_id))))))))
+
+(ert-deftest magit-dash-stack/opt-in-push-puts-pushes-after-merges ()
+  "magit-dash-stack-plan and stack_sync keep default push-free and append pushes with :push."
+  (stack-test--with-env (root)
+    (let* ((repo (stack-test--linear root))
+           (reviewed nil))
+      (magit-dash-stack-discover repo "s/*" "main")
+      (stack-test--commit-on repo "s/a" "a2.txt" "more\n")
+      (let* ((stack (magit-dash-stack-discover repo "s/*" "main"))
+             (plan-no-push (stack-test--capturing-review reviewed
+                             (magit-dash-stack-plan stack)))
+             (plan-push (stack-test--capturing-review reviewed
+                          (magit-dash-stack-plan stack :push t))))
+        (should (equal '(update update update)
+                       (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                               (hitl-plan-steps plan-no-push))))
+        (should (equal '(update update update push push push)
+                       (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                               (hitl-plan-steps plan-push)))))
+      (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug) (lambda (&rest _) "o/r")))
+        (let* ((res (magit-dash-mcp-call-tool
+                     "stack_sync" (list :repo repo :prefix "s/*" :push t)))
+               (plan (hitl-plan-get (plist-get res :plan_id) nil 'magit-dash-chain)))
+          (should (equal '(update update update push push push)
+                         (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                                 (hitl-plan-steps plan)))))))))

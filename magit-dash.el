@@ -5783,6 +5783,7 @@ Indicates whether batch operations target all repos or marked repos."
     ("wc"  "Plan PR chain merge" magit-dash-chain-plan
      :inapt-if-not magit-dash--repo-at-point-p)
     ("wm"  "Resume PR chain"  magit-dash-chain-resume)
+    ("wu"  "Push PR chain"    magit-dash-chain-push-plan)
     ("wv"  "View stack"       magit-dash-stack-open)]
    [:description magit-dash--batch-group-title
     ("SPC" "Toggle mark"     magit-dash-toggle-mark
