@@ -5697,3 +5697,60 @@ The bug was that add-text-properties returns t, not the modified string."
              (list repo (vector "" (propertize "main" 'face 'magit-dash-stale)))))
     (should-not (magit-dash--entry-dimmed-p
                  (list repo (vector "" "main"))))))
+
+;;;; Worktree tooltips (branch + path)
+
+(ert-deftest magit-dash/worktree-tooltip-prefers-stats-and-falls-back ()
+  "worktree-tooltip formats branch and abbreviated path, preferring stats."
+  (let* ((magit-dash-gh--cache (make-hash-table :test #'equal))
+         (wt-path (expand-file-name "~/wt-tooltip-test"))
+         (abbr (abbreviate-file-name wt-path))
+         (repo (magit-dash-repo--make :name "r@feat" :path wt-path
+                                      :worktree t :branch "struct-branch"))
+         (no-branch-repo (magit-dash-repo--make :name "r" :path wt-path
+                                                :worktree t :branch nil)))
+    ;; Uses stats :branch when provided and non-empty
+    (let ((tip (magit-dash--worktree-tooltip repo '(:branch "live-branch"))))
+      (should (string-match-p "live-branch" tip))
+      (should (string-match-p (regexp-quote abbr) tip)))
+    ;; Falls back to cached stats when STATS arg is omitted
+    (magit-dash-gh--cache-set wt-path :stats '(:branch "cached-branch"))
+    (let ((tip (magit-dash--worktree-tooltip repo)))
+      (should (string-match-p "cached-branch" tip))
+      (should (string-match-p (regexp-quote abbr) tip)))
+    ;; Falls back to struct :branch when stats :branch is empty or placeholder
+    (clrhash magit-dash-gh--cache)
+    (dolist (stats '(nil (:branch "") (:branch "…") (:branch "?")))
+      (let ((tip (magit-dash--worktree-tooltip repo stats)))
+        (should (string-match-p "struct-branch" tip))
+        (should (string-match-p (regexp-quote abbr) tip))))
+    ;; Handles missing/empty branch gracefully
+    (let ((tip (magit-dash--worktree-tooltip no-branch-repo '(:branch ""))))
+      (should (equal abbr tip)))))
+
+(ert-deftest magit-dash/build-entry-applies-worktree-tooltip-to-cells ()
+  "Worktree entries carry branch+path help-echo on name, branch, and WT."
+  (let ((magit-dash-columns
+         '((name . t) (branch . t) (fetched . nil) (ci . nil) (status . nil)
+           (worktree . t) (sync . nil) (cached . nil)))
+        (magit-dash-gh--cache (make-hash-table :test #'equal))
+        (wt-path (expand-file-name "~/wt-cells-test")))
+    (cl-letf (((symbol-function 'magit-dash--get-stats-fast)
+               (lambda (_) (list :branch "feat/cool" :ahead 0 :behind 0 :dirty nil
+                                 :fetch-age nil :head-hash "abc" :recent-log ""
+                                 :remote-origin nil :uncommitted-files nil))))
+      (let* ((wt-repo (magit-dash-repo--make :name "r@feat/cool" :path wt-path
+                                             :worktree t :branch "old"))
+             (wt-entry (magit-dash--build-entry wt-repo))
+             (cells (cadr wt-entry))
+             (abbr (abbreviate-file-name wt-path)))
+        (dolist (idx '(0 1 2))
+          (let ((tip (get-text-property 0 'help-echo (aref cells idx))))
+            (should (stringp tip))
+            (should (string-match-p "feat/cool" tip))
+            (should (string-match-p (regexp-quote abbr) tip)))))
+      ;; Non-worktree repos do not get worktree tooltips
+      (let* ((plain (magit-dash-repo--make :name "main" :path "/tmp/plain"))
+             (plain-cells (cadr (magit-dash--build-entry plain))))
+        (dolist (idx '(0 1 2))
+          (should-not (get-text-property 0 'help-echo (aref plain-cells idx))))))))

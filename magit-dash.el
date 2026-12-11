@@ -2777,13 +2777,34 @@ other remotes.  Each → tooltip names its ref; nil counts display →?."
                 (t name))))
     (format magit-dash-worktree-name-format base)))
 
-(defun magit-dash--format-worktree (repo)
+(defun magit-dash--worktree-tooltip (repo &optional stats)
+  "Return tooltip text for worktree REPO showing branch and path.
+Prefers `:branch' in STATS (or cached stats) over `magit-dash-repo-branch',
+falling back to the abbreviated path when no branch is known."
+  (let* ((raw-path (magit-dash-repo-path repo))
+         (path (and raw-path (abbreviate-file-name raw-path)))
+         (stats (or stats (and raw-path (magit-dash-gh--cache-get raw-path :stats))))
+         (stats-branch (plist-get stats :branch))
+         (repo-branch (magit-dash-repo-branch repo))
+         (branch (cond
+                  ((and (stringp stats-branch)
+                        (not (string-empty-p stats-branch))
+                        (not (member stats-branch '("…" "?"))))
+                   stats-branch)
+                  ((and (stringp repo-branch) (not (string-empty-p repo-branch)))
+                   repo-branch))))
+    (cond
+     ((and branch path) (format "%s — %s" branch path))
+     (branch branch)
+     (t (or path "")))))
+
+(defun magit-dash--format-worktree (repo &optional stats)
   "Format the type indicator for REPO.
-Shows \"WT\" for worktrees, \"SUBM\" for initialized submodules,
-\"SUBM.EMPTY\" for missing/uninitialized submodules, \"SUBM.TR\" for
-explicitly-registered submodules, \"MISSING\" for un-cloned repos,
-\"REPO+SM\" for repos with discovered submodules, and \"REPO\" for
-ordinary working-tree repos."
+Shows \"WT\" for worktrees (with tooltip from REPO and optional STATS),
+\"SUBM\" for initialized submodules, \"SUBM.EMPTY\" for missing/uninitialized
+submodules, \"SUBM.TR\" for explicitly-registered submodules, \"MISSING\" for
+un-cloned repos, \"REPO+SM\" for repos with discovered submodules, and
+\"REPO\" for ordinary working-tree repos."
   (let ((path (magit-dash-repo-path repo))
         (submodule (magit-dash-repo-submodule repo)))
     (cond
@@ -2791,7 +2812,7 @@ ordinary working-tree repos."
       (propertize "SUBM.EMPTY" 'face 'warning))
      ((magit-dash-repo-worktree repo)
       (propertize "WT" 'face 'magit-dash-repo-branch-face
-                  'help-echo (abbreviate-file-name path)))
+                  'help-echo (magit-dash--worktree-tooltip repo stats)))
      ((and submodule
            magit-dash--submodule-path-set
            (gethash path magit-dash--submodule-path-set))
@@ -3309,7 +3330,9 @@ TARGET may be a buffer, window, frame, or nil (defaults to current buffer)."
 Uses cached stats without blocking; stale or absent stats show as placeholders
 until `magit-dash--populate-stats-async' updates them."
   (let* ((stats (magit-dash--get-stats-fast repo))
-         (active (magit-dash--active-columns)))
+         (active (magit-dash--active-columns))
+         (wt-tooltip (when (magit-dash-repo-worktree repo)
+                       (magit-dash--worktree-tooltip repo stats))))
     (list repo
           (funcall
            (if (magit-dash--row-stale-p stats)
@@ -3337,9 +3360,9 @@ until `magit-dash--populate-stats-async' updates them."
                               (final-face (if is-missing
                                              (list '(:strike-through t) base-face)
                                            base-face)))
-                         (if (magit-dash-repo-worktree repo)
+                         (if wt-tooltip
                              (propertize display 'face final-face
-                                         'help-echo (abbreviate-file-name (magit-dash-repo-path repo)))
+                                         'help-echo wt-tooltip)
                            (propertize display 'face final-face))))
                       ('org
                        (let* ((slug (or (magit-dash-repo-upstream-repo repo)
@@ -3350,12 +3373,14 @@ until `magit-dash--populate-stats-async' updates them."
                                       (match-string 1 slug))))
                          (or pair (magit-dash-repo-account repo) "")))
                       ('branch
-                       (propertize (magit-dash--display-branch-name
-                                    (let ((b (plist-get stats :branch)))
-                                      (if (and b (not (string-empty-p b)))
-                                          b
-                                        (or (magit-dash-repo-branch repo) "?"))))
-                                   'face 'magit-dash-repo-branch-face))
+                       (apply #'propertize
+                              (magit-dash--display-branch-name
+                               (let ((b (plist-get stats :branch)))
+                                 (if (and b (not (string-empty-p b)))
+                                     b
+                                   (or (magit-dash-repo-branch repo) "?"))))
+                              'face 'magit-dash-repo-branch-face
+                              (when wt-tooltip (list 'help-echo wt-tooltip))))
                       ('fetched
                        (magit-dash--format-age (plist-get stats :fetch-age)))
                       ('updated
@@ -3379,7 +3404,7 @@ until `magit-dash--populate-stats-async' updates them."
                           is-pr
                           (plist-get stats :other-remote-behind))))
                       ('worktree
-                       (magit-dash--format-worktree repo))
+                       (magit-dash--format-worktree repo stats))
                       ('sync
                        (magit-dash--format-sync repo))
                       ('cached
