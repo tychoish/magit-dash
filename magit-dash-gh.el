@@ -70,41 +70,76 @@ Each value is a plist containing data like :stats, :pr-counts, etc.")
 (defvar magit-dash-gh--cache-requests (make-hash-table :test #'equal)
   "Latest asynchronous cache request, keyed by path and field.")
 
+(defvar-local magit-dash--buffer-cache nil
+  "Independent repository cache for this dashboard, or nil outside a dashboard.")
+
+(defvar-local magit-dash--buffer-requests nil
+  "Dashboard-local asynchronous request tokens.")
+
 (defun magit-dash-gh--cache-request (path key)
   "Register and return a new request token for PATH and KEY."
-  (let ((token (cons nil nil)))
-    (setf (map-elt magit-dash-gh--cache-requests (cons path key)) token)
+  (let* ((owner (when magit-dash--buffer-requests (current-buffer)))
+         (token (cons owner nil)))
+    (setf (map-elt (or magit-dash--buffer-requests magit-dash-gh--cache-requests)
+                   (cons path key)) token)
     token))
 
 (defun magit-dash-gh--cache-set-if-current (path key value token)
   "Cache VALUE for PATH and KEY if TOKEN is still current."
-  (when (eq token (map-elt magit-dash-gh--cache-requests (cons path key)))
-    (magit-dash-gh--cache-set path key value)))
+  (let ((owner (car token)))
+    (cond
+     ((and owner (buffer-live-p owner))
+      (with-current-buffer owner
+        (when (eq token (map-elt magit-dash--buffer-requests (cons path key)))
+          (magit-dash-gh--cache-set path key value))))
+     ((and (null owner)
+           (eq token (map-elt magit-dash-gh--cache-requests (cons path key))))
+      (let ((magit-dash--buffer-cache nil))
+        (magit-dash-gh--cache-set path key value))))))
 
 (defun magit-dash-gh--refresh-current-p (guards path)
   "Return non-nil when PATH's scheduled refresh in GUARDS is current.
 Nil GUARDS means that the work was not scheduled by a refresh."
   (or (null guards)
-      (eq (map-elt guards path)
-          (map-elt magit-dash-gh--cache-requests (cons path :refresh)))))
+      (let* ((token (map-elt guards path))
+             (owner (car token)))
+        (and token
+             (if owner
+                 (and (buffer-live-p owner)
+                      (eq token (map-elt (buffer-local-value 'magit-dash--buffer-requests owner)
+                                          (cons path :refresh))))
+               (eq token (map-elt magit-dash-gh--cache-requests (cons path :refresh))))))))
 
 (defun magit-dash-gh--cache-get (path key)
   "Return the value for KEY in the cache for repo at PATH."
-  (plist-get (map-elt magit-dash-gh--cache path) key))
+  (plist-get (or (and magit-dash--buffer-cache (map-elt magit-dash--buffer-cache path))
+                 (map-elt magit-dash-gh--cache path))
+             key))
 
 (defun magit-dash-gh--cache-set (path key value)
   "Set the value for KEY in the cache for repo at PATH."
-  (let ((plist (map-elt magit-dash-gh--cache path)))
-    (setf (map-elt magit-dash-gh--cache path) (plist-put plist key value))))
+  (setf (map-elt magit-dash-gh--cache path)
+        (plist-put (copy-tree (map-elt magit-dash-gh--cache path) t) key (copy-tree value t)))
+  (when magit-dash--buffer-cache
+    (setf (map-elt magit-dash--buffer-cache path)
+          (plist-put (copy-tree (map-elt magit-dash--buffer-cache path) t)
+                     key (copy-tree value t)))))
 
 (defun magit-dash-gh--cache-remove (path &optional key)
   "Remove data for repo at PATH.  If KEY is nil, remove all data."
-  (if key
-      (map-delete magit-dash-gh--cache-requests (cons path key))
+  (let ((requests (or magit-dash--buffer-requests magit-dash-gh--cache-requests)))
+    (if key
+      (map-delete requests (cons path key))
     (seq-do (lambda (request-key)
               (when (equal (car request-key) path)
-                (map-delete magit-dash-gh--cache-requests request-key)))
-            (map-keys magit-dash-gh--cache-requests)))
+                (map-delete requests request-key)))
+            (map-keys requests))))
+  (when magit-dash--buffer-cache
+    (if key
+        (setf (map-elt magit-dash--buffer-cache path)
+              (seq-mapcat (lambda (pair) (unless (eq (car pair) key) pair))
+                          (seq-partition (map-elt magit-dash--buffer-cache path) 2)))
+      (map-delete magit-dash--buffer-cache path)))
   (if key
       (setf (map-elt magit-dash-gh--cache path)
             (seq-mapcat (lambda (pair) (unless (eq (car pair) key) pair))

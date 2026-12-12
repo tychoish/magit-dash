@@ -3,7 +3,7 @@
 ;; Author: sam kleinman
 ;; Maintainer: tychoish
 ;; Version: 0.1
-;; Package-Requires: ((emacs "29.1") (magit "4.0") (projectile "2.0") (transient "0.4") (annotated-completing-read "0.1") (sprite "0.1") (gen "0.1") (mcpkit "0.1") (hitl "0.1"))
+;; Package-Requires: ((emacs "29.1") (magit "4.0") (projectile "2.0") (transient "0.4") (annotated-completing-read "0.1") (dashux "0.1") (sprite "0.1") (gen "0.1") (mcpkit "0.1") (hitl "0.1"))
 ;; Keywords: vc, tools, magit, github
 ;; URL: https://github.com/tychoish/dot-emacs
 
@@ -31,6 +31,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'dashux)
 (require 'tabulated-list)
 (require 'project)
 (require 'transient)
@@ -456,10 +457,10 @@ Supports the same format specifiers as
         (and (magit-dash-repo-worktree repo)
              (string-match-p "\\(?:^\\|-\\)pr-[0-9]+" (file-name-nondirectory (directory-file-name path)))))))
 
-(defvar magit-dash--refresh-guards nil
+(defvar-local magit-dash--refresh-guards nil
   "Request tokens for the refresh currently being scheduled.")
 
-(defvar magit-dash--refresh-cancel-handle nil
+(defvar-local magit-dash--refresh-cancel-handle nil
   "Cancellation handle function for active `gen-run-async' refresh runners.")
 
 (defvar-local magit-dash--dim-overlay nil
@@ -2398,8 +2399,8 @@ any remaining entry whose path no longer exists on disk as a final guard."
          (found (when lines (magit-dash--parse-worktrees path lines))))
     (seq-filter (lambda (wt) (file-directory-p (magit-dash-repo-path wt))) found)))
 
-(defun magit-dash--discover-worktrees ()
-  "Populate the unified cache with worktrees for all registered main repos.
+(cl-defun magit-dash--discover-worktrees (&optional (repos magit-dash-repo-list))
+  "Populate the cache with worktrees for REPOS or registered main repos.
 Auto-discovered worktrees that no longer exist on disk are pruned rather
 than cached, so they stop appearing in the dashboard."
   (seq-do
@@ -2409,7 +2410,7 @@ than cached, so they stop appearing in the dashboard."
          (when (file-directory-p path)
            (magit-dash-gh--cache-set path :worktrees
                                      (magit-dash--prune-and-list-worktrees path))))))
-   magit-dash-repo-list))
+   repos))
 
 (defun magit-dash--parse-submodules (main-path lines)
   "Parse LINES from `git submodule status' for repo at MAIN-PATH.
@@ -2457,14 +2458,15 @@ Missing/uninitialized submodules are marked with :submodule \\='missing."
                   magit-dash-repo-list)
           paths)))
 
-(defun magit-dash--discover-submodules (&optional callback)
-  "Populate the unified cache with submodules for all registered main repos.
+(cl-defun magit-dash--discover-submodules (&optional callback (repos magit-dash-repo-list))
+  "Populate the cache with submodules for REPOS or registered main repos.
 Executes `git submodule status' asynchronously via `magit-dash--run-git'
 throttled by `gen-run-async' with `magit-dash-max-concurrent-jobs'.
 When CALLBACK is non-nil, call it when discovery finishes.
 Returns a cancellation handle."
-  (let ((repos (thread-last
-                 magit-dash-repo-list
+  (let ((buffer (current-buffer))
+        (repos (thread-last
+                 repos
                  (seq-remove (lambda (repo)
                                (or (magit-dash-repo-worktree repo)
                                    (magit-dash-repo-submodule repo))))
@@ -2484,7 +2486,9 @@ Returns a cancellation handle."
 " t)))
                      (submodules (when lines
                                    (magit-dash--parse-submodules path lines))))
-                (magit-dash-gh--cache-set path :submodules submodules)
+                (when (buffer-live-p buffer)
+                  (with-current-buffer buffer
+                    (magit-dash-gh--cache-set path :submodules submodules)))
                 (when (and magit-dash--submodule-path-set submodules)
                   (seq-do (lambda (sm)
                             (puthash (magit-dash-repo-path sm)
@@ -3014,7 +3018,8 @@ right-aligned."
     (keymap-set m "C-g" #'magit-dash-keyboard-quit)
     (keymap-set m "?"   #'magit-dash-menu)
     (keymap-set m "!"   #'magit-dash-magit-dispatch)
-    (keymap-set m "/"   #'magit-dash-hide-select)
+    (keymap-set m "/"   #'dashux-filter)
+    (keymap-set m "v"   (cons "views" dashux-map))
     (keymap-set m "y"   #'magit-dash-prune-branches)
 
     ;; Refresh operations
@@ -3293,7 +3298,13 @@ Registers command abbreviations and adjusts idle delay."
   (add-hook 'kill-buffer-hook #'magit-dash--cancel-refresh-jobs nil t)
   (add-hook 'kill-buffer-hook #'magit-dash--which-key-sync-timer nil t)
   (add-hook 'window-selection-change-functions #'magit-dash--refresh-stale-faces)
-  (magit-dash--which-key-setup))
+  (setq magit-dash--buffer-cache (dashux-copy-cache magit-dash-gh--cache))
+  (setq magit-dash--buffer-requests (make-hash-table :test #'equal))
+  (setq-local magit-dash-columns (copy-tree magit-dash-columns))
+  (setq-local magit-dash-show-discovered-worktrees magit-dash-show-discovered-worktrees)
+  (setq-local magit-dash-show-discovered-submodules magit-dash-show-discovered-submodules)
+  (magit-dash--which-key-setup)
+  (dashux-mode 1))
 
 (defun magit-dash--row-stale-p (stats &optional now)
   "Return non-nil when the repo row backed by STATS should be dimmed.
@@ -3464,7 +3475,9 @@ until `magit-dash--populate-stats-async' updates them."
 
 (defun magit-dash--update-entry (repo)
   "Rebuild the dashboard row for REPO from the current cache and re-render."
-  (let ((path (magit-dash-repo-path repo)))
+  (if (bound-and-true-p dashux-mode)
+      (magit-dash--view-render dashux--current)
+    (let ((path (magit-dash-repo-path repo)))
     (setq tabulated-list-entries
           (seq-map (lambda (entry)
                      (if (equal (magit-dash-repo-path (car entry)) path)
@@ -3475,7 +3488,7 @@ until `magit-dash--populate-stats-async' updates them."
       (unless (equal tabulated-list-format format)
         (setq tabulated-list-format format)
         (tabulated-list-init-header)))
-    (magit-dash--print)))
+      (magit-dash--print))))
 
 (defun magit-dash--update-entry-all-buffers (repo)
   "Update the dashboard row for REPO across all live dashboard buffers."
@@ -3486,14 +3499,16 @@ until `magit-dash--populate-stats-async' updates them."
          (magit-dash--update-entry repo))))
    (magit-dash--live-dash-buffers)))
 
-(defun magit-dash--populate-stats-async (repos &optional on-done quiet)
+(defun magit-dash--populate-stats-async (repos &optional on-done quiet buffer)
   "Asynchronously collect stats for stale or uncached repos in REPOS.
 Uses `gen-run-async' with bounded concurrency and cooperative timer yields.
 Emits a status message with repo counts; updates rows as each finishes.
 When ON-DONE is non-nil, call it when all stats collections finish.
-When QUIET is non-nil, suppresses echo area messages.
+When QUIET is non-nil, suppresses echo area messages.  Target BUFFER defaults
+to the current buffer.
 Returns a cancellation handle."
-  (let* ((guards magit-dash--refresh-guards)
+  (let* ((buffer (or buffer (current-buffer)))
+         (guards magit-dash--refresh-guards)
          (needs-update
           (magit-dash--sort-repos-by-priority
            (seq-filter
@@ -3518,16 +3533,19 @@ Returns a cancellation handle."
         (message "magit-dash: %d repos, loading %d…" total stale))
       (gen-run-async
        (lambda (repo done-cb)
-         (if (not (magit-dash-gh--refresh-current-p guards (magit-dash-repo-path repo)))
+         (if (or (not (buffer-live-p buffer))
+                 (not (magit-dash-gh--refresh-current-p guards (magit-dash-repo-path repo))))
              (funcall done-cb)
-           (magit-dash--collect-stats-async
+           (with-current-buffer buffer
+             (magit-dash--collect-stats-async
             repo
             (lambda (_stats)
               (setcar done (1+ (car done)))
-              (magit-dash--update-entry-all-buffers repo)
+              (when (buffer-live-p buffer)
+                (with-current-buffer buffer (magit-dash--update-entry repo)))
               (when (and (= (car done) stale) (not quiet))
 		(message "magit-dash: %d repos, %d updated" total stale))
-              (funcall done-cb)))))
+              (funcall done-cb))))))
        needs-update
        :concurrency magit-dash-max-concurrent-jobs
        :delay magit-dash-queue-yield-delay
@@ -3643,14 +3661,14 @@ and has fetch or sync configured."
        (file-directory-p (magit-dash-repo-path repo))
        (magit-dash-repo-sync-on-refresh repo)))
 
-(defun magit-dash--refresh-fetch-or-sync-async (repos &optional on-done)
+(defun magit-dash--refresh-fetch-or-sync-async (repos &optional on-done buffer)
   "Run automatic sync or fetch for eligible repos in REPOS during refresh.
 Bounded by `magit-dash-max-concurrent-network-jobs' and yielded cooperatively.
 Honors `magit-dash-refresh-fetch', `magit-dash-refresh-fetch-min-interval',
 `magit-dash-refresh-sync-min-interval', and per-repo `:sync-on-refresh'.
-Returns a cancellation handle."
+Target BUFFER defaults to the current buffer.  Returns a cancellation handle."
   (let* ((guards magit-dash--refresh-guards)
-         (buf (get-buffer magit-dash-buffer-name))
+         (buf (or buffer (current-buffer)))
          (eligible-repos
           (magit-dash--sort-repos-by-priority
            (seq-filter
@@ -3669,10 +3687,13 @@ Returns a cancellation handle."
        (lambda (repo done)
          (let ((finished
                 (lambda (_status &optional _text)
-                  (when (or (null guards)
-                            (gethash (cons (magit-dash-repo-path repo) :refresh)
-                                     magit-dash-gh--cache-requests))
-                    (magit-dash--collect-stats-async
+                  (when (and (buffer-live-p buf)
+                             (or (null guards)
+                                 (map-elt (or (buffer-local-value 'magit-dash--buffer-requests buf)
+                                              magit-dash-gh--cache-requests)
+                                          (cons (magit-dash-repo-path repo) :refresh))))
+                    (with-current-buffer buf
+                      (magit-dash--collect-stats-async
                      repo
                      (lambda (_stats)
                        (when (and buf (buffer-live-p buf))
@@ -3684,7 +3705,7 @@ Returns a cancellation handle."
                        (lambda (_ci)
 			 (when (and buf (buffer-live-p buf))
                            (with-current-buffer buf
-                             (magit-dash--update-entry repo)))))))
+                             (magit-dash--update-entry repo))))))))
                   (funcall done))))
            (cond
             ((not (magit-dash-gh--refresh-current-p guards (magit-dash-repo-path repo)))
@@ -3728,20 +3749,11 @@ of other buffers."
         (when (called-interactively-p 'interactive)
           (user-error "No %s buffer exists" magit-dash-buffer-name)))
     (magit-dash--cancel-refresh-jobs)
-    (magit-dash--discover-worktrees)
-    (let ((subm-handle (magit-dash--discover-submodules)))
+    (let ((visible-base (magit-dash--view-visible-base)))
+      (magit-dash--discover-worktrees visible-base)
+    (let ((subm-handle (magit-dash--discover-submodules nil visible-base)))
       (magit-dash--rebuild-submodule-path-set)
-      (let* ((visible-base
-              (seq-filter
-               (lambda (r)
-                 (and (not (member (magit-dash-repo-path r) magit-dash--hidden-paths))
-                      (magit-dash--repo-matches-tag-filter-p r magit-dash--tag-filter)
-                      (magit-dash--repo-matches-predicate-filter-p r magit-dash--predicate-filter)))
-               magit-dash-repo-list))
-             (repos (seq-filter
-                     (lambda (r)
-                       (not (member (magit-dash-repo-path r) magit-dash--hidden-paths)))
-                     (magit-dash--sorted-repos visible-base))))
+      (let* ((repos (magit-dash--view-repos)))
         (when magit-dash--view-name
           (setq-local mode-name (format "Repos[%s]" magit-dash--view-name)))
         (setq tabulated-list-format (magit-dash--build-format repos))
@@ -3754,11 +3766,11 @@ of other buffers."
                (refresh-handle (magit-dash--refresh-repos
                                 repos nil nil
                                 (lambda ()
-                                  (magit-dash--undim-buffer dash-buf)))))
+                                  (magit-dash--undim-buffer dash-buf)) dash-buf)))
           (setq magit-dash--refresh-cancel-handle
                 (lambda (&optional action)
                   (when (functionp subm-handle) (funcall subm-handle action))
-                  (when (functionp refresh-handle) (funcall refresh-handle action)))))))))
+                  (when (functionp refresh-handle) (funcall refresh-handle action))))))))))
 
 (defun magit-dash-hard-refresh ()
   "Clear all caches and repopulate the dashboard from scratch.
@@ -3771,10 +3783,12 @@ rows visible until fresh results arrive."
     (when (buffer-live-p buf)
       (magit-dash--dim-buffer buf)))
   (magit-dash--cancel-refresh-jobs)
-  (clrhash magit-dash-gh--cache)
-  (clrhash magit-dash-gh--cache-requests)
-  (clrhash magit-dash--repo-last-fetch-attempts)
-  (clrhash magit-dash--repo-last-sync-attempts)
+  (seq-do (lambda (repo)
+            (let ((path (magit-dash-repo-path repo)))
+              (magit-dash-gh--cache-remove path)
+              (map-delete magit-dash--repo-last-fetch-attempts (expand-file-name path))
+              (map-delete magit-dash--repo-last-sync-attempts (expand-file-name path))))
+          (magit-dash--visible-repos))
   (magit-dash-refresh))
 
 (defun magit-dash--can-refresh-repo-p ()
@@ -3782,15 +3796,16 @@ rows visible until fresh results arrive."
   (or (magit-dash--has-marks-p)
       (magit-dash--repo-at-point-p)))
 
-(defun magit-dash--refresh-repos (repos &optional force quiet on-done)
+(defun magit-dash--refresh-repos (repos &optional force quiet on-done buffer)
   "Refresh only REPOS, updating their dashboard rows in-place.
 When FORCE is non-nil, resets last fetch and sync attempt timestamps
 for REPOS so automatic fetch/sync is not throttled.
 When QUIET is non-nil, suppresses echo area messages.
-When ON-DONE is non-nil, calls it when all refresh operations finish."
+When ON-DONE is non-nil, calls it when all refresh operations finish.
+Target BUFFER defaults to the current dashboard."
   (let* ((repos (magit-dash--sort-repos-by-priority repos))
-         (buf (or (get-buffer magit-dash-buffer-name)
-                  (and (derived-mode-p 'magit-dash-mode) (current-buffer))))
+         (buf (or buffer (and (derived-mode-p 'magit-dash-mode) (current-buffer))
+                  (car (magit-dash--live-dash-buffers))))
          (magit-dash--refresh-guards (make-hash-table :test #'equal))
          (stats-done nil)
          (ci-done nil)
@@ -3807,8 +3822,8 @@ When ON-DONE is non-nil, calls it when all refresh operations finish."
                      (push (list path key old) backup))
                    (magit-dash-gh--cache-remove path key))
                  '(:stats :pr-counts :ci-status))
-         (puthash path (magit-dash-gh--cache-request path :refresh)
-                  magit-dash--refresh-guards)
+         (setf (map-elt magit-dash--refresh-guards path)
+               (magit-dash-gh--cache-request path :refresh))
          (when force
            (remhash exp-path magit-dash--repo-last-fetch-attempts)
            (remhash exp-path magit-dash--repo-last-sync-attempts))))
@@ -3819,16 +3834,17 @@ When ON-DONE is non-nil, calls it when all refresh operations finish."
                              (lambda ()
                                (setq stats-done t)
                                (funcall check-done))
-                             quiet)
+                             quiet buf)
                           (wrong-number-of-arguments
                            (magit-dash--populate-stats-async repos))))
           (ci-handle (when (and buf (buffer-live-p buf))
                        (magit-dash-gh-ci-fetch-batch
                         repos
+                        :buffer buf
                         :on-done (lambda ()
                                    (setq ci-done t)
                                    (funcall check-done)))))
-          (sync-handle (magit-dash--refresh-fetch-or-sync-async repos)))
+          (sync-handle (magit-dash--refresh-fetch-or-sync-async repos nil buf)))
       (unless (and buf (buffer-live-p buf) (seq-some #'magit-dash-repo-include-ci repos))
         (setq ci-done t))
       (lambda (&optional action)
@@ -4670,6 +4686,18 @@ Returns an interned symbol, `clear', or nil on quit."
      (t (intern result)))))
 
 (defun magit-dash-filter-by-tag (&optional tag)
+  "Add TAG to the current view without clearing unrelated filters."
+  (interactive)
+  (if dashux-mode
+      (let ((selected (or tag (magit-dash--read-tag "Filter tag: " :include-clear t))))
+        (cond
+         ((eq selected 'clear) (dashux-reset-to-base))
+         (selected (dashux-add-clause (list 'tag '+ (if (stringp selected)
+                                                        (intern selected)
+                                                      selected))))))
+    (magit-dash--legacy-filter-by-tag tag)))
+
+(defun magit-dash--legacy-filter-by-tag (&optional tag)
   "Filter the dashboard by tag using annotated completion.
 When a filter is already active, allows narrowing (filtering down)
 by selecting additional tags, or selecting \"(clear)\" to reset.
@@ -4838,12 +4866,14 @@ Adds to any existing marks rather than replacing them."
 (defun magit-dash-clear-filter ()
   "Clear any active tag or predicate filter in the dashboard."
   (interactive)
-  (setq magit-dash--tag-filter nil)
+  (if dashux-mode
+      (dashux-reset-to-base)
+    (setq magit-dash--tag-filter nil)
   (setq magit-dash--predicate-filter nil)
   (setq magit-dash--view-name nil)
   (setq-local mode-name "Repos")
   (magit-dash-refresh)
-  (message "magit-dash: all filters cleared"))
+  (message "magit-dash: all filters cleared")))
 
 ;;;###autoload
 (defun magit-dash-mark-unpushed ()
@@ -4876,12 +4906,27 @@ Switches to the newly created or existing view buffer and refreshes."
       (setq-local magit-dash--predicate-filter predicate)
       (when tag
         (setq-local magit-dash--tag-filter tag))
+      (when dashux-mode
+        (setq dashux--current (dashux-state-create :name name))
+        (setq dashux--base (dashux-copy-state dashux--current))
+        (dashux--sync-buffer-name))
       (magit-dash-refresh))
     (pop-to-buffer-same-window buf)
     buf))
 
 ;;;###autoload
 (defun magit-dash-filter-unpushed (&optional new-buffer)
+  "Add the unpushed flag, optionally cloning into NEW-BUFFER first."
+  (interactive "P")
+  (if dashux-mode
+      (progn
+        (when new-buffer (dashux-clone))
+        (if (member '(status + unpushed) (dashux-state-clauses dashux--current))
+            (dashux--commit-state (dashux-remove-clause (dashux--snapshot) '(status + unpushed)))
+          (dashux-add-clause '(status + unpushed))))
+    (magit-dash--legacy-filter-unpushed new-buffer)))
+
+(defun magit-dash--legacy-filter-unpushed (&optional new-buffer)
   "Filter dashboard to only show repositories with unpushed commits.
 With prefix argument NEW-BUFFER (or non-nil), opens the view in a new buffer
 named `*magit-dash-repos[unpushed]*'.
@@ -4904,6 +4949,16 @@ When invoked in an already filtered buffer, toggles the filter back off."
 
 ;;;###autoload
 (defun magit-dash-filter-marked (&optional new-buffer)
+  "Add a marked-repository clause, optionally cloning into NEW-BUFFER."
+  (interactive "P")
+  (if dashux-mode
+      (progn
+        (unless magit-dash--marked-paths (user-error "No repositories are marked"))
+        (when new-buffer (dashux-clone))
+        (dashux-add-clause '(marked + true)))
+    (magit-dash--legacy-filter-marked new-buffer)))
+
+(defun magit-dash--legacy-filter-marked (&optional new-buffer)
   "Filter dashboard down to only currently marked repositories.
 With prefix argument NEW-BUFFER (or non-nil), opens the view in a new buffer
 named `*magit-dash-repos[marked]*'.
@@ -6026,6 +6081,119 @@ KILL and WINDOW are passed through to `quit-window'."
 
 (when (boundp 'nerd-icons-mode-icon-alist)
   (magit-dash-install-nerd-icons))
+
+(defun magit-dash--view-select (repos)
+  "Select REPOS with this buffer's hidden rows, legacy filters, and clauses."
+  (let ((visible (seq-filter
+                  (lambda (repo)
+                    (and (not (member (magit-dash-repo-path repo) magit-dash--hidden-paths))
+                         (magit-dash--repo-matches-tag-filter-p repo magit-dash--tag-filter)
+                         (magit-dash--repo-matches-predicate-filter-p repo magit-dash--predicate-filter)))
+                  repos)))
+    (if (and dashux-mode dashux--current)
+        (dashux-filter-items (dashux-backend-for-mode) dashux--current visible)
+      visible)))
+
+(defun magit-dash--view-visible-base ()
+  "Return visible registered repositories before filesystem discovery."
+  (magit-dash--view-select magit-dash-repo-list))
+
+(defun magit-dash--view-repos ()
+  "Return visible repositories including already-cached discovered children."
+  (magit-dash--view-select (magit-dash--sorted-repos magit-dash-repo-list)))
+
+(defun magit-dash--view-value (repo attribute)
+  "Return cached REPO's value for ATTRIBUTE without running Git."
+  (pcase attribute
+    ('repo (magit-dash-repo-name repo))
+    ('org (car (split-string (or (magit-dash-repo-upstream-repo repo) "") "/" t)))
+    ('branch (plist-get (magit-dash-gh--cache-get (magit-dash-repo-path repo) :stats) :branch))
+    ('type (cond ((magit-dash-repo-worktree repo) 'worktree)
+                 ((magit-dash-repo-submodule repo) 'submodule)
+                 (t 'repo)))
+    ('marked (if (member (magit-dash-repo-path repo) magit-dash--marked-paths) 'true 'false))))
+
+(defun magit-dash--view-status-p (repo value)
+  "Match cached status flag VALUE on REPO without running Git."
+  (let* ((path (magit-dash-repo-path repo))
+         (stats (magit-dash-gh--cache-get path :stats)))
+    (pcase value
+      ('dirty (plist-get stats :dirty))
+      ('clean (and stats (not (plist-get stats :dirty))))
+      ((or 'unpushed 'ahead) (> (or (plist-get stats :ahead) 0) 0))
+      ('behind (> (or (plist-get stats :behind) 0) 0))
+      ('conflict (seq-some (lambda (entry)
+                             (string-match-p "\\`\\(UU\\|AA\\|DD\\|AU\\|UA\\|DU\\|UD\\)" entry))
+                           (plist-get stats :uncommitted-files)))
+      ('pr (let ((counts (magit-dash-gh--cache-get path :pr-counts)))
+             (and (consp counts) (numberp (car counts)) (> (car counts) 0)))))))
+
+(defun magit-dash--view-render (_state)
+  "Render the current repository view entirely from buffer-local caches."
+  (let ((repos (magit-dash--view-repos)))
+    (setq tabulated-list-format (magit-dash--build-format repos))
+    (tabulated-list-init-header)
+    (setq tabulated-list-entries (seq-map #'magit-dash--build-entry repos))
+    (magit-dash--print)))
+
+(dashux-register-backend
+ (dashux-backend-create
+  :id 'magit-dash :mode 'magit-dash-mode
+  :format-buffer-name (lambda (tag)
+                        (if tag
+                            (format "*magit-dash-repos[%s]*" tag)
+                          magit-dash-buffer-name))
+  :items-fn (lambda () (magit-dash--sorted-repos magit-dash-repo-list))
+  :attributes
+  (append
+   (list
+    (dashux-attribute-create
+     :name 'tag :label "tags" :cardinality 'multi
+     :values-fn (lambda (repos)
+                  (thread-last repos (seq-mapcat #'magit-dash-repo-tags)
+                    seq-uniq (seq-map #'list)))
+     :match-fn (lambda (repo value) (member value (magit-dash-repo-tags repo))))
+    (dashux-attribute-create
+     :name 'status :label "status" :cardinality 'multi
+     :values-fn (lambda (_) (seq-map #'list '(dirty unpushed ahead behind clean pr conflict)))
+     :match-fn #'magit-dash--view-status-p))
+   (seq-map
+    (lambda (name)
+      (dashux-attribute-create
+       :name name :label (symbol-name name) :cardinality 'single
+       :values-fn (lambda (repos)
+                    (thread-last repos
+                      (seq-map (lambda (repo) (magit-dash--view-value repo name)))
+                      (seq-filter #'identity) seq-uniq (seq-map #'list)))
+       :match-fn (lambda (repo value) (equal value (magit-dash--view-value repo name)))))
+    '(org type branch marked repo)))
+  :default-state-fn (lambda () (dashux-state-create))
+  :apply-fn #'magit-dash--view-render
+  :capture-extra-fn
+  (lambda () (list :columns magit-dash-columns :worktrees magit-dash-show-discovered-worktrees
+                   :submodules magit-dash-show-discovered-submodules :sort tabulated-list-sort-key))
+  :restore-extra-fn
+  (lambda (extra)
+    (when (plist-member extra :columns) (setq-local magit-dash-columns (plist-get extra :columns)))
+    (when (plist-member extra :worktrees)
+      (setq-local magit-dash-show-discovered-worktrees (plist-get extra :worktrees)))
+    (when (plist-member extra :submodules)
+      (setq-local magit-dash-show-discovered-submodules (plist-get extra :submodules)))
+    (when (plist-member extra :sort) (setq tabulated-list-sort-key (plist-get extra :sort))))
+  :clone-fn
+  (lambda (source target _state)
+    (with-current-buffer target
+      (seq-do (lambda (variable)
+                (set (make-local-variable variable)
+                     (dashux-copy-cache (buffer-local-value variable source))))
+              '(magit-dash--buffer-cache magit-dash--marked-paths magit-dash--hidden-paths
+                magit-dash--tag-filter magit-dash--predicate-filter))
+      (setq magit-dash--buffer-requests (make-hash-table :test #'equal))))
+  :open-buffer-fn
+  (lambda (_state)
+    (let ((buffer (generate-new-buffer "*magit-dash-repos[all]*")))
+      (with-current-buffer buffer (magit-dash-mode))
+      buffer))))
 
 (provide 'magit-dash)
 

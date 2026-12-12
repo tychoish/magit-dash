@@ -33,6 +33,7 @@
 (defvar magit-dash-max-concurrent-ci-jobs)
 (defvar magit-dash-queue-yield-delay)
 (defvar magit-dash-buffer-name)
+(declare-function magit-git-string "magit-git")
 (declare-function magit-dash-repo-path "magit-dash")
 (declare-function magit-dash-repo-name "magit-dash")
 (declare-function magit-dash-repo-branch "magit-dash")
@@ -414,12 +415,14 @@ represent cancellation rather than a failed check."
             (list :conclusion nil :status "in_progress" :pass 0 :fail 0 :total 0))
            (t (list :none t))))))))
 
-(defun magit-dash-gh-ci-fetch-batch-graphql (repos on-done &optional on-repo-done)
+(defun magit-dash-gh-ci-fetch-batch-graphql (repos on-done &optional on-repo-done buffer)
   "Batch-fetch CI status for REPOS using a single GitHub GraphQL query.
 Calls ON-REPO-DONE with (REPO CI-STATUS) for each successfully parsed repo.
 Calls ON-DONE with the list of remaining unhandled repos (e.g. repos that
-could not be queried via GraphQL or whose queries failed)."
-  (let* ((guards (bound-and-true-p magit-dash--refresh-guards))
+could not be queried via GraphQL or whose queries failed).
+BUFFER is the originating dashboard, defaulting to the current buffer."
+  (let* ((buffer (or buffer (current-buffer)))
+         (guards (bound-and-true-p magit-dash--refresh-guards))
          (entries nil)
          (unhandled nil)
          (idx 0))
@@ -468,7 +471,9 @@ could not be queried via GraphQL or whose queries failed)."
                    (if (and ci-status (magit-dash-gh--refresh-current-p guards path))
                        (let ((publish
                               (lambda (status)
-                                (magit-dash-gh--cache-set path :ci-status status)
+                                (when (buffer-live-p buffer)
+                                  (with-current-buffer buffer
+                                    (magit-dash-gh--cache-set path :ci-status status)))
                                 (seq-do
                                  (lambda (b)
                                    (when (buffer-live-p b)
@@ -559,8 +564,10 @@ ARGS may contain an optional positional ON-DONE callback or keyword arguments:
   :concurrency INTEGER
   :delay FLOAT
   :use-graphql BOOLEAN
+  :buffer BUFFER
 Returns a cancellation handle."
-  (let* ((guards (bound-and-true-p magit-dash--refresh-guards))
+  (let* ((buffer (or (plist-get args :buffer) (current-buffer)))
+         (guards (bound-and-true-p magit-dash--refresh-guards))
          (on-done (when (and (car args) (not (keywordp (car args))))
                     (pop args)))
          (on-done (or (plist-get args :on-done) on-done))
@@ -589,9 +596,11 @@ Returns a cancellation handle."
                         (lambda (&rest _) nil))
                     (gen-run-async
                      (lambda (repo done)
-                       (if (not (magit-dash-gh--refresh-current-p guards (magit-dash-repo-path repo)))
+                       (if (or (not (buffer-live-p buffer))
+                               (not (magit-dash-gh--refresh-current-p guards (magit-dash-repo-path repo))))
                            (funcall done)
-                         (magit-dash-gh-ci-fetch
+                         (with-current-buffer buffer
+                           (magit-dash-gh-ci-fetch
                           repo
                           (lambda (ci-status)
                             (seq-do
@@ -604,7 +613,7 @@ Returns a cancellation handle."
                              (buffer-list))
                             (when on-repo-done
                               (funcall on-repo-done repo ci-status))
-                            (funcall done)))))
+                            (funcall done))))))
                      remaining-repos
                      :concurrency limit
                      :delay yield
@@ -615,7 +624,7 @@ Returns a cancellation handle."
                ci-repos
                (lambda (unhandled)
                  (funcall run-individual unhandled))
-               on-repo-done)
+               on-repo-done buffer)
               (lambda (&rest _) nil))
           (funcall run-individual ci-repos))))))
 

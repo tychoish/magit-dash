@@ -1069,8 +1069,8 @@ target directly to the repo struct."
 Stubs discover-worktrees/submodules, populate-stats-async, refresh-fetch-or-sync-async,
 and the tabulated-list render functions so tests can call `magit-dash-refresh'
 without real git repos or a live dashboard buffer."
-  `(cl-letf (((symbol-function 'magit-dash--discover-worktrees) (lambda () nil))
-             ((symbol-function 'magit-dash--discover-submodules) (lambda () nil))
+  `(cl-letf (((symbol-function 'magit-dash--discover-worktrees) (lambda (&rest _) nil))
+             ((symbol-function 'magit-dash--discover-submodules) (lambda (&rest _) nil))
              ((symbol-function 'magit-dash--populate-stats-async) (lambda (&rest _) nil))
              ((symbol-function 'magit-dash--refresh-fetch-or-sync-async) (lambda (&rest _) nil))
              ((symbol-function 'tabulated-list-print) (lambda (&rest _) nil))
@@ -3263,8 +3263,8 @@ Simulates the user's issue where a cache reset caused rendering problems."
                                :recent-log "abc123 initial commit"))
     ;; Reset cache (this is what user did)
     (clrhash magit-dash-gh--cache)
-    (cl-letf (((symbol-function 'magit-dash--discover-worktrees) (lambda () nil))
-              ((symbol-function 'magit-dash--discover-submodules) (lambda () nil))
+    (cl-letf (((symbol-function 'magit-dash--discover-worktrees) (lambda (&rest _) nil))
+              ((symbol-function 'magit-dash--discover-submodules) (lambda (&rest _) nil))
               ((symbol-function 'magit-dash--populate-stats-async) (lambda (_) nil))
               ((symbol-function 'magit-dash--build-entry)
                (lambda (r)
@@ -4340,21 +4340,21 @@ The bug was that add-text-properties returns t, not the modified string."
   (let* ((repo (magit-dash-repo--make :name "r1" :path "/tmp/r1"))
          (magit-dash-repo-list (list repo))
          (called-repos nil))
-    (cl-letf (((symbol-function 'magit-dash--discover-worktrees) (lambda () nil))
-              ((symbol-function 'magit-dash--discover-submodules) (lambda () nil))
+    (cl-letf (((symbol-function 'magit-dash--discover-worktrees) (lambda (&rest _) nil))
+              ((symbol-function 'magit-dash--discover-submodules) (lambda (&rest _) nil))
               ((symbol-function 'magit-dash--populate-stats-async) (lambda (_) nil))
               ((symbol-function 'tabulated-list-print) (lambda (&rest _) nil))
               ((symbol-function 'tabulated-list-init-header) (lambda () nil))
               ((symbol-function 'magit-dash--refresh-fetch-or-sync-async)
-               (lambda (repos) (setq called-repos repos))))
+               (lambda (repos &rest _) (setq called-repos repos))))
       (with-temp-buffer
         (magit-dash-mode)
         (magit-dash-refresh)))
     (should (= 1 (length called-repos)))
     (should (eq repo (car called-repos)))))
 
-(ert-deftest magit-dash/hard-refresh-clears-attempt-tables ()
-  "magit-dash-hard-refresh clears in-memory attempt timestamps."
+(ert-deftest magit-dash/hard-refresh-preserves-hidden-attempts ()
+  "Hard refresh retains attempt timestamps outside the visible repository set."
   (let ((magit-dash--repo-last-fetch-attempts (make-hash-table :test #'equal))
         (magit-dash--repo-last-sync-attempts (make-hash-table :test #'equal))
         (magit-dash-repo-list nil))
@@ -4362,8 +4362,8 @@ The bug was that add-text-properties returns t, not the modified string."
     (puthash "/tmp/r1" (float-time) magit-dash--repo-last-sync-attempts)
     (cl-letf (((symbol-function 'magit-dash-refresh) (lambda () nil)))
       (magit-dash-hard-refresh))
-    (should (= 0 (hash-table-count magit-dash--repo-last-fetch-attempts)))
-    (should (= 0 (hash-table-count magit-dash--repo-last-sync-attempts)))))
+    (should (= 1 (hash-table-count magit-dash--repo-last-fetch-attempts)))
+    (should (= 1 (hash-table-count magit-dash--repo-last-sync-attempts)))))
 
 
 ;;;; GitHub Account and Host settings
@@ -4463,7 +4463,7 @@ The bug was that add-text-properties returns t, not the modified string."
     (cl-letf (((symbol-function 'magit-dash--populate-stats-async)
                (lambda (repos) (setq populated repos)))
               ((symbol-function 'magit-dash--refresh-fetch-or-sync-async)
-               (lambda (_repos) nil)))
+               (lambda (&rest _) nil)))
       (magit-dash-refresh-repo r1)
       ;; r1 cache cleared and attempt timestamps removed
       (should (null (magit-dash-gh--cache-get "/tmp/r1" :stats)))
@@ -4932,13 +4932,17 @@ The bug was that add-text-properties returns t, not the modified string."
          (refreshed-repo nil)
          (dash-buf (get-buffer-create magit-dash-buffer-name)))
     (unwind-protect
+        (progn
+          (with-current-buffer dash-buf
+            (magit-dash-mode)
+            (setq tabulated-list-entries (list (list repo []))))
         (cl-letf (((symbol-function 'magit-toplevel)
                    (lambda () "/tmp/my-repo/"))
                   ((symbol-function 'magit-dash-refresh-repo)
                    (lambda (target &optional _force _quiet)
                      (setq refreshed-repo target))))
           (magit-dash--on-magit-post-refresh)
-          (should (eq refreshed-repo repo)))
+          (should (eq refreshed-repo repo))))
       (kill-buffer dash-buf))))
 
 (ert-deftest magit-dash/on-magit-post-refresh-skips-when-buffer-dead ()
@@ -5119,7 +5123,7 @@ The bug was that add-text-properties returns t, not the modified string."
             (insert "untouched text")
             (cl-letf (((symbol-function 'magit-dash--cancel-refresh-jobs) #'ignore)
                       ((symbol-function 'magit-dash--discover-worktrees) #'ignore)
-                      ((symbol-function 'magit-dash--discover-submodules) (lambda () (lambda (&rest _) nil)))
+                      ((symbol-function 'magit-dash--discover-submodules) (lambda (&rest _) (lambda (&rest _) nil)))
                       ((symbol-function 'magit-dash--rebuild-submodule-path-set) #'ignore)
                       ((symbol-function 'tabulated-list-init-header) #'ignore)
                       ((symbol-function 'tabulated-list-print) (lambda (&rest _) (setq refresh-called t)))
@@ -5285,6 +5289,7 @@ The bug was that add-text-properties returns t, not the modified string."
     ;; Filter interaction
     (with-temp-buffer
       (magit-dash-mode)
+      (dashux-mode -1)
       (setq-local magit-dash--tag-filter nil)
       ;; First filter down: work
       (cl-letf (((symbol-function 'magit-dash--read-tag) (lambda (&rest _) 'work))
@@ -5403,6 +5408,7 @@ The bug was that add-text-properties returns t, not the modified string."
     (unwind-protect
         (with-current-buffer buf
           (magit-dash-mode)
+          (dashux-mode -1)
           (cl-letf (((symbol-function 'magit-dash-refresh) #'ignore))
             ;; Turn filter on
             (magit-dash-filter-unpushed nil)
@@ -5448,6 +5454,7 @@ The bug was that add-text-properties returns t, not the modified string."
         (progn
           (with-current-buffer buf
             (magit-dash-mode)
+            (dashux-mode -1)
             (setq magit-dash--marked-paths (list "/tmp/r1"))
             (cl-letf (((symbol-function 'magit-dash-refresh) #'ignore))
               (magit-dash-filter-marked nil)
@@ -5487,6 +5494,7 @@ The bug was that add-text-properties returns t, not the modified string."
     (unwind-protect
         (with-current-buffer buf
           (magit-dash-mode)
+          (dashux-mode -1)
           (setq magit-dash--predicate-filter 'unpushed)
           (setq magit-dash--tag-filter 'work)
           (setq magit-dash--view-name "unpushed")
@@ -5773,7 +5781,10 @@ The bug was that add-text-properties returns t, not the modified string."
     (unwind-protect
         (progn
           (with-current-buffer foo-buf
-            (magit-dash-mode))
+            (magit-dash-mode)
+            (setf (dashux-state-name dashux--current) "foo-open-test")
+            (setq dashux--base (dashux-copy-state dashux--current))
+            (dashux--sync-buffer-name))
           (cl-letf (((symbol-function 'magit-dash-refresh)
                      (lambda (&rest _) (setq refreshed t)))
                     ((symbol-function 'pop-to-buffer-same-window)

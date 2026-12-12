@@ -12,6 +12,25 @@ local git repositories from a single buffer.  Includes integration with GitHub
 =magit-dash-register= (typically in your init file).  Open the dashboard with
 =magit-dash-open=.
 
+* Shared Dashboard Views
+:PROPERTIES:
+:CUSTOM_ID: shared-dashboard-views
+:END:
+
+Requires =dashux= 0.1.  Press =/= for grouped, live-count-annotated
+=+attribute:value= and =-attribute:value= filters.  Clauses compose without
+clearing unrelated filters; a non-empty view cannot be filtered to zero rows.
+Multi-valued positive attributes use AND; single-valued positives use OR.
+
+The =v= prefix provides =s= save, =j= load here, =o= open saved, =c= clone,
+=b= switch buffer, =d= delete, =r= rename, =-= remove a clause, and =w= scope.
+Press =-= to restore the saved/loaded/cloned base, or =C-u -= / =v 0= to
+clear clauses while retaining scope.  Buffer names follow the active view.
+Saved views persist when =savehist-mode= is enabled.
+
+Repository refreshes scan only visible repositories, worktrees, and submodules;
+clones own their caches and refresh cancellation handles.
+
 * Contents                                                       :TOC:
 - [[#overview][Overview]]
 - [[#installation][Installation]]

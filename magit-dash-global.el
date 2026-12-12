@@ -32,6 +32,7 @@ One of `strip', `md', or nil.")
 
 (declare-function magit-toplevel "magit-git")
 (declare-function magit-dash--all-repos "magit-dash")
+(declare-function magit-dash--live-dash-buffers "magit-dash")
 (declare-function magit-dash-repo-path "magit-dash")
 (declare-function magit-dash-refresh-repo "magit-dash")
 (declare-function magit-dash-worktree-post-add-hook-function "magit-dash-worktree")
@@ -79,9 +80,7 @@ Named prefix maps retain their which-key group marker.  Do nothing when
   "Refresh dashboard row for the current repository after a Magit operation."
   (unless magit-dash--inhibit-post-refresh-hook
     (let ((magit-dash--inhibit-post-refresh-hook t))
-      (when-let* ((buf (get-buffer magit-dash-buffer-name))
-                  ((buffer-live-p buf))
-                  (top (or (and (fboundp 'magit-toplevel) (magit-toplevel))
+      (when-let* ((top (or (and (fboundp 'magit-toplevel) (magit-toplevel))
                            default-directory))
                   (top-dir (file-name-as-directory (expand-file-name top)))
                   (repo (and (fboundp 'magit-dash--all-repos)
@@ -91,9 +90,16 @@ Named prefix maps retain their which-key group marker.  Do nothing when
                                            (or (string-equal r-dir top-dir)
                                                (ignore-errors (file-equal-p r-dir top-dir)))))
                                        (magit-dash--all-repos)))))
-        (with-current-buffer buf
-          (when (fboundp 'magit-dash-refresh-repo)
-            (magit-dash-refresh-repo repo nil t)))))))
+        (seq-do
+         (lambda (buffer)
+           (with-current-buffer buffer
+             (when (and (fboundp 'magit-dash-refresh-repo)
+                        (seq-some (lambda (entry)
+                                    (equal (magit-dash-repo-path (car entry))
+                                           (magit-dash-repo-path repo)))
+                                  tabulated-list-entries))
+               (magit-dash-refresh-repo repo nil t))))
+         (magit-dash--live-dash-buffers))))))
 
 (defun magit-dash-global--setup-magit ()
   "Configure Magit keybindings and hooks for `magit-dash'."
