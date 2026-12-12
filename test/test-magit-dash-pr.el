@@ -708,7 +708,8 @@
         (should (seq-some (lambda (call)
                             (and (equal (nth 0 call) "fetch")
                                  (equal (nth 1 call) "origin")
-                                 (equal (nth 2 call) "pull/42/head:feature/cool-idea")))
+                                 (equal (nth 2 call)
+                                        "refs/heads/feature/cool-idea:refs/remotes/origin/feature/cool-idea")))
                           git-calls))
         ;; Verify worktree add checked out that branch into wt directory
         (should (seq-some (lambda (call)
@@ -731,6 +732,50 @@
                  (member (directory-file-name path)
                          (list (expand-file-name "/tmp/test-repo") wt-path)))))
       (should (magit-dash-pr-dashboard--worktree-exists-p entry)))))
+
+(ert-deftest magit-dash-pr/create-worktree-tracks-real-head-branch ()
+  "Create or reuse the real head branch, preserving local commits and tracking."
+  (seq-do
+   (lambda (case)
+     (let ((repo (magit-dash-test--make-repo))
+           (remote (make-temp-file "md-pr-origin-" t)))
+       (unwind-protect
+           (let* ((branch (car case))
+                  (existing (cadr case))
+                  (path (expand-file-name ".wt/pr-42" repo))
+                  (entry (list :number 42 :repo "owner/repo" :repo-dir repo
+                               :pr `((number . 42) (headRefName . ,branch)
+                                     (isCrossRepository . :false)))))
+             (magit-dash-test--git remote "init" "--bare" "-q")
+             (magit-dash-test--git repo "remote" "add" "origin" remote)
+             (magit-dash-test--git repo "push" "-q" "origin"
+                                   "HEAD:refs/heads/main"
+                                   (concat "HEAD:refs/heads/" branch)
+                                   "HEAD:refs/pull/42/head")
+             (when existing
+               (magit-dash-test--git repo "checkout" "-q" "-b" branch)
+               (magit-dash-test--commit repo "local-only.txt")
+               (magit-dash-test--git repo "branch" "--set-upstream-to=origin/main")
+               (magit-dash-test--git repo "checkout" "-q" "main"))
+             (let ((expected (magit-dash-test--git
+                              repo "rev-parse" (if existing branch "HEAD"))))
+               (cl-letf (((symbol-function 'magit-dash-pr-own-p)
+                          (lambda (&rest _) t))
+                         ((symbol-function 'magit-dash-pr--prime-account-logins) #'ignore)
+                         ((symbol-function 'magit-dash-worktree-symlink-worktree) #'ignore))
+                 (should (equal path (magit-dash-pr--create-worktree-for-entry entry)))
+                 (should (equal path (magit-dash-pr--create-worktree-for-entry entry))))
+               (should (equal branch (magit-dash-test--git path "branch" "--show-current")))
+               (should (equal (concat "origin/" branch)
+                              (magit-dash-test--git path "rev-parse" "--abbrev-ref"
+                                                    "@{upstream}")))
+               (should (equal expected (magit-dash-test--git path "rev-parse" "HEAD")))
+               (should (equal (concat "refs/heads/" branch)
+                              (magit-dash-test--git repo "config"
+                                                    (concat "branch." branch ".merge"))))))
+         (delete-directory repo t)
+         (delete-directory remote t))))
+   '(("feature/topic" nil) ("feature/topic" t) ("patch-1" nil) ("patch-1" t))))
 
 (ert-deftest magit-dash-pr/build-entry-updated-column ()
   "Populate default row cells in order, including combined Status."

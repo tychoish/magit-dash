@@ -480,6 +480,7 @@
         (should (equal new (map-elt (map-elt after "magit_dash") "worktree")))))))
 
 (ert-deftest magit-dash-worktree-clean/create-worktree-does-not-touch-user-branch-of-same-name ()
+  "A fork PR's colliding head name never overwrites the user's branch."
   (let* ((origin (file-name-as-directory (make-temp-file "mdtest-origin-" t)))
          (repo (magit-dash-test--make-repo))
          (default-directory repo))
@@ -498,7 +499,7 @@
               (cl-letf (((symbol-function 'magit-dash-pr-own-p) (lambda (&rest _) t)))
                 (let ((wt (magit-dash-pr--create-worktree-for-entry
                            (list :number 5 :repo "o/r" :repo-dir repo
-                                 :pr '((headRefName . "feat")))
+                                 :pr '((headRefName . "feat") (isCrossRepository . t)))
                            nil)))
                   (should (file-directory-p wt))
                   (should (equal mine (magit-dash-test--git repo "rev-parse" "feat")))

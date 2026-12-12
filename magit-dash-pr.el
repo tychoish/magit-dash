@@ -3757,8 +3757,8 @@ unless NO-FETCH is non-nil.  An open PR wins; otherwise the first PR."
   "Return non-nil when worktree WT is on PR's checkout branch.
 Its local branch (without a `wt/' prefix) must be pr-N or cr-N for PR's
 number (NUMBER overrides it), or PR's head branch, or track that head branch
-upstream.  A generic head or local branch (main, master, patch-1 ...) never
-matches by name, and the main checkout of REPO-DIR never matches.  Fork PRs
+upstream.  Generic branch names only match non-fork PRs, and the main
+checkout of REPO-DIR never matches.  Fork PRs
 \(checked via `magit-dash-pr--fork-pr-p' with REPO-SLUG) require pr-N or cr-N."
   (let* ((branch (alist-get 'branch wt))
          (num (or number (map-elt pr 'number)))
@@ -3778,8 +3778,9 @@ matches by name, and the main checkout of REPO-DIR never matches.  Fork PRs
              (and num wt-name (magit-dash-pr--worktree-named-for-p wt-name num)))
          (or (and pr-tags (member short pr-tags))
              (and head
-                  (not (magit-dash-pr--generic-branch-p head (or main-dir repo-dir)))
-                  (not (magit-dash-pr--generic-branch-p branch (or main-dir repo-dir)))
+                  (or (not fork-p)
+                      (and (not (magit-dash-pr--generic-branch-p head (or main-dir repo-dir)))
+                           (not (magit-dash-pr--generic-branch-p branch (or main-dir repo-dir)))))
                   (or (equal short head)
                       (equal (magit-dash-pr--worktree-pr-branch wt) head))))
          t)))
@@ -4013,6 +4014,8 @@ Preserves the underlying branch until branch pruning."
 
 (defun magit-dash-pr--create-worktree-for-entry (entry &optional switch)
   "Create a git worktree for single PR ENTRY plist.
+Same-repository PRs reuse their head branch and track it on origin,
+preserving existing local commits.  Worktree names remain pr-N or cr-N.
 When SWITCH is non-nil, switches to the worktree's magit status buffer."
   (let* ((pr-num (plist-get entry :number))
          (repo (plist-get entry :repo))
@@ -4035,6 +4038,8 @@ When SWITCH is non-nil, switches to the worktree's magit status buffer."
                         raw-pr)))
          (repo-base (file-name-nondirectory (directory-file-name repo-dir)))
          (branch-name (magit-dash-pr--resolve-remote-branch repo pr-num pr-data repo-dir))
+         (same-repo-p (and (map-elt pr-data 'headRefName)
+                           (not (magit-dash-pr--fork-pr-p pr-data repo))))
          (target-name (magit-dash-pr--entry-worktree-name entry repo-dir))
          (corroborate-pr (or pr-data
                              (and branch-name
@@ -4045,10 +4050,11 @@ When SWITCH is non-nil, switches to the worktree's magit status buffer."
                                          repo-dir pr-num corroborate-pr repo target-name))
                      (magit-dash-pr--find-existing-worktree
                       repo-dir pr-num nil target-name)))
-         (local-branch (if (or (magit-dash-pr--generic-branch-p branch-name repo-dir)
-                               (magit-dash-gh--git-ok-p
-                                repo-dir "rev-parse" "--verify" "--quiet"
-                                (concat "refs/heads/" branch-name)))
+         (local-branch (if (and (not same-repo-p)
+                                (or (magit-dash-pr--generic-branch-p branch-name repo-dir)
+                                    (magit-dash-gh--git-ok-p
+                                     repo-dir "rev-parse" "--verify" "--quiet"
+                                     (concat "refs/heads/" branch-name))))
                            target-name
                          branch-name))
          (target-path (magit-dash-pr--compute-worktree-path repo-dir target-name entry))
@@ -4077,9 +4083,23 @@ When SWITCH is non-nil, switches to the worktree's magit status buffer."
      (t
       (message "magit-gh: fetching PR #%d (%s) in %s..." pr-num branch-name repo-base)
       (let ((default-directory repo-dir))
-        (let ((refspec (format "pull/%d/head:%s" pr-num local-branch)))
+        (let ((refspec (if same-repo-p
+                           (format "refs/heads/%s:refs/remotes/origin/%s"
+                                   branch-name branch-name)
+                         (format "pull/%d/head:%s" pr-num local-branch))))
           (unless (= 0 (magit-call-git "fetch" "origin" refspec))
             (user-error "Failed to fetch PR #%d into %s" pr-num local-branch)))
+        (when same-repo-p
+          (let* ((upstream (concat "origin/" branch-name))
+                 (exit-code
+                  (if (magit-dash-gh--git-ok-p
+                       repo-dir "rev-parse" "--verify" "--quiet"
+                       (concat "refs/heads/" local-branch))
+                      (magit-call-git "branch" (concat "--set-upstream-to=" upstream)
+                                      local-branch)
+                    (magit-call-git "branch" "--track" local-branch upstream))))
+            (unless (zerop exit-code)
+              (user-error "Failed to track %s with %s" upstream local-branch))))
         (let ((parent (file-name-directory (directory-file-name wt-dir))))
           (when parent
             (ignore-errors (make-directory parent t))))
