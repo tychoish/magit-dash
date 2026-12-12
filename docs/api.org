@@ -281,14 +281,14 @@ List of repository names or regexes to auto-update submodules on fetch.
 :CUSTOM_ID: magit-dash-which-key-idle-delay
 :END:
 
-Idle delay in seconds for ‘which-key’ in [[#magit-dash-mode][~magit-dash-mode~]] buffers. When non-nil and [[#which-key-mode][~which-key-mode~]] is active, ‘which-key’ is started with this delay while in [[#magit-dash-mode][~magit-dash-mode~]].  A small non-zero value like 0.01 or 0.05 is recommended over 0.0 to prevent timer contention. Set to nil to leave ‘which-key-idle-delay’ untouched.
+Idle delay in seconds for ‘which-key’ in [[#magit-dash-mode][~magit-dash-mode~]] buffers. When non-nil and [[#which-key-mode][~which-key-mode~]] is active, ‘which-key’ is started with this delay while in [[#magit-dash-mode][~magit-dash-mode~]].  A small non-zero value like 0.01 or 0.05 is recommended over 0.0 to prevent timer contention. Set to nil to leave ~which-key-idle-delay~ untouched.
 
 **** [[file:../magit-dash.el::398][magit-dash-which-key-abbreviate-commands]] :option:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-which-key-abbreviate-commands
 :END:
 
-How to abbreviate command names in which-key for magit-dash modes. Trim ‘magit-dash-pr-dashboard-’, ‘magit-dash-pr-’ and ‘magit-dash-’ from command names and prefix-map labels in dashboard and related modes. When set to ‘strip’ (or t), remove the prefix completely. When set to ‘md’, replace the prefix with ‘md-’. When nil, no replacements are registered.
+How to abbreviate magit-dash commands in which-key. One of ‘strip’, ‘md’, or nil.
 
 **** [[file:../magit-dash.el::410][magit-dash-auto-commit-message-template]] :option:
 :PROPERTIES:
@@ -563,12 +563,26 @@ To check whether the minor mode is enabled in the current buffer, evaluate ‘(d
 
 The mode’s hook is called both when the mode is enabled and when it is disabled.
 
-**** TODO [[file:../magit-dash.el::3265][which-key-replacement-alist]] :variable:
+**** [[file:../magit-dash.el::3265][which-key-replacement-alist]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: which-key-replacement-alist
 :END:
 
-*no docstring*
+ALIST for manipulating display of binding descriptions. Each element of the list is a nested cons cell with the format
+
+(MATCH CONS . REPLACEMENT).
+
+The MATCH CONS determines when a replacement should occur and REPLACEMENT determines how the replacement should occur.  Each may have the format (KEY REGEXP . BINDING REGEXP).  For the replacement to apply the key binding must match both the KEY REGEXP and the BINDING REGEXP.  A value of nil in either position can be used to match every possibility.  The replacement is performed by using ~replace-regexp-in-string~ on the KEY REGEXP from the MATCH CONS and REPLACEMENT when it is a cons cell, and then similarly for the BINDING REGEXP.  A nil value in the BINDING REGEXP position cancels the replacement.  For example, the entry
+
+((nil . "Prefix Command") . (nil . "prefix"))
+
+matches any binding with the descriptions "Prefix Command" and replaces the description with "prefix", ignoring the corresponding key.
+
+REPLACEMENT may also be a function taking a cons cell (KEY . BINDING) and producing a new corresponding cons cell.
+
+If REPLACEMENT is anything other than a cons cell (and non nil) the key binding is ignored by which-key.
+
+Finally, you can multiple replacements to occur for a given key binding by setting ~which-key-allow-multiple-replacements~ to a non-nil value.
 
 **** [[file:../magit-dash.el::3291][magit-dash-mode]] :command:
 :PROPERTIES:
@@ -579,30 +593,18 @@ Major mode for the registered repository dashboard.
 
 In addition to any hooks its parent mode ~tabulated-list-mode~ might have run, this mode runs the hook ~magit-dash-mode-hook~, as the final or penultimate step during initialization.
 
-| Key | Binding |
-|-----+---------|
-| C-g | [[#magit-dash-keyboard-quit][~magit-dash-keyboard-quit~]] |
-| RET | [[#magit-dash-magit-status][~magit-dash-magit-status~]] |
-| SPC | [[#magit-dash-toggle-mark][~magit-dash-toggle-mark~]] |
-| ! | [[#magit-dash-magit-dispatch][~magit-dash-magit-dispatch~]] |
-| * | [[#magit-dash-unmark-all][~magit-dash-unmark-all~]] |
-| / | ~dashux-filter~ |
-| ? | [[#magit-dash-menu][~magit-dash-menu~]] |
-| d | [[#magit-dash-magit-diff][~magit-dash-magit-diff~]] |
-| e | [[#magit-dash-find-file][~magit-dash-find-file~]] |
-| g | [[#magit-dash-refresh][~magit-dash-refresh~]] |
-| i | [[#magit-dash-add-tag][~magit-dash-add-tag~]] |
-| k | [[#magit-dash-worktree-delete][~magit-dash-worktree-delete~]] |
-| n | [[#magit-dash-sync][~magit-dash-sync~]] |
-| q | [[#magit-dash-quit-window][~magit-dash-quit-window~]] |
-| r | [[#magit-dash-refresh-repo][~magit-dash-refresh-repo~]] |
-| y | [[#magit-dash-prune-branches][~magit-dash-prune-branches~]] |
+
+Key             Binding
+
+C-g		magit-dash-keyboard-quit TAB		forward-button RET		magit-dash-magit-status SPC		magit-dash-toggle-mark !		magit-dash-magit-dispatch *		magit-dash-unmark-all -		negative-argument /		magit-dash-hide-select 0 .. 9		digit-argument <		beginning-of-buffer >		end-of-buffer ?		magit-dash-menu S		tabulated-list-sort d		magit-dash-magit-diff e		magit-dash-find-file g		magit-dash-refresh i		magit-dash-add-tag k		magit-dash-worktree-delete n		magit-dash-sync q		magit-dash-quit-window r		magit-dash-refresh-repo y		magit-dash-prune-branches {		tabulated-list-narrow-current-column }		tabulated-list-widen-current-column DEL		scroll-down-command S-SPC		scroll-down-command M-<left>	tabulated-list-previous-column M-<right>	tabulated-list-next-column <backtab>	backward-button <follow-link>	mouse-face <mouse-2>	mouse-select-window
+
+C-c SPC		cmdr-cycle-next-buffer C-c C-SPC	cmdr-cycle-previous-buffer
 
 x b		magit-dash-run-command-background x c		magit-dash-run-command
 
 h c		magit-dash-unhide-all h r		magit-dash-hide-repo h s		magit-dash-hide-select h u		magit-dash-unhide-repo
 
-t a		magit-dash-add-tag t b		magit-dash-toggle-branch-worktree-name t c		magit-dash-toggle-column t d		magit-dash-clear-tags t g		magit-dash-group-menu t m		magit-dash-filter-marked t n		magit-dash-add-tag t r		magit-dash-remove-tag t s		magit-dash-toggle-submodules t t		magit-dash-filter-by-tag t u		magit-dash-filter-unpushed t v		magit-dash-open-view t w		magit-dash-toggle-worktrees t x		magit-dash-clear-filter
+t a		magit-dash-add-tag t c		magit-dash-toggle-column t d		magit-dash-clear-tags t g		magit-dash-group-menu t m		magit-dash-filter-marked t n		magit-dash-add-tag t r		magit-dash-remove-tag t s		magit-dash-toggle-submodules t t		magit-dash-filter-by-tag t u		magit-dash-filter-unpushed t v		magit-dash-open-view t w		magit-dash-toggle-worktrees t x		magit-dash-clear-filter
 
 o f		magit-dash-pr-status-visit-file o o		magit-dash-pr-status-sync o s		magit-dash-pr-status-sync-here o t		magit-dash-pr-status-start-timer o x		magit-dash-pr-status-stop-timer
 
@@ -630,7 +632,7 @@ m ?		magit-dash-menu m c		magit-dash-unmark-all m m		magit-dash-menu m o		magit-
 
 M-r		magit-dash-hard-refresh M-s		magit-dash-toggle-submodules M-t		magit-dash-toggle-worktrees
 
-v -		dashux-remove-filter v /		dashux-filter v 0		dashux-clear-all v b		dashux-switch-buffer v c		dashux-clone v d		dashux-delete v j		dashux-jump v o		dashux-open v r		dashux-rename v s		dashux-save v w		dashux-scope v x		dashux-reset-to-base
+C-M-i		backward-button
 
 **** [[file:../magit-dash.el::3731][magit-dash-refresh]] :command:
 :PROPERTIES:
@@ -1134,21 +1136,21 @@ Add a new worktree for the repository at point via magit.
 :CUSTOM_ID: magit-dash-agent-shell
 :END:
 
-Switch to an ‘agent-shell’ session for the repository at point.
+Switch to an ~agent-shell~ session for the repository at point.
 
 **** [[file:../magit-dash.el::5252][magit-dash-agent-shell-new]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-agent-shell-new
 :END:
 
-Start a new ‘agent-shell’ session in the repository at point. Prompts for agent config and session choice before creating the shell.
+Start a new ~agent-shell~ session in the repository at point. Prompts for agent config and session choice before creating the shell.
 
 **** [[file:../magit-dash.el::5274][magit-dash-agent-shell-queue]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-agent-shell-queue
 :END:
 
-Open the ‘agent-shell’ queue buffer.
+Open the ~agent-shell~ queue buffer.
 
 **** [[file:../magit-dash.el::5279][magit-dash-agent-shell-workflow]] :command:
 :PROPERTIES:
@@ -1390,7 +1392,7 @@ Quit the current dashboard window and cancel any active refresh jobs. KILL and W
 :CUSTOM_ID: magit-dash-install-nerd-icons
 :END:
 
-Register [[#magit-dash][~magit-dash~]] mode icons in ‘nerd-icons-mode-icon-alist’.
+Register [[#magit-dash][~magit-dash~]] mode icons in ~nerd-icons-mode-icon-alist~.
 
 ** magit-dash-status
 
@@ -1606,20 +1608,24 @@ Clear the git info cache used by [[#magit-dash-open-repo][~magit-dash-open-repo~
 :CUSTOM_ID: magit-dash-open-repo
 :END:
 
+: (fn &optional ROOT)
+
 Select a repository and open its magit status buffer.
 
 Context-aware collection: - In a magit-status buffer: scans from the parent of the current repo and merges ‘~/’ at depth 1, so sibling repos and home-level repos appear together. - In a directory that is itself a git repo: only the repo’s worktrees and submodules are offered (use a prefix arg to override and scan subdirs). - Otherwise: scans subdirectories of ~default-directory~.
 
 Live magit-status buffers are always included and marked "[open]"; selecting one switches to it directly without reopening it.
 
-With a prefix argument, prompt for ROOT and scan it normally regardless of the above context rules.
+With a prefix argument, prompt for /ROOT/ and scan it normally regardless of the above context rules.
 
 **** [[file:../magit-dash-open.el::339][magit-dash-open-worktree-dispatch]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-open-worktree-dispatch
 :END:
 
-Select a repository using context-aware completion and dispatch a worktree task. If DIR is non-nil, dispatches in DIR directly. If point is on a repository in [[#magit-dash-mode][~magit-dash-mode~]], operates on that repository. Otherwise, prompts for repository selection via ~annotated-completing-read~.
+: (fn &optional DIR)
+
+Select a repository using context-aware completion and dispatch a worktree task. If /DIR/ is non-nil, dispatches in /DIR/ directly. If point is on a repository in [[#magit-dash-mode][~magit-dash-mode~]], operates on that repository. Otherwise, prompts for repository selection via ~annotated-completing-read~.
 
 ** magit-dash-gh
 
@@ -1978,39 +1984,24 @@ Major mode for the pull request dashboard.
 
 In addition to any hooks its parent mode ~tabulated-list-mode~ might have run, this mode runs the hook ~magit-dash-pr-dashboard-mode-hook~, as the final or penultimate step during initialization.
 
-| Key | Binding |
-|-----+---------|
-| RET | [[#magit-dash-pr-dashboard-open-browser][~magit-dash-pr-dashboard-open-browser~]] |
-| SPC | [[#magit-dash-pr-dashboard-toggle-mark][~magit-dash-pr-dashboard-toggle-mark~]] |
-| * | [[#magit-dash-pr-dashboard-mark-all][~magit-dash-pr-dashboard-mark-all~]] |
-| + | [[#magit-dash-pr-dashboard-fetch-more][~magit-dash-pr-dashboard-fetch-more~]] |
-| / | [[#magit-dash-pr-dashboard-set-filter][~magit-dash-pr-dashboard-set-filter~]] |
-| ? | [[#magit-dash-pr-dashboard-menu][~magit-dash-pr-dashboard-menu~]] |
-| F | [[#magit-dash-pr-dashboard-fix-ci][~magit-dash-pr-dashboard-fix-ci~]] |
-| a | [[#magit-dash-pr-dashboard-create-all-worktrees][~magit-dash-pr-dashboard-create-all-worktrees~]] |
-| b | [[#magit-dash-pr-dashboard-open-browser][~magit-dash-pr-dashboard-open-browser~]] |
-| d | [[#magit-dash-pr-dashboard-open-dired][~magit-dash-pr-dashboard-open-dired~]] |
-| e | [[#magit-dash-pr-dashboard-open-eat][~magit-dash-pr-dashboard-open-eat~]] |
-| g | [[#magit-dash-pr-dashboard-refresh][~magit-dash-pr-dashboard-refresh~]] |
-| k | [[#magit-dash-pr-dashboard-clean-merged-worktrees][~magit-dash-pr-dashboard-clean-merged-worktrees~]] |
-| q | [[#magit-dash-pr-dashboard-quit][~magit-dash-pr-dashboard-quit~]] |
-| r | [[#magit-dash-pr-dashboard-refresh-entries][~magit-dash-pr-dashboard-refresh-entries~]] |
-| s | [[#magit-dash-pr-dashboard-open-agent-shell][~magit-dash-pr-dashboard-open-agent-shell~]] |
-| w | [[#magit-dash-pr-dashboard-open-worktree][~magit-dash-pr-dashboard-open-worktree~]] |
-| y | ~magit-dash-pr-cache-prune~ |
-| C-/ | [[#magit-dash-pr-dashboard-clear-filters][~magit-dash-pr-dashboard-clear-filters~]] |
+
+Key             Binding
+
+TAB		forward-button RET		magit-dash-pr-dashboard-open-browser SPC		magit-dash-pr-dashboard-toggle-mark *		magit-dash-pr-dashboard-mark-all +		magit-dash-pr-dashboard-fetch-more -		negative-argument /		magit-dash-pr-dashboard-set-filter 0 .. 9		digit-argument <		beginning-of-buffer >		end-of-buffer ?		magit-dash-pr-dashboard-menu F		magit-dash-pr-dashboard-fix-ci S		tabulated-list-sort a		magit-dash-pr-dashboard-create-all-worktrees b		magit-dash-pr-dashboard-open-browser d		magit-dash-pr-dashboard-open-dired e		magit-dash-pr-dashboard-open-eat g		magit-dash-pr-dashboard-refresh h		describe-mode k		magit-dash-pr-dashboard-clean-merged-worktrees n		next-line p		previous-line q		magit-dash-pr-dashboard-quit r		magit-dash-pr-dashboard-refresh-entries s		magit-dash-pr-dashboard-open-agent-shell w		magit-dash-pr-dashboard-open-worktree y		magit-dash-pr-cache-prune {		tabulated-list-narrow-current-column }		tabulated-list-widen-current-column DEL		scroll-down-command S-SPC		scroll-down-command C-/		magit-dash-pr-dashboard-clear-filters M-<left>	tabulated-list-previous-column M-<right>	tabulated-list-next-column <backtab>	backward-button <follow-link>	mouse-face <mouse-2>	mouse-select-window
+
+C-c SPC		cmdr-cycle-next-buffer C-c C-SPC	cmdr-cycle-previous-buffer
 
 o f		magit-dash-pr-status-visit-file o o		magit-dash-pr-status-sync o s		magit-dash-pr-status-sync-here o t		magit-dash-pr-status-start-timer o x		magit-dash-pr-status-stop-timer
 
 f a		magit-dash-pr-dashboard-filter-by-author f c		magit-dash-pr-dashboard-clear-filters f d		magit-dash-pr-dashboard-delete-saved-filter f f		magit-dash-pr-dashboard-set-filter f l		magit-dash-pr-dashboard-apply-saved-filter f s		magit-dash-pr-dashboard-save-filter f x		magit-dash-pr-dashboard-toggle-hide-failing
 
-t c		magit-dash-pr-toggle-column t o		magit-dash-pr-toggle-org
-
-v -		dashux-remove-filter v /		dashux-filter v 0		dashux-clear-all v b		dashux-switch-buffer v c		dashux-clone v d		dashux-delete v j		dashux-jump v o		dashux-open v r		dashux-rename v s		dashux-save v w		dashux-scope v x		dashux-reset-to-base
+v b		magit-dash-pr-dashboard-switch-buffer v c		magit-dash-pr-dashboard-clone-view v n		magit-dash-pr-dashboard-open-view v o		magit-dash-pr-toggle-org v s		magit-dash-pr-dashboard-switch-view v t		magit-dash-pr-toggle-column v v		magit-dash-pr-dashboard-diff-review
 
 m ?		magit-dash-pr-dashboard-menu m a		magit-dash-pr-dashboard-mark-all m c		magit-dash-pr-dashboard-unmark-all m m		magit-dash-pr-dashboard-menu m t		magit-dash-pr-dashboard-toggle-mark m u		magit-dash-pr-dashboard-unmark
 
-c a		magit-dash-pr-dashboard-create-all-worktrees c i		magit-dash-pr-dashboard-fetch-ci c r		magit-dash-pr-dashboard-diff-review c v		magit-dash-pr-dashboard-diff-review c w		magit-dash-pr-dashboard-create-worktree
+c a		magit-dash-pr-dashboard-create-all-worktrees c b		magit-dash-pr-dashboard-code-review c i		magit-dash-pr-dashboard-fetch-ci c r		magit-dash-pr-dashboard-diff-review c v		magit-dash-pr-dashboard-diff-review c w		magit-dash-pr-dashboard-create-worktree
+
+C-M-i		backward-button
 
 *** Status Fill And Per-Row Status Refresh
 
@@ -2103,14 +2094,14 @@ Open a ‘code-review’ buffer for the pull request at point (or ENTRY).
 :CUSTOM_ID: magit-dash-pr-dashboard-diff-review
 :END:
 
-Open a native ‘diff-review’ session for the pull request at point or ENTRY. Deprecation note: ‘c r’ used to open ‘code-review’ and now opens ‘diff-review’ like ‘c v’; ‘code-review’ stays on ‘c b’ when installed. ‘c r’ remains bound for now but will be removed in a future release.
+Open a native ~diff-review~ session for the pull request at point or ENTRY. Deprecation note: ‘c r’ used to open ‘code-review’ and now opens ~diff-review~ like ‘c v’; ‘code-review’ stays on ‘c b’ when installed. ‘c r’ remains bound for now but will be removed in a future release.
 
 **** [[file:../magit-dash-pr.el::2755][magit-dash-gh-pr-dashboard-diff-review]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-pr-dashboard-diff-review
 :END:
 
-Open a native ‘diff-review’ session for the pull request at point or ENTRY. Deprecation note: ‘c r’ used to open ‘code-review’ and now opens ‘diff-review’ like ‘c v’; ‘code-review’ stays on ‘c b’ when installed. ‘c r’ remains bound for now but will be removed in a future release.
+Open a native ~diff-review~ session for the pull request at point or ENTRY. Deprecation note: ‘c r’ used to open ‘code-review’ and now opens ~diff-review~ like ‘c v’; ‘code-review’ stays on ‘c b’ when installed. ‘c r’ remains bound for now but will be removed in a future release.
 
 **** [[file:../magit-dash-pr.el::2826][magit-dash-pr-dashboard-filter-by-author]] :command:
 :PROPERTIES:
@@ -2457,12 +2448,14 @@ Delay in seconds between job dequeues in cooperative async runner.
 
 Buffer name of the unfiltered repository list.
 
-**** TODO [[file:../magit-dash-gh-ci.el::52][agent-shell-prefer-viewport-interaction]] :variable:
+**** [[file:../magit-dash-gh-ci.el::52][agent-shell-prefer-viewport-interaction]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-prefer-viewport-interaction
 :END:
 
-*no docstring*
+Non-nil makes ~agent-shell~ prefer viewport interaction over shell interaction.
+
+For example, ‘agent-shell-send*’ will insert text into the viewport buffer instead of the shell buffer.  If no viewport buffer exists, one will be created.
 
 *** Async Fetch
 
@@ -2615,14 +2608,18 @@ In addition to any hooks its parent mode ~special-mode~ might have run, this mod
 :CUSTOM_ID: magit-dash-gh-actions-fetch-for-pr
 :END:
 
-Fetch GitHub Actions CI logs for PR-NUMBER with REPO-DIR as working directory. PR-NUMBER is an integer.  REPO-DIR must be a local checkout of the repository so that ‘gh’ can resolve the remote when listing and downloading runs.
+: (fn PR-NUMBER REPO-DIR)
+
+Fetch GitHub Actions CI logs for /PR-NUMBER/ with /REPO-DIR/ as working directory. /PR-NUMBER/ is an integer.  /REPO-DIR/ must be a local checkout of the repository so that ‘gh’ can resolve the remote when listing and downloading runs.
 
 **** [[file:../magit-dash-gh-actions.el::260][magit-dash-gh-actions-fetch]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-actions-fetch
 :END:
 
-Download GitHub Actions CI logs for the current branch. When RUN-ID is non-nil, fetch that specific run without prompting. Otherwise list recent runs and prompt for a selection.
+: (fn &optional RUN-ID)
+
+Download GitHub Actions CI logs for the current branch. When /RUN-ID/ is non-nil, fetch that specific run without prompting. Otherwise list recent runs and prompt for a selection.
 
 Creates an artifact directory under plans/ containing: run-info.json        — full run metadata run-logs.ghlog       — complete step logs (opens in [[#magit-dash-gh-actions-log-mode][~magit-dash-gh-actions-log-mode~]]) run-failed-logs.ghlog — failed-step logs (when [[#magit-dash-gh-actions-include-failed-log][~magit-dash-gh-actions-include-failed-log~]]) index.json           — collection summary
 
@@ -2633,14 +2630,18 @@ Creates an artifact directory under plans/ containing: run-info.json        — 
 :CUSTOM_ID: magit-dash-gh-workflow-run
 :END:
 
-Trigger a GitHub Actions WORKFLOW run for REPO-OR-PATH on branch REF. When WORKFLOW is nil, fetches available active workflows and prompts if more than one exists (or selects the only one). REPO-OR-PATH defaults to the repository at point or ~default-directory~. REF defaults to the current branch (or ‘main’). INPUTS is an optional alist of (KEY . VALUE) strings passed as -f KEY=VALUE. ON-COMPLETE is called with ‘ok’ or ~error~ on finish.
+: (fn &optional WORKFLOW REPO-OR-PATH REF INPUTS ON-COMPLETE)
+
+Trigger a GitHub Actions /WORKFLOW/ run for /REPO-OR-PATH/ on branch /REF/. When /WORKFLOW/ is nil, fetches available active workflows and prompts if more than one exists (or selects the only one). /REPO-OR-PATH/ defaults to the repository at point or ~default-directory~. /REF/ defaults to the current branch (or ‘main’). /INPUTS/ is an optional alist of (KEY . VALUE) strings passed as -f KEY=VALUE. /ON-COMPLETE/ is called with ‘ok’ or ~error~ on finish.
 
 **** [[file:../magit-dash-gh-actions.el::382][magit-dash-workflow-run]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-workflow-run
 :END:
 
-Trigger a GitHub Actions WORKFLOW run for REPO-OR-PATH on branch REF. When WORKFLOW is nil, fetches available active workflows and prompts if more than one exists (or selects the only one). REPO-OR-PATH defaults to the repository at point or ~default-directory~. REF defaults to the current branch (or ‘main’). INPUTS is an optional alist of (KEY . VALUE) strings passed as -f KEY=VALUE. ON-COMPLETE is called with ‘ok’ or ~error~ on finish.
+: (fn &optional WORKFLOW REPO-OR-PATH REF INPUTS ON-COMPLETE)
+
+Trigger a GitHub Actions /WORKFLOW/ run for /REPO-OR-PATH/ on branch /REF/. When /WORKFLOW/ is nil, fetches available active workflows and prompts if more than one exists (or selects the only one). /REPO-OR-PATH/ defaults to the repository at point or ~default-directory~. /REF/ defaults to the current branch (or ‘main’). /INPUTS/ is an optional alist of (KEY . VALUE) strings passed as -f KEY=VALUE. /ON-COMPLETE/ is called with ‘ok’ or ~error~ on finish.
 
 ** magit-dash-worktree
 
@@ -2695,7 +2696,7 @@ Non-nil while a caller, such as an MCP tool, has no user to prompt.
 :CUSTOM_ID: magit-dash-worktree-auto-symlink
 :END:
 
-When non-nil, automatically create symlinks in new worktrees. Hooked via ‘magit-post-worktree-add-hook’.
+When non-nil, automatically create symlinks in new worktrees. Hooked via ~magit-post-worktree-add-hook~.
 
 *** Path Resolution & Helpers
 
@@ -2704,28 +2705,36 @@ When non-nil, automatically create symlinks in new worktrees. Hooked via ‘magi
 :CUSTOM_ID: magit-dash-worktree-main-dir
 :END:
 
-Return the main repository checkout root directory for PATH. If PATH is in a linked worktree, follows git’s common directory back to the main checkout.  If PATH is nil, uses ~default-directory~.
+: (fn &optional PATH)
+
+Return the main repository checkout root directory for /PATH/. If /PATH/ is in a linked worktree, follows git’s common directory back to the main checkout.  If /PATH/ is nil, uses ~default-directory~.
 
 **** [[file:../magit-dash-worktree.el::150][magit-dash-worktree-for-branch]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-for-branch
 :END:
 
-Return the path of the worktree (main or linked) of REPO-DIR on BRANCH, or nil. A prunable worktree, or one whose directory no longer exists, is ignored.
+: (fn REPO-DIR BRANCH)
+
+Return the path of the worktree (main or linked) of /REPO-DIR/ on /BRANCH/, or nil. A prunable worktree, or one whose directory no longer exists, is ignored.
 
 **** [[file:../magit-dash-worktree.el::160][magit-dash-worktree-linked-p]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-linked-p
 :END:
 
-Return non-nil if PATH (default ~default-directory~) is a linked worktree. Returns nil if PATH is the primary repository checkout or not a git repository.
+: (fn &optional PATH)
+
+Return non-nil if /PATH/ (default ~default-directory~) is a linked worktree. Returns nil if /PATH/ is the primary repository checkout or not a git repository.
 
 **** [[file:../magit-dash-worktree.el::171][magit-dash-worktree-symlinks-for]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-symlinks-for
 :END:
 
-Return the combined, deduplicated list of symlink targets for REPO-OR-PATH. Combines [[#magit-dash-worktree-global-symlinks][~magit-dash-worktree-global-symlinks~]], matching entries from [[#magit-dash-worktree-repo-symlinks][~magit-dash-worktree-repo-symlinks~]], and per-repo ~:worktree-symlinks~ settings.
+: (fn REPO-OR-PATH)
+
+Return the combined, deduplicated list of symlink targets for /REPO-OR-PATH/. Combines [[#magit-dash-worktree-global-symlinks][~magit-dash-worktree-global-symlinks~]], matching entries from [[#magit-dash-worktree-repo-symlinks][~magit-dash-worktree-repo-symlinks~]], and per-repo ~:worktree-symlinks~ settings.
 
 *** Symlink Execution
 
@@ -2734,14 +2743,18 @@ Return the combined, deduplicated list of symlink targets for REPO-OR-PATH. Comb
 :CUSTOM_ID: magit-dash-worktree-symlink-worktree
 :END:
 
-Create symlinks in WORKTREE-PATH pointing to entries in MAIN-PATH. If MAIN-PATH is nil, resolves it via [[#magit-dash-worktree-main-dir][~magit-dash-worktree-main-dir~]]. If SYMLINKS is nil, resolves via [[#magit-dash-worktree-symlinks-for][~magit-dash-worktree-symlinks-for~]]. Returns an alist of ((TARGET . SOURCE) ...) for created or active symlinks.
+: (fn WORKTREE-PATH &optional MAIN-PATH SYMLINKS)
+
+Create symlinks in /WORKTREE-PATH/ pointing to entries in /MAIN-PATH/. If /MAIN-PATH/ is nil, resolves it via [[#magit-dash-worktree-main-dir][~magit-dash-worktree-main-dir~]]. If /SYMLINKS/ is nil, resolves via [[#magit-dash-worktree-symlinks-for][~magit-dash-worktree-symlinks-for~]]. Returns an alist of ((TARGET . SOURCE) ...) for created or active symlinks.
 
 **** [[file:../magit-dash-worktree.el::256][magit-dash-worktree-sync-symlinks]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-sync-symlinks
 :END:
 
-Enforce worktree symlinks for the worktree at PATH. Defaults to the repo at point or current buffer.  If invoked on a main worktree, syncs symlinks for all linked worktrees of that repository.
+: (fn &optional PATH)
+
+Enforce worktree symlinks for the worktree at /PATH/. Defaults to the repo at point or current buffer.  If invoked on a main worktree, syncs symlinks for all linked worktrees of that repository.
 
 *** Hook Integration
 
@@ -2750,7 +2763,9 @@ Enforce worktree symlinks for the worktree at PATH. Defaults to the repo at poin
 :CUSTOM_ID: magit-dash-worktree-post-add-hook-function
 :END:
 
-Hook function for ‘magit-post-worktree-add-hook’ to enforce worktree symlinks. Creates configured symlinks in PATH from the main repository checkout.
+: (fn PATH &optional BRANCH)
+
+Hook function for ~magit-post-worktree-add-hook~ to enforce worktree symlinks. Creates configured symlinks in /PATH/ from the main repository checkout.
 
 *** Non-Interactive Worktree Creation (Mcp / Scripting)
 
@@ -2759,21 +2774,27 @@ Hook function for ‘magit-post-worktree-add-hook’ to enforce worktree symlink
 :CUSTOM_ID: magit-dash-worktree-short-name
 :END:
 
-Return BRANCH with any leading ‘<prefix>/’ components stripped.
+: (fn BRANCH)
+
+Return /BRANCH/ with any leading ‘<prefix>/’ components stripped.
 
 **** [[file:../magit-dash-worktree.el::321][magit-dash-worktree-default-base]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-default-base
 :END:
 
-Return the default base ref for new branches in REPO-DIR. Prefers origin/HEAD, then local main or master, then HEAD.
+: (fn REPO-DIR)
+
+Return the default base ref for new branches in /REPO-DIR/. Prefers origin/HEAD, then local main or master, then HEAD.
 
 **** [[file:../magit-dash-worktree.el::335][magit-dash-worktree-create]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-create
 :END:
 
-Create worktree WT-PATH with new BRANCH in REPO-DIR; return the path. When WT-PATH is nil use the configured worktree layout with the short name of BRANCH.  When BASE-REF is nil use the repo default branch. Non-interactive: never visits buffers or prompts.  Signals ~user-error~ if BRANCH or WT-PATH already exist.
+: (fn REPO-DIR WT-PATH BRANCH &optional BASE-REF)
+
+Create worktree /WT-PATH/ with new /BRANCH/ in /REPO-DIR/; return the path. When /WT-PATH/ is nil use the configured worktree layout with the short name of /BRANCH/.  When /BASE-REF/ is nil use the repo default branch. Non-interactive: never visits buffers or prompts.  Signals ~user-error~ if /BRANCH/ or /WT-PATH/ already exist.
 
 *** Interactive Worktree Commands For Dashboard & Overview
 
@@ -2789,35 +2810,45 @@ Add a new worktree for the repository at point via magit.
 :CUSTOM_ID: magit-dash-worktree-uncommitted-changes-p
 :END:
 
-Return non-nil if git worktree at PATH has uncommitted changes. Checks for modified tracked files, staged changes, untracked files and changed submodules via ‘git status --porcelain’, forcing ‘status.showUntrackedFiles=all’ and ‘status.ignoreSubmodules=none’ so a local config cannot hide them.
+: (fn PATH)
+
+Return non-nil if git worktree at /PATH/ has uncommitted changes. Checks for modified tracked files, staged changes, untracked files and changed submodules via ‘git status --porcelain’, forcing ‘status.showUntrackedFiles=all’ and ‘status.ignoreSubmodules=none’ so a local config cannot hide them.
 
 **** [[file:../magit-dash-worktree.el::499][magit-dash-worktree-risks]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-risks
 :END:
 
-Return a list of strings naming deletion risks of the worktree at PATH. These are beyond uncommitted changes: a merge, rebase, cherry-pick or revert in progress; unpublished commits (see ~magit-dash-worktree--unpublished-risk~; none are reported when HEAD is PUSHED-OID); ignored files outside [[#magit-dash-worktree-ignorable-regexps][~magit-dash-worktree-ignorable-regexps~]]; and files marked assume-unchanged or skip-worktree, whose edits ‘git status’ cannot see. Return nil when there are none.
+: (fn PATH &optional PUSHED-OID)
+
+Return a list of strings naming deletion risks of the worktree at /PATH/. These are beyond uncommitted changes: a merge, rebase, cherry-pick or revert in progress; unpublished commits (see ~magit-dash-worktree--unpublished-risk~; none are reported when HEAD is /PUSHED-OID/); ignored files outside [[#magit-dash-worktree-ignorable-regexps][~magit-dash-worktree-ignorable-regexps~]]; and files marked assume-unchanged or skip-worktree, whose edits ‘git status’ cannot see. Return nil when there are none.
 
 **** [[file:../magit-dash-worktree.el::513][magit-dash-worktree-confirm-risks]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-confirm-risks
 :END:
 
-Ask whether to delete the worktree at PATH despite RISKS; return non-nil if yes. Without a live UI (batch mode or a daemon with no frame, e.g. an MCP call) nobody can answer, so signal a ~user-error~ listing the RISKS, per ‘magit-dash-worktree-noninteractive-risk-policy’.
+: (fn PATH RISKS)
+
+Ask whether to delete the worktree at /PATH/ despite /RISKS/; return non-nil if yes. Without a live UI (batch mode or a daemon with no frame, e.g. an MCP call) nobody can answer, so signal a ~user-error~ listing the /RISKS/, per ‘magit-dash-worktree-noninteractive-risk-policy’.
 
 **** [[file:../magit-dash-worktree.el::526][magit-dash-worktree-dirty-many]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-dirty-many
 :END:
 
-Return an alist (PATH . DIRTY) for the worktrees PATHS, checked concurrently. DIRTY follows [[#magit-dash-worktree-uncommitted-changes-p][~magit-dash-worktree-uncommitted-changes-p~]]: non-nil for modified, staged or untracked files, and also when git fails.  All the ‘git status’ processes run at once, so N worktrees cost about one.
+: (fn PATHS)
+
+Return an alist (PATH . DIRTY) for the worktrees /PATHS/, checked concurrently. DIRTY follows [[#magit-dash-worktree-uncommitted-changes-p][~magit-dash-worktree-uncommitted-changes-p~]]: non-nil for modified, staged or untracked files, and also when git fails.  All the ‘git status’ processes run at once, so N worktrees cost about one.
 
 **** [[file:../magit-dash-worktree.el::569][magit-dash-worktree-kill-buffers]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-kill-buffers
 :END:
 
-Kill buffers belonging to the Git worktree at PATH. Interactively, prompt for a directory, defaulting to the dashboard row or current worktree.  With PATH nil, use that default without prompting. Include file buffers and non-file buffers whose ~default-directory~ is in this worktree, preserving buffers for nested or sibling worktrees and repository dashboards.  Normal modified-file, process and kill-query prompts remain active; a refused kill leaves that buffer alive. Return the number of buffers actually killed.
+: (fn &optional PATH)
+
+Kill buffers belonging to the Git worktree at /PATH/. Interactively, prompt for a directory, defaulting to the dashboard row or current worktree.  With /PATH/ nil, use that default without prompting. Include file buffers and non-file buffers whose ~default-directory~ is in this worktree, preserving buffers for nested or sibling worktrees and repository dashboards.  Normal modified-file, process and kill-query prompts remain active; a refused kill leaves that buffer alive. Return the number of buffers actually killed.
 
 **** [[file:../magit-dash-worktree.el::627][magit-dash-worktree-delete]] :command:
 :PROPERTIES:
@@ -2831,35 +2862,45 @@ Delete the worktree at point after checking it for deletion risks. Signals ~user
 :CUSTOM_ID: magit-dash-worktree-dispatch
 :END:
 
-Create an agent worktree under DIR and dispatch a task. Prompts for task prompt, worktree short name, and target dispatch mode. Establishes configured symlinks for the new worktree.
+: (fn &optional DIR)
+
+Create an agent worktree under /DIR/ and dispatch a task. Prompts for task prompt, worktree short name, and target dispatch mode. Establishes configured symlinks for the new worktree.
 
 **** [[file:../magit-dash-worktree.el::688][magit-dash-worktree-from-pr]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-from-pr
 :END:
 
-Create and open a git worktree from a GitHub pull request. The worktree directory is created using [[#magit-dash-pr-worktree-path-format][~magit-dash-pr-worktree-path-format~]], and the local branch mirrors the remote branch name. Interactively, prompts for the PR number or selection in REPO-DIR (defaulting to the current repository or repository at point).
+: (fn &optional PR-ARG REPO-DIR)
+
+Create and open a git worktree from a GitHub pull request. The worktree directory is created using [[#magit-dash-pr-worktree-path-format][~magit-dash-pr-worktree-path-format~]], and the local branch mirrors the remote branch name. Interactively, prompts for the PR number or selection in /REPO-DIR/ (defaulting to the current repository or repository at point).
 
 **** [[file:../magit-dash-worktree.el::731][magit-dash-worktree-checkout-pr]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-checkout-pr
 :END:
 
-Create and open a git worktree from a GitHub pull request. The worktree directory is created using [[#magit-dash-pr-worktree-path-format][~magit-dash-pr-worktree-path-format~]], and the local branch mirrors the remote branch name. Interactively, prompts for the PR number or selection in REPO-DIR (defaulting to the current repository or repository at point).
+: (fn &optional PR-ARG REPO-DIR)
+
+Create and open a git worktree from a GitHub pull request. The worktree directory is created using [[#magit-dash-pr-worktree-path-format][~magit-dash-pr-worktree-path-format~]], and the local branch mirrors the remote branch name. Interactively, prompts for the PR number or selection in /REPO-DIR/ (defaulting to the current repository or repository at point).
 
 **** [[file:../magit-dash-worktree.el::734][magit-dash-worktree-create-for-all-prs]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-create-for-all-prs
 :END:
 
-Confirm and create worktrees for PRs in the current PR dashboard view. REPO-DIR is retained for compatibility; the dashboard view determines scope.
+: (fn &optional REPO-DIR)
+
+Confirm and create worktrees for PRs in the current PR dashboard view. /REPO-DIR/ is retained for compatibility; the dashboard view determines scope.
 
 **** [[file:../magit-dash-worktree.el::742][magit-dash-worktree-review-prs]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-worktree-review-prs
 :END:
 
-Review existing worktrees in REPO-DIR against GitHub pull requests. Prompts to rename worktrees that do not match the canonical PR naming format, and prompts to delete worktrees for merged PRs (refusing when uncommitted changes exist).  Leaves branches intact until branch pruning.
+: (fn &optional REPO-DIR)
+
+Review existing worktrees in /REPO-DIR/ against GitHub pull requests. Prompts to rename worktrees that do not match the canonical PR naming format, and prompts to delete worktrees for merged PRs (refusing when uncommitted changes exist).  Leaves branches intact until branch pruning.
 
 ** magit-dash-submodules
 
@@ -2915,14 +2956,18 @@ Bump submodule pointers across the repository tree. Commits each parent repo tha
 :CUSTOM_ID: magit-dash-pull-submodules
 :END:
 
-Run ‘git submodule foreach git pull’ asynchronously in PATH. Calls ON-COMPLETE with ‘ok’ on success, or ~error~ with message on failure.
+: (fn PATH ON-COMPLETE)
+
+Run ‘git submodule foreach git pull’ asynchronously in /PATH/. Calls /ON-COMPLETE/ with ‘ok’ on success, or ~error~ with message on failure.
 
 **** [[file:../magit-dash-submodules.el::402][magit-dash-register-submodules]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-register-submodules
 :END:
 
-Register each submodule of PARENT as its own dashboard repository. PARENT is a registered repo name or a path.  CONFIG is a keyword plist of [[#magit-dash-register][~magit-dash-register~]] options (e.g. :auto-fetch t :auto-pull t) applied to every submodule, which makes submodule syncing ordinary per-repo sync configuration.  Submodules are named "PARENT<dir>".  Returns the names registered.
+: (fn PARENT &rest CONFIG)
+
+Register each submodule of /PARENT/ as its own dashboard repository. /PARENT/ is a registered repo name or a path.  /CONFIG/ is a keyword plist of [[#magit-dash-register][~magit-dash-register~]] options (e.g. :auto-fetch t :auto-pull t) applied to every submodule, which makes submodule syncing ordinary per-repo sync configuration.  Submodules are named "/PARENT/<dir>".  Returns the names registered.
 
 ** magit-dash-timer
 
