@@ -54,7 +54,9 @@ View name of the unfiltered repository list buffer.
 :CUSTOM_ID: magit-dash-view-buffer-name
 :END:
 
-Return the buffer name for a dashboard view named NAME. Each view has its own buffer, ‘*magit-dash-repos[NAME]*’, so several can stay open at once; the unfiltered list is ‘*magit-dash-repos[all]*’.
+: (fn NAME)
+
+Return the buffer name for a dashboard view named /NAME/. Each view has its own buffer, ‘*magit-dash-repos[/NAME/]*’, so several can stay open at once; the unfiltered list is ‘*magit-dash-repos[all]*’.
 
 **** [[file:../magit-dash.el::117][magit-dash-buffer-name]] :variable:
 :PROPERTIES:
@@ -190,7 +192,9 @@ Seconds after which a still-running repo operation is considered stuck. A stuck 
 :CUSTOM_ID: with-magit-dash
 :END:
 
-Execute BODY in the [[#magit-dash][~magit-dash~]] buffer. Refreshes the dashboard and ensures [[#magit-dash-mode][~magit-dash-mode~]] is active.
+: (fn &rest BODY)
+
+Execute /BODY/ in the [[#magit-dash][~magit-dash~]] buffer. Refreshes the dashboard and ensures [[#magit-dash-mode][~magit-dash-mode~]] is active.
 
 **** [[file:../magit-dash.el::310][magit-dash-multi-github-host]] :option:
 :PROPERTIES:
@@ -327,7 +331,9 @@ Plist of ~:pre~/~:post~ hooks applied to every repo’s operations. Same shape a
 :CUSTOM_ID: magit-dash-set-global-hooks
 :END:
 
-Validate HOOKS and set [[#magit-dash-global-hooks][~magit-dash-global-hooks~]] to it.
+: (fn HOOKS)
+
+Validate /HOOKS/ and set [[#magit-dash-global-hooks][~magit-dash-global-hooks~]] to it.
 
 **** [[file:../magit-dash.el::668][magit-dash-register]]
 :PROPERTIES:
@@ -392,7 +398,9 @@ Display cache statistics in the minibuffer.
 :CUSTOM_ID: magit-dash-cache-reset
 :END:
 
-Reset cache for REPO-PATH (or all repos if nil).
+: (fn &optional REPO-PATH)
+
+Reset cache for /REPO-PATH/ (or all repos if nil).
 
 **** [[file:../magit-dash.el::2250][magit-dash-cache-reset-all]] :command:
 :PROPERTIES:
@@ -445,7 +453,9 @@ Alist of (COLUMN-SYMBOL . ENABLED) for the repository dashboard. Persisted acros
 :CUSTOM_ID: magit-dash-toggle-column
 :END:
 
-Toggle visibility of column COL in the dashboard and refresh.
+: (fn COL)
+
+Toggle visibility of column /COL/ in the dashboard and refresh.
 
 **** [[file:../magit-dash.el::2558][magit-dash-show-discovered-submodules]] :variable:
 :PROPERTIES:
@@ -466,42 +476,54 @@ When non-nil, auto-discovered worktrees appear below their parent by default.
 :CUSTOM_ID: magit-dash-toggle-worktrees
 :END:
 
-Toggle visibility of worktrees for REPO (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
+: (fn &optional REPO)
+
+Toggle visibility of worktrees for /REPO/ (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
 
 **** [[file:../magit-dash.el::2652][magit-dash-toggle-repo-worktrees]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-toggle-repo-worktrees
 :END:
 
-Toggle visibility of worktrees for REPO (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
+: (fn &optional REPO)
+
+Toggle visibility of worktrees for /REPO/ (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
 
 **** [[file:../magit-dash.el::2653][magit-dash-toggle-discovered-worktrees]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-toggle-discovered-worktrees
 :END:
 
-Toggle visibility of worktrees for REPO (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
+: (fn &optional REPO)
+
+Toggle visibility of worktrees for /REPO/ (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
 
 **** [[file:../magit-dash.el::2655][magit-dash-toggle-submodules]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-toggle-submodules
 :END:
 
-Toggle visibility of submodules for REPO (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
+: (fn &optional REPO)
+
+Toggle visibility of submodules for /REPO/ (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
 
 **** [[file:../magit-dash.el::2691][magit-dash-toggle-repo-submodules]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-toggle-repo-submodules
 :END:
 
-Toggle visibility of submodules for REPO (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
+: (fn &optional REPO)
+
+Toggle visibility of submodules for /REPO/ (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
 
 **** [[file:../magit-dash.el::2692][magit-dash-toggle-discovered-submodules]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-toggle-discovered-submodules
 :END:
 
-Toggle visibility of submodules for REPO (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
+: (fn &optional REPO)
+
+Toggle visibility of submodules for /REPO/ (defaults to repo at point). When point is not on a repository, prompts for one using ~annotated-completing-read~.
 
 *** Formatting Helpers
 
@@ -653,14 +675,18 @@ Clear all caches and repopulate the dashboard from scratch. Unlike [[#magit-dash
 :CUSTOM_ID: magit-dash-refresh-repo
 :END:
 
-Refresh only TARGET or repository at point, updating row(s) in-place. When TARGET is nil: - If repositories are marked, refreshes all marked repositories. - If called interactively with a prefix argument ([universal-argument]), prompts for a tag and refreshes all repositories with that tag. - Otherwise, refreshes the repository at point. TARGET may also be: - A [[#magit-dash-repo][~magit-dash-repo~]] struct to refresh that specific repository. - A list of [[#magit-dash-repo][~magit-dash-repo~]] structs to refresh multiple repositories. - A symbol representing a tag, refreshing all repositories with that tag. - A string (path or name) identifying a repository. When FORCE is non-nil (the default), resets in-memory fetch and sync attempt timestamps so operations are not skipped. When QUIET is non-nil, suppresses echo area messages.
+: (fn &optional TARGET FORCE QUIET)
+
+Refresh only /TARGET/ or repository at point, updating row(s) in-place. When /TARGET/ is nil: - If repositories are marked, refreshes all marked repositories. - If called interactively with a prefix argument ([universal-argument]), prompts for a tag and refreshes all repositories with that tag. - Otherwise, refreshes the repository at point. /TARGET/ may also be: - A [[#magit-dash-repo][~magit-dash-repo~]] struct to refresh that specific repository. - A list of [[#magit-dash-repo][~magit-dash-repo~]] structs to refresh multiple repositories. - A symbol representing a tag, refreshing all repositories with that tag. - A string (path or name) identifying a repository. When /FORCE/ is non-nil (the default), resets in-memory fetch and sync attempt timestamps so operations are not skipped. When /QUIET/ is non-nil, suppresses echo area messages.
 
 **** [[file:../magit-dash.el::3928][magit-dash-refresh-row]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-refresh-row
 :END:
 
-Refresh only TARGET or repository at point, updating row(s) in-place. When TARGET is nil: - If repositories are marked, refreshes all marked repositories. - If called interactively with a prefix argument ([universal-argument]), prompts for a tag and refreshes all repositories with that tag. - Otherwise, refreshes the repository at point. TARGET may also be: - A [[#magit-dash-repo][~magit-dash-repo~]] struct to refresh that specific repository. - A list of [[#magit-dash-repo][~magit-dash-repo~]] structs to refresh multiple repositories. - A symbol representing a tag, refreshing all repositories with that tag. - A string (path or name) identifying a repository. When FORCE is non-nil (the default), resets in-memory fetch and sync attempt timestamps so operations are not skipped. When QUIET is non-nil, suppresses echo area messages.
+: (fn &optional TARGET FORCE QUIET)
+
+Refresh only /TARGET/ or repository at point, updating row(s) in-place. When /TARGET/ is nil: - If repositories are marked, refreshes all marked repositories. - If called interactively with a prefix argument ([universal-argument]), prompts for a tag and refreshes all repositories with that tag. - Otherwise, refreshes the repository at point. /TARGET/ may also be: - A [[#magit-dash-repo][~magit-dash-repo~]] struct to refresh that specific repository. - A list of [[#magit-dash-repo][~magit-dash-repo~]] structs to refresh multiple repositories. - A symbol representing a tag, refreshing all repositories with that tag. - A string (path or name) identifying a repository. When /FORCE/ is non-nil (the default), resets in-memory fetch and sync attempt timestamps so operations are not skipped. When /QUIET/ is non-nil, suppresses echo area messages.
 
 **** [[file:../magit-dash.el::3937][magit-dash-refresh-marked]] :command:
 :PROPERTIES:
@@ -674,7 +700,9 @@ Refresh only marked repositories in the dashboard.
 :CUSTOM_ID: magit-dash-refresh-by-tag
 :END:
 
-Refresh all repositories tagged with TAG chosen via annotated completion. Updates only rows for matching repositories.
+: (fn &optional TAG)
+
+Refresh all repositories tagged with /TAG/ chosen via annotated completion. Updates only rows for matching repositories.
 
 **** [[file:../magit-dash.el::4034][magit-dash-open-registered-repo]] :command:
 :PROPERTIES:
@@ -688,7 +716,9 @@ Prompt for a registered repository from [[#magit-dash-repo-list][~magit-dash-rep
 :CUSTOM_ID: magit-dash-clone-repo
 :END:
 
-Clone REPO from URL (or prompt if unset) into REPO’s destination path. ON-COMPLETE is an optional callback called when cloning finishes. Runs asynchronously and refreshes the dashboard on completion.
+: (fn REPO &optional URL ON-COMPLETE)
+
+Clone /REPO/ from /URL/ (or prompt if unset) into /REPO/’s destination path. /ON-COMPLETE/ is an optional callback called when cloning finishes. Runs asynchronously and refreshes the dashboard on completion.
 
 **** [[file:../magit-dash.el::4127][magit-dash-clone-all-missing]] :command:
 :PROPERTIES:
@@ -702,28 +732,36 @@ Clone all configured but missing repositories asynchronously.
 :CUSTOM_ID: magit-dash-bootstrap-repo
 :END:
 
-Clone REPO from upstream ~:repo~ path into its destination path. REPO defaults to the repository at point or is selected interactively. ON-COMPLETE is an optional callback invoked on completion. Runs asynchronously and refreshes the dashboard on completion.
+: (fn &optional REPO ON-COMPLETE)
+
+Clone /REPO/ from upstream ~:repo~ path into its destination path. /REPO/ defaults to the repository at point or is selected interactively. /ON-COMPLETE/ is an optional callback invoked on completion. Runs asynchronously and refreshes the dashboard on completion.
 
 **** [[file:../magit-dash.el::4198][magit-dash-bootstrap]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-bootstrap
 :END:
 
-Clone REPO from upstream ~:repo~ path into its destination path. REPO defaults to the repository at point or is selected interactively. ON-COMPLETE is an optional callback invoked on completion. Runs asynchronously and refreshes the dashboard on completion.
+: (fn &optional REPO ON-COMPLETE)
+
+Clone /REPO/ from upstream ~:repo~ path into its destination path. /REPO/ defaults to the repository at point or is selected interactively. /ON-COMPLETE/ is an optional callback invoked on completion. Runs asynchronously and refreshes the dashboard on completion.
 
 **** [[file:../magit-dash.el::4199][magit-dash-clone-upstream-repo]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-clone-upstream-repo
 :END:
 
-Clone REPO from upstream ~:repo~ path into its destination path. REPO defaults to the repository at point or is selected interactively. ON-COMPLETE is an optional callback invoked on completion. Runs asynchronously and refreshes the dashboard on completion.
+: (fn &optional REPO ON-COMPLETE)
+
+Clone /REPO/ from upstream ~:repo~ path into its destination path. /REPO/ defaults to the repository at point or is selected interactively. /ON-COMPLETE/ is an optional callback invoked on completion. Runs asynchronously and refreshes the dashboard on completion.
 
 **** [[file:../magit-dash.el::4200][magit-dash-clone-upstream]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-clone-upstream
 :END:
 
-Clone REPO from upstream ~:repo~ path into its destination path. REPO defaults to the repository at point or is selected interactively. ON-COMPLETE is an optional callback invoked on completion. Runs asynchronously and refreshes the dashboard on completion.
+: (fn &optional REPO ON-COMPLETE)
+
+Clone /REPO/ from upstream ~:repo~ path into its destination path. /REPO/ defaults to the repository at point or is selected interactively. /ON-COMPLETE/ is an optional callback invoked on completion. Runs asynchronously and refreshes the dashboard on completion.
 
 **** [[file:../magit-dash.el::4203][magit-dash-bootstrap-marked]] :command:
 :PROPERTIES:
@@ -835,42 +873,54 @@ Stage all untracked, unstaged, and deleted files in the current repository. In [
 :CUSTOM_ID: magit-dash-upstream-fetch
 :END:
 
-Fetch configured upstream branch for REPO using Magit primitives. REPO defaults to the repository for current context or at point.
+: (fn &optional REPO)
+
+Fetch configured upstream branch for /REPO/ using Magit primitives. /REPO/ defaults to the repository for current context or at point.
 
 **** [[file:../magit-dash.el::4432][magit-dash-upstream-merge]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-upstream-merge
 :END:
 
-Fetch upstream and merge it into local main/default branch for REPO. Uses Magit primitives.  Ensures upstream remote exists and targets the branch where local changes live. REPO defaults to the repository for current context or at point.
+: (fn &optional REPO)
+
+Fetch upstream and merge it into local main/default branch for /REPO/. Uses Magit primitives.  Ensures upstream remote exists and targets the branch where local changes live. /REPO/ defaults to the repository for current context or at point.
 
 **** [[file:../magit-dash.el::4467][magit-dash-upstream-rebase]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-upstream-rebase
 :END:
 
-Fetch upstream and rebase local main/default branch onto it for REPO. Uses Magit primitives.  Ensures upstream remote exists and targets the branch where local changes live. REPO defaults to the repository for current context or at point.
+: (fn &optional REPO)
+
+Fetch upstream and rebase local main/default branch onto it for /REPO/. Uses Magit primitives.  Ensures upstream remote exists and targets the branch where local changes live. /REPO/ defaults to the repository for current context or at point.
 
 **** [[file:../magit-dash.el::4501][magit-dash-merge-upstream]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-merge-upstream
 :END:
 
-Fetch upstream and merge it into local main/default branch for REPO. Uses Magit primitives.  Ensures upstream remote exists and targets the branch where local changes live. REPO defaults to the repository for current context or at point.
+: (fn &optional REPO)
+
+Fetch upstream and merge it into local main/default branch for /REPO/. Uses Magit primitives.  Ensures upstream remote exists and targets the branch where local changes live. /REPO/ defaults to the repository for current context or at point.
 
 **** [[file:../magit-dash.el::4502][magit-dash-rebase-upstream]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-rebase-upstream
 :END:
 
-Fetch upstream and rebase local main/default branch onto it for REPO. Uses Magit primitives.  Ensures upstream remote exists and targets the branch where local changes live. REPO defaults to the repository for current context or at point.
+: (fn &optional REPO)
+
+Fetch upstream and rebase local main/default branch onto it for /REPO/. Uses Magit primitives.  Ensures upstream remote exists and targets the branch where local changes live. /REPO/ defaults to the repository for current context or at point.
 
 **** [[file:../magit-dash.el::4503][magit-dash-fetch-upstream]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-fetch-upstream
 :END:
 
-Fetch configured upstream branch for REPO using Magit primitives. REPO defaults to the repository for current context or at point.
+: (fn &optional REPO)
+
+Fetch configured upstream branch for /REPO/ using Magit primitives. /REPO/ defaults to the repository for current context or at point.
 
 **** [[file:../magit-dash.el::4505][magit-dash-push]] :command:
 :PROPERTIES:
@@ -919,7 +969,9 @@ Run auto operations for marked repos (or all if none marked) asynchronously. Eac
 :CUSTOM_ID: magit-dash-run-command
 :END:
 
-Open an ~annotated-completing-read~ command picker for the repo at point. Invoke the selected command.  When BACKGROUND is non-nil (or with prefix argument C-u), run the command in the background without displaying its buffer.
+: (fn &optional BACKGROUND)
+
+Open an ~annotated-completing-read~ command picker for the repo at point. Invoke the selected command.  When /BACKGROUND/ is non-nil (or with prefix argument C-u), run the command in the background without displaying its buffer.
 
 **** [[file:../magit-dash.el::4596][magit-dash-run-command-background]] :command:
 :PROPERTIES:
@@ -933,7 +985,9 @@ Open command picker for repo at point and run in the background.
 :CUSTOM_ID: magit-dash-filter-by-tag
 :END:
 
-Add TAG to the current view without clearing unrelated filters.
+: (fn &optional TAG)
+
+Add /TAG/ to the current view without clearing unrelated filters.
 
 **** [[file:../magit-dash.el::4731][magit-dash-clear-tag-filter]] :command:
 :PROPERTIES:
@@ -968,14 +1022,18 @@ Remove a runtime tag from the marked repositories, or the repo at point.
 :CUSTOM_ID: magit-dash-clear-tags
 :END:
 
-Clear runtime tags from the marked repositories, or the repo at point. With prefix argument ALL-REPOS, clear runtime tags from every repository.
+: (fn &optional ALL-REPOS)
+
+Clear runtime tags from the marked repositories, or the repo at point. With prefix argument /ALL-REPOS/, clear runtime tags from every repository.
 
 **** [[file:../magit-dash.el::4823][magit-dash-dispatch-workflow]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-dispatch-workflow
 :END:
 
-Dispatch an agent-shell workflow to the marked repositories. Falls back to the repository at point when nothing is marked.  With prefix argument BY-TAG, choose a tag and dispatch to every repo carrying it. Signal ~user-error~ when agent-shell-workflow is unavailable or there is nothing to dispatch to.
+: (fn &optional BY-TAG)
+
+Dispatch an agent-shell workflow to the marked repositories. Falls back to the repository at point when nothing is marked.  With prefix argument /BY-TAG/, choose a tag and dispatch to every repo carrying it. Signal ~user-error~ when agent-shell-workflow is unavailable or there is nothing to dispatch to.
 
 **** [[file:../magit-dash.el::4847][magit-dash-mark-by-tag]] :command:
 :PROPERTIES:
@@ -1003,70 +1061,90 @@ Mark all visible repositories that have unpushed commits.
 :CUSTOM_ID: magit-dash-open-view
 :END:
 
-Open a new dashboard buffer displaying a filtered view named NAME. PREDICATE is an optional filter symbol or function (e.g. ‘unpushed’). TAG is an optional tag symbol or list of tags to filter by. Switches to the newly created or existing view buffer and refreshes.
+: (fn NAME &optional PREDICATE TAG)
+
+Open a new dashboard buffer displaying a filtered view named /NAME/. /PREDICATE/ is an optional filter symbol or function (e.g. ‘unpushed’). /TAG/ is an optional tag symbol or list of tags to filter by. Switches to the newly created or existing view buffer and refreshes.
 
 **** [[file:../magit-dash.el::4918][magit-dash-filter-unpushed]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-filter-unpushed
 :END:
 
-Add the unpushed flag, optionally cloning into NEW-BUFFER first.
+: (fn &optional NEW-BUFFER)
+
+Add the unpushed flag, optionally cloning into /NEW-BUFFER/ first.
 
 **** [[file:../magit-dash.el::4951][magit-dash-filter-marked]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-filter-marked
 :END:
 
-Add a marked-repository clause, optionally cloning into NEW-BUFFER.
+: (fn &optional NEW-BUFFER)
+
+Add a marked-repository clause, optionally cloning into /NEW-BUFFER/.
 
 **** [[file:../magit-dash.el::4996][magit-dash-group-open-view]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-group-open-view
 :END:
 
-Open a dedicated dashboard view buffer for tagged repository group TAG.
+: (fn &optional TAG)
+
+Open a dedicated dashboard view buffer for tagged repository group /TAG/.
 
 **** [[file:../magit-dash.el::5003][magit-dash-group-auto-sync]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-group-auto-sync
 :END:
 
-Run autosync asynchronously across all repositories in tag group TAG.
+: (fn &optional TAG)
+
+Run autosync asynchronously across all repositories in tag group /TAG/.
 
 **** [[file:../magit-dash.el::5020][magit-dash-group-fetch]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-group-fetch
 :END:
 
-Fetch all repositories in tag group TAG.
+: (fn &optional TAG)
+
+Fetch all repositories in tag group /TAG/.
 
 **** [[file:../magit-dash.el::5034][magit-dash-group-pull]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-group-pull
 :END:
 
-Pull all repositories in tag group TAG.
+: (fn &optional TAG)
+
+Pull all repositories in tag group /TAG/.
 
 **** [[file:../magit-dash.el::5048][magit-dash-group-push]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-group-push
 :END:
 
-Push all repositories in tag group TAG that have commits ahead.
+: (fn &optional TAG)
+
+Push all repositories in tag group /TAG/ that have commits ahead.
 
 **** [[file:../magit-dash.el::5066][magit-dash-group-stage-all]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-group-stage-all
 :END:
 
-Stage all changes in all repositories in tag group TAG.
+: (fn &optional TAG)
+
+Stage all changes in all repositories in tag group /TAG/.
 
 **** [[file:../magit-dash.el::5080][magit-dash-group-run-command]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-group-run-command
 :END:
 
-Dispatch a command across all repositories in tag group TAG. Prompts for TAG using annotated completion if not specified. Prompts for COMMAND from configured commands or custom input. When BACKGROUND is non-nil, runs each command in background.
+: (fn &optional TAG COMMAND BACKGROUND)
+
+Dispatch a command across all repositories in tag group /TAG/. Prompts for /TAG/ using annotated completion if not specified. Prompts for /COMMAND/ from configured commands or custom input. When /BACKGROUND/ is non-nil, runs each command in background.
 
 **** [[file:../magit-dash.el::5125][magit-dash-group-menu]] :command:
 :PROPERTIES:
@@ -1142,6 +1220,8 @@ Switch to an ~agent-shell~ session for the repository at point.
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-agent-shell-new
 :END:
+
+: (fn &optional CONFIG)
 
 Start a new ~agent-shell~ session in the repository at point. Prompts for agent config and session choice before creating the shell.
 
@@ -1243,14 +1323,18 @@ Unmark all repositories in the dashboard.
 :CUSTOM_ID: magit-dash-hide-repo
 :END:
 
-Hide REPO or repository at point from the list view. If any repositories are marked, hides all marked repositories and clears marks. Otherwise, hides REPO if non-nil, or the repository at point. Use [[#magit-dash-unhide-all][~magit-dash-unhide-all~]] to restore all hidden repositories.
+: (fn &optional REPO)
+
+Hide /REPO/ or repository at point from the list view. If any repositories are marked, hides all marked repositories and clears marks. Otherwise, hides /REPO/ if non-nil, or the repository at point. Use [[#magit-dash-unhide-all][~magit-dash-unhide-all~]] to restore all hidden repositories.
 
 **** [[file:../magit-dash.el::5504][magit-dash-hide]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-hide
 :END:
 
-Hide REPO or repository at point from the list view. If any repositories are marked, hides all marked repositories and clears marks. Otherwise, hides REPO if non-nil, or the repository at point. Use [[#magit-dash-unhide-all][~magit-dash-unhide-all~]] to restore all hidden repositories.
+: (fn &optional REPO)
+
+Hide /REPO/ or repository at point from the list view. If any repositories are marked, hides all marked repositories and clears marks. Otherwise, hides /REPO/ if non-nil, or the repository at point. Use [[#magit-dash-unhide-all][~magit-dash-unhide-all~]] to restore all hidden repositories.
 
 **** [[file:../magit-dash.el::5507][magit-dash-unhide-all]] :command:
 :PROPERTIES:
@@ -1271,7 +1355,9 @@ Restore all hidden repositories to the dashboard view.
 :CUSTOM_ID: magit-dash-unhide-repo
 :END:
 
-Select a hidden repository using ~annotated-completing-read~ and restore it. If REPO is non-nil, restores REPO directly.
+: (fn &optional REPO)
+
+Select a hidden repository using ~annotated-completing-read~ and restore it. If /REPO/ is non-nil, restores /REPO/ directly.
 
 **** [[file:../magit-dash.el::5554][magit-dash-hide-select]] :command:
 :PROPERTIES:
@@ -1385,7 +1471,9 @@ Reset all operation state, stopping active operations and clearing history.
 :CUSTOM_ID: magit-dash-quit-window
 :END:
 
-Quit the current dashboard window and cancel any active refresh jobs. KILL and WINDOW are passed through to ~quit-window~.
+: (fn &optional KILL WINDOW)
+
+Quit the current dashboard window and cancel any active refresh jobs. /KILL/ and /WINDOW/ are passed through to ~quit-window~.
 
 **** [[file:../magit-dash.el::6074][magit-dash-install-nerd-icons]] :command:
 :PROPERTIES:
@@ -1678,28 +1766,36 @@ Forget every cached account token and settle pending token lookups.
 :CUSTOM_ID: magit-dash-gh-prime-account-token
 :END:
 
-Resolve and cache the auth token for USER on HOST asynchronously. HOST defaults to "github.com".  Deduplicates concurrent lookups per (USER . HOST) and bounds execution to [[#magit-dash-gh-token-lookup-timeout][~magit-dash-gh-token-lookup-timeout~]] seconds.  When CALLBACK is non-nil, calls it with (TOKEN ERR) on completion, or immediately when cached.
+: (fn USER &optional HOST CALLBACK)
+
+Resolve and cache the auth token for /USER/ on /HOST/ asynchronously. /HOST/ defaults to "github.com".  Deduplicates concurrent lookups per (/USER/ . /HOST/) and bounds execution to [[#magit-dash-gh-token-lookup-timeout][~magit-dash-gh-token-lookup-timeout~]] seconds.  When /CALLBACK/ is non-nil, calls it with (TOKEN ERR) on completion, or immediately when cached.
 
 **** [[file:../magit-dash-gh.el::455][magit-dash-gh-with-account]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-with-account
 :END:
 
-Execute BODY with environment configured for ACCOUNT. ACCOUNT is an account plist (:user USER :host HOST) or nil. When ACCOUNT is nil, executes BODY unchanged. When ACCOUNT is given, resolves the token via ~magit-dash-gh--account-token~ and binds GH_TOKEN (for github.com) or GH_ENTERPRISE_TOKEN (for Enterprise hosts) in ~process-environment~ for the duration of BODY.
+: (fn ACCOUNT &rest BODY)
+
+Execute /BODY/ with environment configured for /ACCOUNT/. /ACCOUNT/ is an account plist (:user USER :host HOST) or nil. When /ACCOUNT/ is nil, executes /BODY/ unchanged. When /ACCOUNT/ is given, resolves the token via ~magit-dash-gh--account-token~ and binds GH_TOKEN (for github.com) or GH_ENTERPRISE_TOKEN (for Enterprise hosts) in ~process-environment~ for the duration of /BODY/.
 
 **** [[file:../magit-dash-gh.el::499][magit-dash-gh-validate-accounts]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-validate-accounts
 :END:
 
-Validate that configured ~:gh-account~ tokens can be resolved for REPOS. REPOS defaults to [[#magit-dash-repo-list][~magit-dash-repo-list~]]. Tests each repo with a non-nil ~:gh-account~ by calling ~magit-dash-gh--account-token~. Returns an alist of (REPO-NAME . STATUS) where STATUS is ‘ok’ or an error message string. Also emits a warning for any accounts that fail to authenticate.
+: (fn &optional REPOS)
+
+Validate that configured ~:gh-account~ tokens can be resolved for /REPOS/. /REPOS/ defaults to [[#magit-dash-repo-list][~magit-dash-repo-list~]]. Tests each repo with a non-nil ~:gh-account~ by calling ~magit-dash-gh--account-token~. Returns an alist of (REPO-NAME . STATUS) where STATUS is ‘ok’ or an error message string. Also emits a warning for any accounts that fail to authenticate.
 
 **** [[file:../magit-dash-gh.el::527][magit-dash-gh-validate-repo-accounts]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-validate-repo-accounts
 :END:
 
-Validate that configured ~:gh-account~ tokens can be resolved for REPOS. REPOS defaults to [[#magit-dash-repo-list][~magit-dash-repo-list~]]. Tests each repo with a non-nil ~:gh-account~ by calling ~magit-dash-gh--account-token~. Returns an alist of (REPO-NAME . STATUS) where STATUS is ‘ok’ or an error message string. Also emits a warning for any accounts that fail to authenticate.
+: (fn &optional REPOS)
+
+Validate that configured ~:gh-account~ tokens can be resolved for /REPOS/. /REPOS/ defaults to [[#magit-dash-repo-list][~magit-dash-repo-list~]]. Tests each repo with a non-nil ~:gh-account~ by calling ~magit-dash-gh--account-token~. Returns an alist of (REPO-NAME . STATUS) where STATUS is ‘ok’ or an error message string. Also emits a warning for any accounts that fail to authenticate.
 
 **** [[file:../magit-dash-gh.el::612][magit-dash-prune-pr-limit]] :variable:
 :PROPERTIES:
@@ -1809,7 +1905,9 @@ GitHub and Magit Dash operations.
 :CUSTOM_ID: magit-dash-gh-latest-checks
 :END:
 
-Return ITEMS (a list or vector of check alists) reduced to latest attempts. A commit’s check list holds every attempt of every check, for example a cancelled run and the re-run that replaced it, in no reliable order. Like the GitHub UI, keep only the newest attempt of each check, judged by start time.  Items without a check identity or a time are kept as they are.  The order of the surviving items is preserved.
+: (fn ITEMS)
+
+Return /ITEMS/ (a list or vector of check alists) reduced to latest attempts. A commit’s check list holds every attempt of every check, for example a cancelled run and the re-run that replaced it, in no reliable order. Like the GitHub UI, keep only the newest attempt of each check, judged by start time.  Items without a check identity or a time are kept as they are.  The order of the surviving items is preserved.
 
 **** [[file:../magit-dash-pr.el::36][magit-dash-pr-refresh-max-processes]] :variable:
 :PROPERTIES:
@@ -1853,14 +1951,18 @@ Keys accepted in the ~:pr~ plist of [[#magit-dash-register][~magit-dash-register
 :CUSTOM_ID: magit-dash-pr-check-options
 :END:
 
-Warn about problems in OPTS, the ~:pr~ plist registered for repo NAME. Unknown keys and a ~:required-approvals~ that is not a natural number are reported; consumers fall back to their defaults for the latter.
+: (fn NAME OPTS)
+
+Warn about problems in /OPTS/, the ~:pr~ plist registered for repo /NAME/. Unknown keys and a ~:required-approvals~ that is not a natural number are reported; consumers fall back to their defaults for the latter.
 
 **** [[file:../magit-dash-pr.el::126][magit-dash-pr-repo-option]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-repo-option
 :END:
 
-Return option KEY from the ~:pr~ plist of the repo registered as SLUG. SLUG is an owner/name string.  Return DEFAULT when the repo is not registered or does not set KEY.  DIR identifies the registered checkout.
+: (fn SLUG KEY DEFAULT &optional DIR)
+
+Return option /KEY/ from the ~:pr~ plist of the repo registered as /SLUG/. /SLUG/ is an owner/name string.  Return /DEFAULT/ when the repo is not registered or does not set /KEY/.  /DIR/ identifies the registered checkout.
 
 *** Internal Helpers
 
@@ -1869,14 +1971,18 @@ Return option KEY from the ~:pr~ plist of the repo registered as SLUG. SLUG is a
 :CUSTOM_ID: magit-dash-pr-parse-unresolved-threads
 :END:
 
-Extract review thread summaries from GRAPHQL-RESPONSE alist. Returns plists with :id :path :line :outdated :author :body :comments. When INCLUDE-RESOLVED is non-nil, includes resolved threads as well. Caps thread count at LIMIT (default 20, max 50) and each comment’s body at MAX-CHARS (default 1000).
+: (fn GRAPHQL-RESPONSE &optional LIMIT MAX-CHARS INCLUDE-RESOLVED)
+
+Extract review thread summaries from /GRAPHQL-RESPONSE/ alist. Returns plists with :id :path :line :outdated :author :body :comments. When /INCLUDE-RESOLVED/ is non-nil, includes resolved threads as well. Caps thread count at /LIMIT/ (default 20, max 50) and each comment’s body at /MAX-CHARS/ (default 1000).
 
 **** [[file:../magit-dash-pr.el::230][magit-dash-pr-fetch-threads-graphql]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-fetch-threads-graphql
 :END:
 
-Fetch review threads for PR NUMBER in SLUG synchronously. SLUG is an "owner/repo" string.  DIR is optional working directory. When INCLUDE-RESOLVED is non-nil, includes resolved threads. Returns a list of plists.
+: (fn SLUG NUMBER &optional LIMIT MAX-CHARS DIR INCLUDE-RESOLVED)
+
+Fetch review threads for PR /NUMBER/ in /SLUG/ synchronously. /SLUG/ is an "owner/repo" string.  /DIR/ is optional working directory. When /INCLUDE-RESOLVED/ is non-nil, includes resolved threads. Returns a list of plists.
 
 *** Public Api
 
@@ -1885,7 +1991,9 @@ Fetch review threads for PR NUMBER in SLUG synchronously. SLUG is an "owner/repo
 :CUSTOM_ID: magit-dash-pr-fetch
 :END:
 
-Download review threads for PR-NUMBER (or current branch’s PR). When PR-NUMBER is nil, auto-detects the PR for the current branch.
+: (fn &optional PR-NUMBER)
+
+Download review threads for /PR-NUMBER/ (or current branch’s PR). When /PR-NUMBER/ is nil, auto-detects the PR for the current branch.
 
 Creates an artifact directory under plans/ containing: pr-info.json            — PR metadata and review decision pr-review-threads.json  — all review threads with resolved status pr-issue-comments.json  — top-level (non-review) comments index.json              — collection summary with per-thread creator/last-commentor
 
@@ -1952,7 +2060,9 @@ History list for PR dashboard author filter selection.
 :CUSTOM_ID: magit-dash-pr-toggle-column
 :END:
 
-Toggle visibility of column COL in the PR dashboard and refresh.
+: (fn COL)
+
+Toggle visibility of column /COL/ in the PR dashboard and refresh.
 
 **** [[file:../magit-dash-pr.el::642][magit-dash-pr-toggle-org]] :command:
 :PROPERTIES:
@@ -2017,7 +2127,9 @@ Most ‘gh’ processes [[#magit-dash-pr-dashboard-refresh-entries][~magit-dash-
 :CUSTOM_ID: magit-dash-pr-dashboard-refresh-entries
 :END:
 
-Refresh only ENTRIES (entry plists) from GitHub, one ‘gh pr view’ each. Without ENTRIES, refresh the marked PRs, else the PR at point.  No PR discovery query runs and no other row changes.
+: (fn &optional ENTRIES)
+
+Refresh only /ENTRIES/ (entry plists) from GitHub, one ‘gh pr view’ each. Without /ENTRIES/, refresh the marked PRs, else the PR at point.  No PR discovery query runs and no other row changes.
 
 **** [[file:../magit-dash-pr.el::2521][magit-dash-pr-dashboard-refresh]] :command:
 :PROPERTIES:
@@ -2073,42 +2185,54 @@ Open the pull request at point in a web browser.
 :CUSTOM_ID: magit-dash-pr-code-review
 :END:
 
-Open a ‘code-review’ buffer for pull request URL. Signals ~user-error~ if URL is missing or if ‘code-review’ cannot be loaded.
+: (fn URL)
+
+Open a ‘code-review’ buffer for pull request /URL/. Signals ~user-error~ if /URL/ is missing or if ‘code-review’ cannot be loaded.
 
 **** [[file:../magit-dash-pr.el::2728][magit-dash-pr-dashboard-code-review]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-code-review
 :END:
 
-Open a ‘code-review’ buffer for the pull request at point (or ENTRY).
+: (fn &optional ENTRY)
+
+Open a ‘code-review’ buffer for the pull request at point (or /ENTRY/).
 
 **** [[file:../magit-dash-pr.el::2737][magit-dash-gh-pr-dashboard-code-review]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-pr-dashboard-code-review
 :END:
 
-Open a ‘code-review’ buffer for the pull request at point (or ENTRY).
+: (fn &optional ENTRY)
+
+Open a ‘code-review’ buffer for the pull request at point (or /ENTRY/).
 
 **** [[file:../magit-dash-pr.el::2740][magit-dash-pr-dashboard-diff-review]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-diff-review
 :END:
 
-Open a native ~diff-review~ session for the pull request at point or ENTRY. Deprecation note: ‘c r’ used to open ‘code-review’ and now opens ~diff-review~ like ‘c v’; ‘code-review’ stays on ‘c b’ when installed. ‘c r’ remains bound for now but will be removed in a future release.
+: (fn &optional ENTRY)
+
+Open a native ~diff-review~ session for the pull request at point or /ENTRY/. Deprecation note: ‘c r’ used to open ‘code-review’ and now opens ~diff-review~ like ‘c v’; ‘code-review’ stays on ‘c b’ when installed. ‘c r’ remains bound for now but will be removed in a future release.
 
 **** [[file:../magit-dash-pr.el::2755][magit-dash-gh-pr-dashboard-diff-review]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-pr-dashboard-diff-review
 :END:
 
-Open a native ~diff-review~ session for the pull request at point or ENTRY. Deprecation note: ‘c r’ used to open ‘code-review’ and now opens ~diff-review~ like ‘c v’; ‘code-review’ stays on ‘c b’ when installed. ‘c r’ remains bound for now but will be removed in a future release.
+: (fn &optional ENTRY)
+
+Open a native ~diff-review~ session for the pull request at point or /ENTRY/. Deprecation note: ‘c r’ used to open ‘code-review’ and now opens ~diff-review~ like ‘c v’; ‘code-review’ stays on ‘c b’ when installed. ‘c r’ remains bound for now but will be removed in a future release.
 
 **** [[file:../magit-dash-pr.el::2826][magit-dash-pr-dashboard-filter-by-author]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-filter-by-author
 :END:
 
-Filter the PR dashboard to pull requests authored by AUTHOR. When called interactively, completes against ‘@me’ and cached authors for the active repository or organization.  Empty input clears ~:author~.
+: (fn &optional AUTHOR)
+
+Filter the PR dashboard to pull requests authored by /AUTHOR/. When called interactively, completes against ‘@me’ and cached authors for the active repository or organization.  Empty input clears ~:author~.
 
 **** [[file:../magit-dash-pr.el::2847][magit-dash-pr-dashboard-set-filter]] :command:
 :PROPERTIES:
@@ -2122,21 +2246,27 @@ Choose a composable filter for this PR dashboard.
 :CUSTOM_ID: magit-dash-pr-dashboard-save-filter
 :END:
 
-Save the current PR dashboard filters under NAME. Stores the filter plist (including ~:hide-failing~) in [[#magit-dash-pr-saved-filters][~magit-dash-pr-saved-filters~]], replacing any existing entry with NAME.
+: (fn &optional NAME)
+
+Save the current PR dashboard filters under /NAME/. Stores the filter plist (including ~:hide-failing~) in [[#magit-dash-pr-saved-filters][~magit-dash-pr-saved-filters~]], replacing any existing entry with /NAME/.
 
 **** [[file:../magit-dash-pr.el::2946][magit-dash-pr-dashboard-apply-saved-filter]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-apply-saved-filter
 :END:
 
-Apply saved PR dashboard filter NAME to the current buffer and refresh. Restores both ~magit-dash-pr-dashboard--filters~ and ‘--hide-failing’.
+: (fn &optional NAME)
+
+Apply saved PR dashboard filter /NAME/ to the current buffer and refresh. Restores both ~magit-dash-pr-dashboard--filters~ and ‘--hide-failing’.
 
 **** [[file:../magit-dash-pr.el::2971][magit-dash-pr-dashboard-delete-saved-filter]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-delete-saved-filter
 :END:
 
-Remove saved PR dashboard filter NAME from [[#magit-dash-pr-saved-filters][~magit-dash-pr-saved-filters~]].
+: (fn &optional NAME)
+
+Remove saved PR dashboard filter /NAME/ from [[#magit-dash-pr-saved-filters][~magit-dash-pr-saved-filters~]].
 
 **** [[file:../magit-dash-pr.el::2984][magit-dash-pr-view-history]] :variable:
 :PROPERTIES:
@@ -2150,7 +2280,9 @@ History list for PR dashboard view selection.
 :CUSTOM_ID: magit-dash-pr-dashboard-switch-view
 :END:
 
-Switch the current PR dashboard buffer to preset or saved view VIEW-KEY. Interactively prompts with built-in views and [[#magit-dash-pr-saved-filters][~magit-dash-pr-saved-filters~]].
+: (fn &optional VIEW-KEY)
+
+Switch the current PR dashboard buffer to preset or saved view /VIEW-KEY/. Interactively prompts with built-in views and [[#magit-dash-pr-saved-filters][~magit-dash-pr-saved-filters~]].
 
 **** [[file:../magit-dash-pr.el::3070][magit-dash-pr-dashboard-quit]] :command:
 :PROPERTIES:
@@ -2192,21 +2324,27 @@ Default buffer name for the unfiltered pull request dashboard.
 :CUSTOM_ID: magit-dash-pr
 :END:
 
-Open the GitHub pull request dashboard buffer. When opened from a repository dashboard window, splits the window beneath. Aggregates all open PRs by default across repositories, or for REPO when provided.
+: (fn &optional REPO)
+
+Open the GitHub pull request dashboard buffer. When opened from a repository dashboard window, splits the window beneath. Aggregates all open PRs by default across repositories, or for /REPO/ when provided.
 
 **** [[file:../magit-dash-pr.el::3210][magit-dash-pr-dashboard-open]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-open
 :END:
 
-Open the GitHub pull request dashboard buffer. When opened from a repository dashboard window, splits the window beneath. Aggregates all open PRs by default across repositories, or for REPO when provided.
+: (fn &optional REPO)
+
+Open the GitHub pull request dashboard buffer. When opened from a repository dashboard window, splits the window beneath. Aggregates all open PRs by default across repositories, or for /REPO/ when provided.
 
 **** [[file:../magit-dash-pr.el::3239][magit-dash-pr-dashboard-open-view]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-open-view
 :END:
 
-Open PR dashboard view VIEW-KEY in its own dedicated buffer. Prompts for a built-in view or saved filter when VIEW-KEY is nil, leaving existing PR dashboard buffers open for side-by-side comparison.
+: (fn &optional VIEW-KEY)
+
+Open PR dashboard view /VIEW-KEY/ in its own dedicated buffer. Prompts for a built-in view or saved filter when /VIEW-KEY/ is nil, leaving existing PR dashboard buffers open for side-by-side comparison.
 
 **** [[file:../magit-dash-pr.el::3248][magit-dash-pr-dashboard-switch-buffer]] :command:
 :PROPERTIES:
@@ -2220,7 +2358,9 @@ Switch to an open [[#magit-dash-pr-dashboard-mode][~magit-dash-pr-dashboard-mode
 :CUSTOM_ID: magit-dash-pr-dashboard-clone-view
 :END:
 
-Clone the current PR dashboard’s filters into a new buffer named NAME. Preserves ‘--hide-failing’ so the cloned buffer starts identically while allowing independent filter adjustments.
+: (fn &optional NAME)
+
+Clone the current PR dashboard’s filters into a new buffer named /NAME/. Preserves ‘--hide-failing’ so the cloned buffer starts identically while allowing independent filter adjustments.
 
 **** [[file:../magit-dash-pr.el::3300][magit-dash-pr-dash-all]] :command:
 :PROPERTIES:
@@ -2269,91 +2409,117 @@ Forget all cached gh logins and remote hosts. Call this after switching the acti
 :CUSTOM_ID: magit-dash-pr-own-p
 :END:
 
-Return non-nil when AUTHOR-LOGIN is the gh account login in use for REPO. An unknown AUTHOR-LOGIN or account login counts as not own.
+: (fn AUTHOR-LOGIN REPO)
+
+Return non-nil when /AUTHOR-LOGIN/ is the gh account login in use for /REPO/. An unknown /AUTHOR-LOGIN/ or account login counts as not own.
 
 **** [[file:../magit-dash-pr.el::3502][magit-dash-pr-worktree-name]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-worktree-name
 :END:
 
-Return the worktree directory name for PR NUMBER: pr-N when OWN-P, else cr-N.
+: (fn NUMBER OWN-P)
+
+Return the worktree directory name for PR /NUMBER/: pr-N when /OWN-P/, else cr-N.
 
 **** [[file:../magit-dash-pr.el::3763][magit-dash-pr-dashboard-open-eat]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-open-eat
 :END:
 
-Open Eat in ENTRY’s worktree or parent repository.
+: (fn &optional ENTRY)
+
+Open Eat in /ENTRY/’s worktree or parent repository.
 
 **** [[file:../magit-dash-pr.el::3772][magit-dash-pr-dashboard-open-agent-shell]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-open-agent-shell
 :END:
 
-Open an agent shell in ENTRY’s worktree or parent repository.
+: (fn &optional ENTRY)
+
+Open an agent shell in /ENTRY/’s worktree or parent repository.
 
 **** [[file:../magit-dash-pr.el::3781][magit-dash-pr-dashboard-fix-ci]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-fix-ci
 :END:
 
-Dispatch the fix-ci workflow for ENTRY’s head branch.
+: (fn &optional ENTRY)
+
+Dispatch the fix-ci workflow for /ENTRY/’s head branch.
 
 **** [[file:../magit-dash-pr.el::3795][magit-dash-pr-dashboard-open-dired]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-open-dired
 :END:
 
-Open Dired in the worktree for the pull request at point (or ENTRY). If the worktree does not exist yet, creates it first.
+: (fn &optional ENTRY)
+
+Open Dired in the worktree for the pull request at point (or /ENTRY/). If the worktree does not exist yet, creates it first.
 
 **** [[file:../magit-dash-pr.el::4179][magit-dash-pr-delete-worktree]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-delete-worktree
 :END:
 
-Safely remove the worktree at WT-PATH for REPO-DIR. Refuses to delete if WT-PATH contains uncommitted changes.  Also refuses, unless the user confirms (or RISKS-CONFIRMED is non-nil because the caller already asked), when [[#magit-dash-worktree-risks][~magit-dash-worktree-risks~]] reports unpublished commits (none when HEAD is PUSHED-OID) or ignored files that are not build output. Preserves the underlying branch until branch pruning.
+: (fn WT-PATH &optional REPO-DIR PUSHED-OID RISKS-CONFIRMED)
+
+Safely remove the worktree at /WT-PATH/ for /REPO-DIR/. Refuses to delete if /WT-PATH/ contains uncommitted changes.  Also refuses, unless the user confirms (or /RISKS-CONFIRMED/ is non-nil because the caller already asked), when [[#magit-dash-worktree-risks][~magit-dash-worktree-risks~]] reports unpublished commits (none when HEAD is /PUSHED-OID/) or ignored files that are not build output. Preserves the underlying branch until branch pruning.
 
 **** [[file:../magit-dash-pr.el::4308][magit-dash-pr-dashboard-create-worktree]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-create-worktree
 :END:
 
-Create a git worktree for the pull request at point (or ENTRY), or marked PRs. If PRs are marked in the dashboard and ENTRY is nil, creates worktrees for all marked PRs and clears marks. When SWITCH is non-nil, switches to the worktree’s magit status buffer.
+: (fn &optional ENTRY SWITCH)
+
+Create a git worktree for the pull request at point (or /ENTRY/), or marked PRs. If PRs are marked in the dashboard and /ENTRY/ is nil, creates worktrees for all marked PRs and clears marks. When /SWITCH/ is non-nil, switches to the worktree’s magit status buffer.
 
 **** [[file:../magit-dash-pr.el::4355][magit-dash-pr-dashboard-open-worktree]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-dashboard-open-worktree
 :END:
 
-Create and open a git worktree for the pull request at point (or ENTRY). If a worktree for this PR already exists, switches to its magit status buffer. Otherwise, fetches the remote PR branch into a local branch mirroring its remote name, creates the worktree directory, and opens its magit status buffer.
+: (fn &optional ENTRY)
+
+Create and open a git worktree for the pull request at point (or /ENTRY/). If a worktree for this PR already exists, switches to its magit status buffer. Otherwise, fetches the remote PR branch into a local branch mirroring its remote name, creates the worktree directory, and opens its magit status buffer.
 
 **** [[file:../magit-dash-pr.el::4366][magit-dash-pr-create-worktree]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-create-worktree
 :END:
 
-Create a git worktree for the pull request at point (or ENTRY), or marked PRs. If PRs are marked in the dashboard and ENTRY is nil, creates worktrees for all marked PRs and clears marks. When SWITCH is non-nil, switches to the worktree’s magit status buffer.
+: (fn &optional ENTRY SWITCH)
+
+Create a git worktree for the pull request at point (or /ENTRY/), or marked PRs. If PRs are marked in the dashboard and /ENTRY/ is nil, creates worktrees for all marked PRs and clears marks. When /SWITCH/ is non-nil, switches to the worktree’s magit status buffer.
 
 **** [[file:../magit-dash-pr.el::4383][magit-dash-pr-review-worktrees]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-review-worktrees
 :END:
 
-Review existing worktrees in REPO-DIR against GitHub pull requests. Prompts to rename worktrees that do not match the configured PR naming format, and prompts to delete worktrees for merged PRs.  A worktree is skipped when it has uncommitted changes, and deleted only after an explicit yes when it has unpublished commits or non-build ignored files (never without PROMPT-P). A worktree matches a PR only when its branch does too. Leaves branches intact until branch pruning. PROMPT-P specifies whether to prompt for actions (defaults to interactive). PRS can be an existing list of PR alists to avoid refetching. When MERGED-ONLY is non-nil, only checks and cleans worktrees for merged PRs. Returns a plist with :renamed, :deleted, :matching, and :skipped counts.
+: (fn &optional REPO-DIR PROMPT-P PRS MERGED-ONLY)
+
+Review existing worktrees in /REPO-DIR/ against GitHub pull requests. Prompts to rename worktrees that do not match the configured PR naming format, and prompts to delete worktrees for merged PRs.  A worktree is skipped when it has uncommitted changes, and deleted only after an explicit yes when it has unpublished commits or non-build ignored files (never without /PROMPT-P/). A worktree matches a PR only when its branch does too. Leaves branches intact until branch pruning. /PROMPT-P/ specifies whether to prompt for actions (defaults to interactive). /PRS/ can be an existing list of PR alists to avoid refetching. When /MERGED-ONLY/ is non-nil, only checks and cleans worktrees for merged PRs. Returns a plist with :renamed, :deleted, :matching, and :skipped counts.
 
 **** [[file:../magit-dash-pr.el::4485][magit-dash-pr-clean-merged-worktrees]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-clean-merged-worktrees
 :END:
 
-Delete worktrees for merged PRs in REPO-DIR when clean. Refuses to delete any worktree with uncommitted changes, and never deletes one with unpublished commits or non-build ignored files without PROMPT-P and an explicit yes.  Leaves local branches intact until branch pruning. PROMPT-P specifies whether to prompt before deleting each clean worktree.
+: (fn &optional REPO-DIR PROMPT-P)
+
+Delete worktrees for merged PRs in /REPO-DIR/ when clean. Refuses to delete any worktree with uncommitted changes, and never deletes one with unpublished commits or non-build ignored files without /PROMPT-P/ and an explicit yes.  Leaves local branches intact until branch pruning. /PROMPT-P/ specifies whether to prompt before deleting each clean worktree.
 
 **** [[file:../magit-dash-pr.el::4556][magit-dash-pr-create-all-worktrees]] :command:
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-create-all-worktrees
 :END:
 
-Plan worktrees for all of your open PRs in REPO-DIR. Without REPO-DIR, use the repository of the current PR dashboard.
+: (fn &optional REPO-DIR)
+
+Plan worktrees for all of your open PRs in /REPO-DIR/. Without /REPO-DIR/, use the repository of the current PR dashboard.
 
 **** [[file:../magit-dash-pr.el::4572][magit-dash-pr-dashboard-review-worktrees]] :command:
 :PROPERTIES:
@@ -2404,21 +2570,27 @@ Jump to a pull request dashboard view.
 :CUSTOM_ID: magit-dash-pr-attach-tracking
 :END:
 
-Return a copy of PR with a ~:tracking~ plist computed against the cache. The tracking plist holds ~:last-seen~, ~:previous-bucket~, ~:delta-type~ (~new~, ‘bucket-changed’, ‘ci-changed’, ‘threads-changed’ or ‘unchanged’), ~:delta-reason~, ~:action-summary~, ~:failing-checks~ (names), ~:threads-open~, ~:approvals~, ~:stack-parent~ and ~:ticket~. The cache is not modified; see [[#magit-dash-pr-commit-tracking][~magit-dash-pr-commit-tracking~]].
+: (fn PR)
+
+Return a copy of /PR/ with a ~:tracking~ plist computed against the cache. The tracking plist holds ~:last-seen~, ~:previous-bucket~, ~:delta-type~ (~new~, ‘bucket-changed’, ‘ci-changed’, ‘threads-changed’ or ‘unchanged’), ~:delta-reason~, ~:action-summary~, ~:failing-checks~ (names), ~:threads-open~, ~:approvals~, ~:stack-parent~ and ~:ticket~. The cache is not modified; see [[#magit-dash-pr-commit-tracking][~magit-dash-pr-commit-tracking~]].
 
 **** [[file:../magit-dash-pr.el::4789][magit-dash-pr-commit-tracking]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-commit-tracking
 :END:
 
-Record a snapshot of each PR in PRS in the tracking cache. Return PRS.  Call this after consuming [[#magit-dash-pr-attach-tracking][~magit-dash-pr-attach-tracking~]] deltas so the next collection compares against this state.
+: (fn PRS)
+
+Record a snapshot of each PR in /PRS/ in the tracking cache. Return /PRS/.  Call this after consuming [[#magit-dash-pr-attach-tracking][~magit-dash-pr-attach-tracking~]] deltas so the next collection compares against this state.
 
 **** [[file:../magit-dash-pr.el::4800][magit-dash-pr-tracking-fingerprint]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-pr-tracking-fingerprint
 :END:
 
-Return a stable md5 hex string over the volatile fields of PRS. Covers repo, number, bucket, state, failing checks, open threads and approvals, independent of the order of PRS.
+: (fn PRS)
+
+Return a stable md5 hex string over the volatile fields of /PRS/. Covers repo, number, bucket, state, failing checks, open threads and approvals, independent of the order of /PRS/.
 
 **** [[file:../magit-dash-gh-ci.el::32][magit-dash-max-concurrent-network-jobs]] :variable:
 :PROPERTIES:
@@ -2478,21 +2650,27 @@ Maximum extra pages of 100 checks to fetch when a commit has more than 100.
 :CUSTOM_ID: magit-dash-gh-ci-fetch-batch-graphql
 :END:
 
-Batch-fetch CI status for REPOS using a single GitHub GraphQL query. Calls ON-REPO-DONE with (REPO CI-STATUS) for each successfully parsed repo. Calls ON-DONE with the list of remaining unhandled repos (e.g. repos that could not be queried via GraphQL or whose queries failed). BUFFER is the originating dashboard, defaulting to the current buffer.
+: (fn REPOS ON-DONE &optional ON-REPO-DONE BUFFER)
+
+Batch-fetch CI status for /REPOS/ using a single GitHub GraphQL query. Calls /ON-REPO-DONE/ with (REPO CI-STATUS) for each successfully parsed repo. Calls /ON-DONE/ with the list of remaining unhandled repos (e.g. repos that could not be queried via GraphQL or whose queries failed). /BUFFER/ is the originating dashboard, defaulting to the current buffer.
 
 **** [[file:../magit-dash-gh-ci.el::509][magit-dash-gh-ci-fetch]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-ci-fetch
 :END:
 
-Fetch CI status for REPO asynchronously and call CALLBACK with the result. CALLBACK receives a CI status plist (see ~magit-dash-gh-ci--parse-runs~) or nil on error.  Does nothing when REPO does not have :include-ci set. Always queries the branch currently checked out at REPO’s path rather than a possibly-stale cached branch, so the CI status reflects what is actually checked out — important for worktrees, which are frequently switched to a different branch than their cached stats reflect. Caches the result as :ci-status in the shared magit-dash-gh cache.
+: (fn REPO CALLBACK)
+
+Fetch CI status for /REPO/ asynchronously and call /CALLBACK/ with the result. /CALLBACK/ receives a CI status plist (see ~magit-dash-gh-ci--parse-runs~) or nil on error.  Does nothing when /REPO/ does not have :include-ci set. Always queries the branch currently checked out at /REPO/’s path rather than a possibly-stale cached branch, so the CI status reflects what is actually checked out — important for worktrees, which are frequently switched to a different branch than their cached stats reflect. Caches the result as :ci-status in the shared magit-dash-gh cache.
 
 **** [[file:../magit-dash-gh-ci.el::558][magit-dash-gh-ci-fetch-batch]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-ci-fetch-batch
 :END:
 
-Fetch CI status for REPOS by GraphQL batching or ~gen-run-async~. Concurrency is bounded by [[#magit-dash-max-concurrent-ci-jobs][~magit-dash-max-concurrent-ci-jobs~]]. ARGS may contain an optional positional ON-DONE callback or keyword arguments: :on-done FUNCTION :on-repo-done FUNCTION :concurrency INTEGER :delay FLOAT :use-graphql BOOLEAN :buffer BUFFER Returns a cancellation handle.
+: (fn REPOS &rest ARGS)
+
+Fetch CI status for /REPOS/ by GraphQL batching or ~gen-run-async~. Concurrency is bounded by [[#magit-dash-max-concurrent-ci-jobs][~magit-dash-max-concurrent-ci-jobs~]]. /ARGS/ may contain an optional positional ON-DONE callback or keyword arguments: :on-done FUNCTION :on-repo-done FUNCTION :concurrency INTEGER :delay FLOAT :use-graphql BOOLEAN :buffer BUFFER Returns a cancellation handle.
 
 *** Public Commands
 
@@ -2501,7 +2679,9 @@ Fetch CI status for REPOS by GraphQL batching or ~gen-run-async~. Concurrency is
 :CUSTOM_ID: magit-dash-gh-ci-open-last-run
 :END:
 
-Open the URL of the most recent CI run for REPO in the browser. Does nothing when no CI status is cached for REPO.
+: (fn REPO)
+
+Open the URL of the most recent CI run for /REPO/ in the browser. Does nothing when no CI status is cached for /REPO/.
 
 *** Fix-Ci Prompt Dispatch
 
@@ -2510,7 +2690,9 @@ Open the URL of the most recent CI run for REPO in the browser. Does nothing whe
 :CUSTOM_ID: magit-dash-ci-dispatch-fix-operation
 :END:
 
-Dispatch the ‘fix-ci’ prompt library workflow for REPO. Invokes workflow dispatch with ~:repo~ set to REPO’s OWNER/NAME slug, and passes cached failing ~:run-id~ if available.
+: (fn REPO)
+
+Dispatch the ‘fix-ci’ prompt library workflow for /REPO/. Invokes workflow dispatch with ~:repo~ set to /REPO/’s OWNER/NAME slug, and passes cached failing ~:run-id~ if available.
 
 *** Synchronous Ci Failure And Log Fetch For Mcp And Workflows
 
@@ -2519,21 +2701,27 @@ Dispatch the ‘fix-ci’ prompt library workflow for REPO. Invokes workflow dis
 :CUSTOM_ID: magit-dash-gh-ci-tail-log
 :END:
 
-Return the last TAIL-LINES of LOG-TEXT (capped at 200, default 100).
+: (fn LOG-TEXT &optional TAIL-LINES)
+
+Return the last /TAIL-LINES/ of /LOG-TEXT/ (capped at 200, default 100).
 
 **** [[file:../magit-dash-gh-ci.el::697][magit-dash-gh-ci-fetch-run-log]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-ci-fetch-run-log
 :END:
 
-Fetch the failed-step log for RUN-ID in SLUG synchronously. Returns the tail of the log up to TAIL-LINES (capped at 200).
+: (fn SLUG RUN-ID &optional TAIL-LINES DIR)
+
+Fetch the failed-step log for /RUN-ID/ in /SLUG/ synchronously. Returns the tail of the log up to /TAIL-LINES/ (capped at 200).
 
 **** [[file:../magit-dash-gh-ci.el::710][magit-dash-gh-ci-pr-failures]]
 :PROPERTIES:
 :CUSTOM_ID: magit-dash-gh-ci-pr-failures
 :END:
 
-Fetch failing checks and failed-step log tail for PR NUMBER in SLUG. Returns a plist with :repo :number :untrusted :failing_checks :run_id :log_tail :log_lines.
+: (fn SLUG NUMBER &optional TAIL-LINES DIR)
+
+Fetch failing checks and failed-step log tail for PR /NUMBER/ in /SLUG/. Returns a plist with :repo :number :untrusted :failing_checks :run_id :log_tail :log_lines.
 
 *** Strict Exact-Revision Ci Observation And Policy
 
@@ -2549,7 +2737,9 @@ Alist mapping repository slug ("owner/repo") to strict CI policy plists. Each va
 :CUSTOM_ID: magit-dash-gh-ci-resolve-policy
 :END:
 
-Resolve strict CI policy plist for REPO-SLUG with optional OVERRIDE. Returns (:policy SYM :checks LIST :policy-source STR :best-effort BOOL :discovery-deadline INT).
+: (fn REPO-SLUG &optional OVERRIDE)
+
+Resolve strict CI policy plist for /REPO-SLUG/ with optional /OVERRIDE/. Returns (:policy SYM :checks LIST :policy-source STR :best-effort BOOL :discovery-deadline INT).
 
 **** [[file:../magit-dash-gh-ci.el::891][magit-dash-gh-ci-evaluate-strict-observation]]
 :PROPERTIES:
@@ -3013,7 +3203,9 @@ Every firing is subject to the global guards: - [[#magit-dash-network-check-func
 :CUSTOM_ID: magit-dash-cancel-sync-timer
 :END:
 
-Cancel the sync timer registered under NAME, if any.
+: (fn NAME)
+
+Cancel the sync timer registered under /NAME/, if any.
 
 **** [[file:../magit-dash-timer.el::126][magit-dash-cancel-all-sync-timers]] :command:
 :PROPERTIES:
