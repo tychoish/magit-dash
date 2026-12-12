@@ -1395,14 +1395,14 @@ without real git repos or a live dashboard buffer."
 ;;;; magit-dash-pr-dashboard--build-args
 
 (ert-deftest magit-dash/pr-build-args-default ()
-  "Default filters aggregate all open PRs without author filtering."
-  (let ((filters (list :state "open" :author nil :repo nil :org nil)))
+  "Default filters bound discovery to authored PRs."
+  (let ((filters (list :state "open" :author "@me" :repo nil :org nil)))
     (let ((args (magit-dash-pr-dashboard--build-args filters)))
       (should (equal "search" (nth 0 args)))
       (should (equal "prs" (nth 1 args)))
       (should (member "--state" args))
       (should (member "open" args))
-      (should-not (member "--author" args)))))
+      (should (member "--author" args)))))
 
 (ert-deftest magit-dash/pr-build-args-with-author ()
   "Explicit author filter adds --author to the search command."
@@ -1430,13 +1430,13 @@ without real git repos or a live dashboard buffer."
 
 (ert-deftest magit-dash/pr-build-args-state-closed ()
   "State \"closed\" is passed through for both search and per-repo modes."
-  (let ((filters (list :state "closed" :author nil :repo nil :org nil)))
+  (let ((filters (list :state "closed" :author "@me" :repo nil :org nil)))
     (let ((args (magit-dash-pr-dashboard--build-args filters)))
       (should (member "closed" args)))))
 
 (ert-deftest magit-dash/pr-build-args-state-unknown ()
   "Unknown state falls back to \"open\" in search mode."
-  (let ((filters (list :state "merged" :author nil :repo nil :org nil)))
+  (let ((filters (list :state "merged" :author "@me" :repo nil :org nil)))
     (let ((args (magit-dash-pr-dashboard--build-args filters)))
       (should (equal "search" (nth 0 args)))
       (should (member "open" args))
@@ -1444,7 +1444,7 @@ without real git repos or a live dashboard buffer."
 
 (ert-deftest magit-dash/pr-build-args-no-author ()
   "Nil :author omits --author from the command."
-  (let ((filters (list :state "open" :author nil :repo nil :org nil)))
+  (let ((filters (list :state "open" :author nil :repo nil :org "owner")))
     (let ((args (magit-dash-pr-dashboard--build-args filters)))
       (should-not (member "--author" args)))))
 

@@ -307,9 +307,8 @@
                          nil '((reviewDecision . "REVIEW_REQUIRED")))))))
 
 (ert-deftest magit-dash-pr-dashboard-status-collect-fills-missing-rows ()
-  "After author batch completes, missing rows are fetched individually to populate Appr/Thr."
-  (let ((fetched nil)
-        batch-done)
+  "Only visible rows with missing status are fetched individually."
+  (let ((fetched nil))
     (cl-letf (((symbol-function 'magit-dash-pr-status-collect-all-async)
                (lambda (on-done &rest _) (setq batch-done on-done) #'ignore))
               ((symbol-function 'magit-dash-pr-dashboard--refresh-status)
@@ -323,7 +322,6 @@
                     (magit-dash-pr-dashboard--build-entry '((number . 2)) "o/r")))
         (magit-dash-pr-dashboard--set-status "o/r" 1 '(:approvals 1 :required 1))
         (magit-dash-pr-dashboard--collect-statuses (current-buffer) "/d")
-        (funcall batch-done nil)
         (should (equal '(("o/r" . 2)) fetched))))))
 
 (provide 'test-magit-dash-pr-dashboard-status)

@@ -29,6 +29,11 @@
 (require 'tabulated-list)
 (require 'transient)
 (require 'savehist)
+(require 'annotated-completing-read)
+(require 'dashux)
+(require 'gen)
+
+(defvar magit-dash-pr-refresh-max-processes)
 
 (require 'magit-dash-gh)
 (require 'magit-dash-pr-cache)
@@ -61,6 +66,7 @@
 (declare-function magit-dash-repo-name "magit-dash")
 (declare-function magit-dash-repo-repo "magit-dash")
 (declare-function magit-dash-repo-upstream-repo "magit-dash")
+(declare-function magit-dash-repo-tags "magit-dash")
 (declare-function magit-dash-repo-gh-account "magit-dash")
 (declare-function magit-dash-repo-gh-host "magit-dash")
 (declare-function magit-dash-repo-pr "magit-dash")
@@ -514,6 +520,16 @@ Keys: :state (\"open\"/\"closed\"), :author, :repo (OWNER/NAME), :org,
 :pending-reviews (integer or comparator string like \"0\", \">=1\", \"2+\"),
 :conflicts (non-nil for conflicting PRs).")
 
+(defcustom magit-dash-pr-default-scope '(:type me)
+  "Default bounded pull request discovery scope."
+  :type 'sexp
+  :group 'magit-dash)
+
+(defcustom magit-dash-pr-repo-sets nil
+  "Named repository sets: (NAME . REPOSITORIES) or (NAME . TAG)."
+  :type '(alist :key-type string :value-type sexp)
+  :group 'magit-dash)
+
 (defcustom magit-dash-pr-saved-filters nil
   "Alist of (NAME . FILTER-PLIST) saved filter presets for the PR dashboard.
 Each FILTER-PLIST uses the same keys as `magit-dash-pr-dashboard--filters'
@@ -740,6 +756,11 @@ Uses active columns.  WIDTH is available window width; when nil,
   "c" #'magit-dash-pr-dashboard-clone-view
   "v" #'magit-dash-pr-dashboard-diff-review)
 
+(defvar-keymap magit-dash-pr-dashboard-toggle-map
+  :doc "Display toggles under t in the PR dashboard."
+  "c" #'magit-dash-pr-toggle-column
+  "o" #'magit-dash-pr-toggle-org)
+
 (defvar-keymap magit-dash-pr-dashboard-filter-map
   :doc "Filter keys, mounted on `f' in `magit-dash-pr-dashboard-mode-map'."
   "f" #'magit-dash-pr-dashboard-set-filter
@@ -762,7 +783,8 @@ Uses active columns.  WIDTH is available window width; when nil,
     (keymap-set m "b"   #'magit-dash-pr-dashboard-open-browser)
     (keymap-set m "c"   (cons "review" magit-dash-pr-dashboard-review-map))
     (keymap-set m "m"   (cons "mark" magit-dash-pr-dashboard-mark-map))
-    (keymap-set m "v"   (cons "view" magit-dash-pr-dashboard-view-map))
+    (keymap-set m "v"   (cons "views" dashux-map))
+    (keymap-set m "t"   (cons "toggles" magit-dash-pr-dashboard-toggle-map))
     (keymap-set m "f"   (cons "filter" magit-dash-pr-dashboard-filter-map))
     (keymap-set m "w"   #'magit-dash-pr-dashboard-open-worktree)
     (keymap-set m "a"   #'magit-dash-pr-dashboard-create-all-worktrees)
@@ -794,18 +816,24 @@ Uses active columns.  WIDTH is available window width; when nil,
 
 (define-derived-mode magit-dash-pr-dashboard-mode tabulated-list-mode "PRs"
   "Major mode for the pull request dashboard."
+  (setq-local magit-dash-pr-dashboard--filters
+              (magit-dash-pr--scope-filters magit-dash-pr-default-scope))
+  (setq-local magit-dash-pr-columns (copy-tree magit-dash-pr-columns))
+  (setq-local magit-dash-pr-show-org magit-dash-pr-show-org)
+  (setq-local magit-dash-pr-dashboard--reviewed-heads
+              (make-hash-table :test #'equal))
   (setq tabulated-list-format (magit-dash-pr-dashboard--build-format))
   (setq tabulated-list-sort-key nil)
   (setq-local mode-line-process " [a: create all worktrees, ?: menu]")
   (tabulated-list-init-header)
-  (setq-local magit-dash-pr-dashboard--filters
-              (list :state "open" :author nil :repo nil :org nil))
   (setq-local magit-dash-pr-dashboard--all-entries nil)
   (setq-local magit-dash-pr-dashboard--marked-entries nil)
   (setq-local magit-dash-pr-dashboard--parent-directory default-directory)
   (add-hook 'kill-buffer-hook #'magit-dash-pr-dashboard--cancel-status-collection nil t)
   (add-hook 'post-command-hook #'magit-dash-pr-dashboard--update-directory nil t)
-  (magit-dash-pr-dashboard--setup-code-review-keys))
+  (magit-dash-pr-dashboard--setup-code-review-keys)
+  (magit-dash-pr--migrate-views)
+  (dashux-mode 1))
 
 (defun magit-dash-pr--parse-status-rollup (rollup)
   "Calculate overall CI state from GitHub ROLLUP check runs or contexts.
@@ -1391,6 +1419,137 @@ shown.  The help text spells out both numbers."
                                      "reviews unknown")
                                    comments))))
 
+(defun magit-dash-pr--scope-filters (scope)
+  "Translate bounded SCOPE to discovery filters."
+  (let ((state (or (plist-get scope :state) "open")))
+  (pcase (plist-get scope :type)
+    ('me (list :state state :author (or (plist-get scope :value) "@me")))
+    ('me-reviews (list :state state :review-requested (or (plist-get scope :value) "@me")))
+    ('repo (let ((repo (plist-get scope :value)))
+             (unless (and (stringp repo) (string-match-p "\\`[^/ ]+/[^/ ]+\\'" repo))
+               (user-error "Invalid repository scope: %S" repo))
+             (list :state state :repo repo)))
+    ('org (let ((owner (plist-get scope :value)))
+            (unless (and (stringp owner) (not (string-empty-p (string-trim owner))))
+              (user-error "Owner scope is empty"))
+            (list :state state :org owner)))
+    ('repo-set
+     (let ((repos (plist-get scope :repos)))
+       (unless (and (consp repos)
+                    (seq-every-p (lambda (repo)
+                                   (and (stringp repo)
+                                        (string-match-p "\\`[^/ ]+/[^/ ]+\\'" repo)))
+                                 repos))
+         (user-error "Repository set must contain valid OWNER/NAME repositories"))
+       (list :state state :repos (seq-uniq repos))))
+    (_ (user-error "Unknown bounded PR scope: %S" scope)))))
+
+(defun magit-dash-pr--scope-label (scope)
+  "Return a short display label for bounded SCOPE."
+  (pcase (plist-get scope :type)
+    ('me (or (plist-get scope :value) "@me"))
+    ('me-reviews (concat (or (plist-get scope :value) "@me") ":reviews"))
+    ('repo (plist-get scope :value))
+    ('org (concat "owner:" (plist-get scope :value)))
+    ('repo-set (or (plist-get scope :name)
+                   (format "%d repos" (length (plist-get scope :repos)))))))
+
+(defun magit-dash-pr--read-scope (&optional kind)
+  "Read bounded scope KIND, or prompt for its type."
+  (let* ((kind (or kind (annotated-completing-read
+                        '(("@me" . "Authored PRs") ("@me:reviews" . "Requested reviews")
+                          ("this-repo" . "One repository") ("this-org" . "One owner")
+                          ("repo-set" . "Configured set, tag, or selected repositories"))
+                        :prompt "PR scope: " :require-match t)))
+         (repos (when (boundp 'magit-dash-repo-list)
+                  (thread-last magit-dash-repo-list
+                    (seq-map #'magit-dash-repo-upstream-repo)
+                    (seq-filter #'identity)
+                    seq-uniq)))
+         (context (ignore-errors (magit-dash-pr-dashboard--current-repo-slug))))
+    (pcase kind
+      ("@me" '(:type me))
+      ("@me:reviews" '(:type me-reviews))
+      ("this-repo"
+       (list :type 'repo :value
+             (or context
+                 (annotated-completing-read (seq-map #'list repos)
+                                            :prompt "Repository: " :require-match t))))
+      ("this-org"
+       (list :type 'org :value
+             (or (car (split-string (or context "") "/" t))
+                 (annotated-completing-read
+                  (thread-last repos
+                    (seq-map (lambda (repo) (car (split-string repo "/"))))
+                    seq-uniq (seq-map #'list))
+                  :prompt "Owner: " :require-match t))))
+      ("repo-set"
+       (let* ((tags (when (boundp 'magit-dash-repo-list)
+                      (thread-last magit-dash-repo-list
+                        (seq-mapcat #'magit-dash-repo-tags) seq-uniq)))
+              (choice (annotated-completing-read
+                       (append '(("select" . "Select repositories"))
+                               (seq-map (lambda (entry) (cons (car entry) "configured set"))
+                                        magit-dash-pr-repo-sets)
+                               (seq-map (lambda (tag) (cons (format "tag:%s" tag) "repository tag"))
+                                        tags))
+                       :prompt "Repository set: " :require-match t))
+              (preset (cdr (assoc choice magit-dash-pr-repo-sets)))
+              (tag (if (string-prefix-p "tag:" choice) (substring choice 4)
+                     (when (stringp preset) preset)))
+              (selected
+               (cond
+                (tag (thread-last magit-dash-repo-list
+                       (seq-filter (lambda (repo)
+                                     (member (if (stringp tag) (intern tag) tag)
+                                             (magit-dash-repo-tags repo))))
+                       (seq-map #'magit-dash-repo-upstream-repo)
+                       (seq-filter #'identity)))
+                (preset preset)
+                (t (annotated-completing-read (seq-map #'list repos)
+                                              :prompt "Repositories: " :require-match t
+                                              :multiple t)))))
+         (let ((scope (list :type 'repo-set :name choice :repos selected)))
+           (magit-dash-pr--scope-filters scope)
+           scope)))
+      (_ (user-error "Unknown PR scope: %s" kind)))))
+
+(defun magit-dash-pr--discover-scoped (filters args dir success)
+  "Discover bounded FILTERS with ARGS in DIR and call SUCCESS with JSON.
+Repository sets run one authenticated `gh pr list' per repository."
+  (if (not (plist-get filters :repos))
+      (magit-dash-gh--run-process args dir success)
+    (magit-dash-pr--scope-filters (list :type 'repo-set :repos (plist-get filters :repos)))
+    (let ((rows nil)
+          (failed nil)
+          (limit magit-dash-pr-dashboard--limit))
+      (gen-run-async
+       (lambda (repo done)
+         (magit-dash-gh--run-process
+          (magit-dash-pr-dashboard--build-args
+           (plist-put (copy-sequence filters) :repo repo) limit)
+          (or (magit-dash-pr-dashboard--find-local-path repo) dir)
+          (lambda (output)
+            (unwind-protect
+                (condition-case failure
+                    (seq-do (lambda (pr)
+                              (push (cons (cons 'repository (list (cons 'nameWithOwner repo))) pr)
+                                    rows))
+                            (json-parse-string output :object-type 'alist :array-type 'list
+                                               :null-object nil :false-object nil))
+                  (error (setq failed t)
+                         (message "PR set discovery failed for %s: %s" repo
+                                  (error-message-string failure))))
+              (funcall done)))
+          (lambda (output _code)
+            (setq failed t)
+            (message "PR set discovery failed for %s: %s" repo output)
+            (funcall done))))
+       (plist-get filters :repos)
+       :concurrency (max 1 (or (bound-and-true-p magit-dash-max-concurrent-ci-jobs) 4))
+       :on-done (lambda ()
+                  (unless failed (funcall success (json-encode (vconcat rows)))))))))
+
 (defun magit-dash-pr-dashboard--build-args (filters &optional limit)
   "Return a gh args list for fetching PRs matching FILTERS plist.
 When :repo is set, uses `gh pr list -R REPO' (includes CI status).
@@ -1402,6 +1561,12 @@ LIMIT defaults to `magit-dash-pr-fetch-limit'."
          (author (plist-get filters :author))
          (org (plist-get filters :org))
          (review-requested (plist-get filters :review-requested)))
+    (unless (seq-some (lambda (value)
+                        (and (stringp value) (not (string-empty-p (string-trim value)))))
+                      (list repo author org
+                            (unless (member review-requested '("any" "none"))
+                              review-requested)))
+      (error "PR discovery requires an author, reviewer, repository, or owner scope"))
     (if repo
         (append
          (list "pr" "list" "-R" repo "--state" state
@@ -1673,9 +1838,12 @@ Evaluates `:conflicts', `--hide-failing', `:ci', `:review', `:stack',
   "Return ENTRIES matching client-side predicates in FILTERS.
 FILTERS defaults to `magit-dash-pr-dashboard--filters'."
   (let ((active (or filters magit-dash-pr-dashboard--filters)))
-    (seq-filter (lambda (entry)
-                  (magit-dash-pr-dashboard--entry-matches-filter-p entry active))
-                entries)))
+    (let ((visible (seq-filter (lambda (entry)
+                                 (magit-dash-pr-dashboard--entry-matches-filter-p entry active))
+                               entries)))
+      (if (and dashux-mode dashux--current)
+          (dashux-filter-items (dashux-backend-for-mode) dashux--current visible)
+        visible))))
 
 (defun magit-dash-pr-dashboard--string-or-empty (value)
   "Return VALUE when it is a string, else the empty string."
@@ -1812,10 +1980,17 @@ with a message and never signals."
 (defvar magit-dash-pr-dashboard--author-login nil
   "Optional override login used to resolve \"@me\" author filters.")
 
+(defvar magit-dash-pr--cached-login-only nil
+  "Non-nil prevents local filter evaluation from initiating login discovery.")
+
 (defun magit-dash-pr-dashboard--resolve-me-login (repo)
   "Return the gh login for \"@me\" in REPO (owner/name slug), or nil."
-  (or (magit-dash-pr--account-login
-       (or (magit-dash-pr-dashboard--find-local-path repo) repo))
+  (or (if magit-dash-pr--cached-login-only
+          (let* ((host (or (map-elt magit-dash-pr--repo-hosts repo) "github.com"))
+                 (login (map-elt magit-dash-pr--account-logins (cons :default host))))
+            (when (stringp login) login))
+        (magit-dash-pr--account-login
+         (or (magit-dash-pr-dashboard--find-local-path repo) repo)))
       (when (and (stringp repo) (bound-and-true-p magit-dash-repo-list))
         (let ((down (downcase repo)))
           (seq-some
@@ -2018,19 +2193,18 @@ OUTPUT is `gh pr list' JSON."
                     (magit-dash-pr-dashboard--apply-filters new-entries filters))
               (magit-dash-pr-dashboard--rebuild-entries))))))))
 
-(defun magit-dash-pr-dashboard--enrich-ci (buf state dir)
+(defun magit-dash-pr-dashboard--enrich-ci (buf state dir &optional entries)
   "Fetch CI status and PR metadata per repo and merge it into BUF's rows for STATE.
 Uses `gen-run-async'.  Used for aggregate (cross-repo) views, whose
 listing endpoint does not return `statusCheckRollup' or `mergedAt'.  DIR is the
-working directory for `gh'."
+working directory for `gh'.  ENTRIES optionally restricts the visible rows."
   (when (buffer-live-p buf)
     (let* ((gh-state (if (equal state "closed") "all" state))
            (repos (delete-dups
                    (with-current-buffer buf
                      (seq-remove #'null
                                  (seq-map (lambda (entry) (plist-get (car entry) :repo))
-                                          (or magit-dash-pr-dashboard--all-entries
-                                              tabulated-list-entries))))))
+                                          (or entries tabulated-list-entries))))))
            (fetch-limit (number-to-string
                          (max 200 (or (buffer-local-value 'magit-dash-pr-dashboard--limit buf)
                                       magit-dash-pr-fetch-limit))))
@@ -2210,9 +2384,9 @@ match are left blank."
         (when changed
           (magit-dash-pr-dashboard--rebuild-keys changed))))))
 
-(defun magit-dash-pr-dashboard--collect-missing-statuses (buf dir cancelled-p)
+(defun magit-dash-pr-dashboard--collect-missing-statuses (buf dir cancelled-p &optional entries)
   "Fetch review status for rows in BUF that still lack one, using DIR.
-CANCELLED-P is a zero-arg predicate; stops launching tasks once non-nil."
+CANCELLED-P stops new tasks when non-nil.  ENTRIES restricts the visible rows."
   (when (and (buffer-live-p buf) (not (funcall cancelled-p)))
     (let ((missing
            (with-current-buffer buf
@@ -2224,8 +2398,7 @@ CANCELLED-P is a zero-arg predicate; stops launching tasks once non-nil."
                        (not (magit-dash-pr-dashboard--meaningful-status-p
                              (magit-dash-pr-dashboard--status
                               (plist-get id :repo) (plist-get id :number)))))))
-              (or magit-dash-pr-dashboard--all-entries
-                  tabulated-list-entries)))))
+              (or entries tabulated-list-entries)))))
       (when missing
         (magit-dash-pr--run-limited
          (seq-map
@@ -2240,34 +2413,18 @@ CANCELLED-P is a zero-arg predicate; stops launching tasks once non-nil."
           missing)
          magit-dash-pr-refresh-max-processes)))))
 
-(defun magit-dash-pr-dashboard--collect-statuses (buf dir)
+(defun magit-dash-pr-dashboard--collect-statuses (buf dir &optional entries)
   "Collect review status for open PRs into BUF's rows.
-Runs the author batch first, then fills any remaining displayed rows
-(such as other authors' PRs) via `magit-dash-pr-status-fetch-one'.
+Only visible ENTRIES are fetched via `magit-dash-pr-status-fetch-one' using DIR.
 Cancels any collection still running for BUF."
   (require 'magit-dash-pr-status)
   (with-current-buffer buf
     (magit-dash-pr-dashboard--cancel-status-collection)
-    (let* ((cancelled nil)
-           (cancel-batch
-            (magit-dash-pr-status-collect-all-async
-             (lambda (prs)
-               (unless cancelled
-                 (magit-dash-pr-dashboard--fill-statuses buf prs)
-                 (magit-dash-pr-dashboard--collect-missing-statuses
-                  buf dir (lambda () cancelled))))
-             (lambda (err)
-               (message "magit-gh: review status unavailable: %s" err))
-             dir
-             #'ignore
-             (lambda (prs _notes _pending)
-               (unless cancelled
-                 (magit-dash-pr-dashboard--fill-statuses buf prs))))))
+    (let ((cancelled nil))
       (setq magit-dash-pr-dashboard--status-cancel
-            (lambda ()
-              (setq cancelled t)
-              (when (functionp cancel-batch)
-                (funcall cancel-batch)))))))
+            (lambda () (setq cancelled t)))
+      (magit-dash-pr-dashboard--collect-missing-statuses
+       buf dir (lambda () cancelled) entries))))
 
 (defun magit-dash-pr-dashboard--refresh-status (buf key pr dir &optional done)
   "Fetch the status of KEY (REPO . NUMBER) for BUF and store it with PR.
@@ -2362,6 +2519,16 @@ discovery query runs and no other row changes."
      magit-dash-pr-refresh-max-processes)))
 
 (defun magit-dash-pr-dashboard-refresh ()
+  "Refresh visible PRs in a filtered view, or discover the current bounded scope."
+  (interactive)
+  (if (and (derived-mode-p 'magit-dash-pr-dashboard-mode) dashux-mode
+           dashux--current (dashux-state-clauses dashux--current)
+           magit-dash-pr-dashboard--all-entries)
+      (when tabulated-list-entries
+        (magit-dash-pr-dashboard-refresh-entries (seq-map #'car tabulated-list-entries)))
+    (magit-dash-pr-dashboard--refresh-scoped)))
+
+(defun magit-dash-pr-dashboard--refresh-scoped ()
   "Fetch PRs matching current filters and repopulate the PR table.
 When invoked outside `magit-dash-pr-dashboard-mode', safely redirects
 to the PR dashboard buffer if live, preventing accidental corruption of
@@ -2387,8 +2554,9 @@ other buffers."
                   (map-delete magit-dash-pr-dashboard--comparisons key)))
               magit-dash-pr-dashboard--comparisons))
     (let* ((filters magit-dash-pr-dashboard--filters)
-           (args (magit-dash-pr-dashboard--build-args
-                  filters magit-dash-pr-dashboard--limit))
+           (args (unless (plist-get filters :repos)
+                   (magit-dash-pr-dashboard--build-args
+                    filters magit-dash-pr-dashboard--limit)))
            (buf (current-buffer))
            (dir (or (ignore-errors (magit-dash-gh--repo-dir))
                     (expand-file-name "~"))))
@@ -2403,8 +2571,8 @@ other buffers."
           (magit-dash-pr-dashboard--print)))
       (magit-dash-pr--prime-account-logins)
       (message "magit-gh: fetching PRs...")
-      (magit-dash-gh--run-process
-       args dir
+      (magit-dash-pr--discover-scoped
+       filters args dir
        (lambda (output)
          (cond
           ((not (string-prefix-p "[" (string-trim output)))
@@ -2663,12 +2831,27 @@ the active repository or organization.  Empty input clears `:author'."
   (let* ((current magit-dash-pr-dashboard--filters)
          (chosen (string-trim (or author (magit-dash-pr-dashboard--read-author current))))
          (new-val (unless (string-empty-p chosen) chosen)))
+    (if dashux-mode
+        (if new-val
+            (dashux-add-clause (list 'author '+ new-val))
+          (let ((state (dashux--snapshot)))
+            (setf (dashux-state-clauses state)
+                  (seq-remove (lambda (clause) (eq 'author (car clause)))
+                              (dashux-state-clauses state)))
+            (dashux--commit-state state)))
     (setq magit-dash-pr-dashboard--filters
           (plist-put (copy-sequence current) :author new-val))
     (magit-dash-pr-dashboard--update-mode-line)
-    (magit-dash-pr-dashboard-refresh)))
+    (magit-dash-pr-dashboard-refresh))))
 
 (defun magit-dash-pr-dashboard-set-filter ()
+  "Choose a composable filter for this PR dashboard."
+  (interactive)
+  (if dashux-mode
+      (dashux-filter)
+    (magit-dash-pr-dashboard--set-legacy-filter)))
+
+(defun magit-dash-pr-dashboard--set-legacy-filter ()
   "Interactively set or clear one PR dashboard filter dimension.
 Client-side dimensions (`:review', `:stack', `:ci', `:pending-reviews')
 re-filter cached rows immediately without re-querying GitHub."
@@ -2733,16 +2916,12 @@ Signals `user-error' when no saved filters exist."
   (unless magit-dash-pr-saved-filters
     (user-error "No saved PR filters"))
   (let ((names (seq-map #'car magit-dash-pr-saved-filters)))
-    (if (fboundp 'acr-completing-read)
-        (acr-completing-read
-         prompt
-         names
-         :annotation-fn (lambda (name)
-                          (concat "  "
-                                  (magit-dash-pr-dashboard--format-filters
-                                   (alist-get name magit-dash-pr-saved-filters nil nil #'equal))))
-         :history 'magit-dash-pr-saved-filter-history)
-      (completing-read prompt names nil t nil 'magit-dash-pr-saved-filter-history))))
+    (annotated-completing-read
+     (seq-map (lambda (name)
+                (cons name (magit-dash-pr-dashboard--format-filters
+                            (alist-get name magit-dash-pr-saved-filters nil nil #'equal))))
+              names)
+     :prompt prompt :require-match t :history 'magit-dash-pr-saved-filter-history)))
 
 (defun magit-dash-pr-dashboard-save-filter (&optional name)
   "Save the current PR dashboard filters under NAME.
@@ -2773,13 +2952,21 @@ Restores both `magit-dash-pr-dashboard--filters' and `--hide-failing'."
          (entry (assoc chosen magit-dash-pr-saved-filters)))
     (unless entry
       (user-error "No saved PR filter named %S" chosen))
-    (let* ((saved (copy-sequence (cdr entry)))
+    (if (bound-and-true-p dashux-mode)
+        (progn
+          (magit-dash-pr--migrate-views)
+          (dashux-jump
+           (seq-find (lambda (record)
+                       (and (eq 'magit-dash-pr (dashux-record-mode record))
+                            (equal chosen (dashux-record-name record))))
+                     dashux-saved-views)))
+      (let* ((saved (copy-sequence (cdr entry)))
            (hide-failing (and (plist-get saved :hide-failing) t)))
       (setq saved (plist-put saved :hide-failing nil))
       (setq magit-dash-pr-dashboard--filters saved)
       (setq magit-dash-pr-dashboard--hide-failing hide-failing)
       (magit-dash-pr-dashboard--update-mode-line)
-      (magit-dash-pr-dashboard-refresh))))
+        (magit-dash-pr-dashboard-refresh)))))
 
 (defun magit-dash-pr-dashboard-delete-saved-filter (&optional name)
   "Remove saved PR dashboard filter NAME from `magit-dash-pr-saved-filters'."
@@ -2810,7 +2997,10 @@ Supports built-in presets (`all', `my-prs', `needs-review', `author',
                    magit-dash-pr-saved-filters))
          (candidates
           (append
-           '(("all" . "All open PRs (aggregated across tracked repos)")
+           '(("@me" . "Authored by me (@me)")
+             ("this-repo" . "Current or selected repository")
+             ("this-org" . "Current or selected owner")
+             ("repo-set" . "A bounded repository set")
              ("my-prs" . "Authored by me (@me)")
              ("needs-review" . "Review requested (@me)")
              ("author" . "Filtered by author username…")
@@ -2819,17 +3009,9 @@ Supports built-in presets (`all', `my-prs', `needs-review', `author',
              ("closed" . "Closed / Merged pull requests"))
            saved-candidates))
          (choice (or view-key
-                     (if (fboundp 'acr-completing-read)
-                         (acr-completing-read
-                          prompt
-                          (seq-map #'car candidates)
-                          :annotation-fn (lambda (k)
-                                           (concat "  " (alist-get k candidates nil nil #'equal)))
-                          :history 'magit-dash-pr-view-history)
-                       (completing-read
-                        prompt
-                        (seq-map (lambda (c) (format "%-14s %s" (car c) (cdr c))) candidates)
-                        nil t))))
+                     (annotated-completing-read candidates :prompt prompt
+                                                :require-match t
+                                                :history 'magit-dash-pr-view-history)))
          (key (cond
                ((assoc choice magit-dash-pr-saved-filters) choice)
                ((string-match "\\`\\([^ ]+\\)" choice) (match-string 1 choice))
@@ -2837,9 +3019,11 @@ Supports built-in presets (`all', `my-prs', `needs-review', `author',
     (if-let* ((saved (assoc key magit-dash-pr-saved-filters)))
         (cons (copy-sequence (cdr saved)) key)
       (pcase key
-        ("all"
-         (cons (list :state "open" :author nil :repo nil :org nil) nil))
-        ("my-prs"
+        ((or "this-repo" "this-org" "repo-set")
+         (let ((scope (magit-dash-pr--read-scope key)))
+           (cons (magit-dash-pr--scope-filters scope)
+                 (magit-dash-pr--scope-label scope))))
+        ((or "@me" "my-prs")
          (cons (list :state "open" :author "@me" :repo nil :org nil) "my-prs"))
         ("needs-review"
          (cons (list :state "open" :author nil :repo nil :org nil :review-requested "@me")
@@ -2863,10 +3047,10 @@ Supports built-in presets (`all', `my-prs', `needs-review', `author',
            (cons (list :state "open" :author nil :repo selected :org nil)
                  (concat "repo:" selected))))
         ("conflicts"
-         (cons (list :state "open" :conflicts t :author nil :repo nil :org nil)
+         (cons (list :state "open" :conflicts t :author "@me" :repo nil :org nil)
                "conflicts"))
         ("closed"
-         (cons (list :state "closed" :author nil :repo nil :org nil)
+         (cons (list :state "closed" :author "@me" :repo nil :org nil)
                "closed"))
         (_ (user-error "Unknown PR view: %S" key))))))
 
@@ -2899,13 +3083,17 @@ buries the buffer."
 (defun magit-dash-pr-dashboard-toggle-hide-failing ()
   "Toggle hiding of pull requests whose CI is failing, then refresh."
   (interactive)
-  (setq magit-dash-pr-dashboard--hide-failing
+  (if dashux-mode
+      (if (member '(ci - "failing") (dashux-state-clauses dashux--current))
+          (dashux--commit-state (dashux-remove-clause (dashux--snapshot) '(ci - "failing")))
+        (dashux-add-clause '(ci - "failing")))
+    (setq magit-dash-pr-dashboard--hide-failing
         (not magit-dash-pr-dashboard--hide-failing))
   (message "PR dashboard: failing CI %s"
            (if magit-dash-pr-dashboard--hide-failing "hidden" "shown"))
   (if magit-dash-pr-dashboard--all-entries
       (magit-dash-pr-dashboard--apply-current-filters)
-    (magit-dash-pr-dashboard-refresh)))
+    (magit-dash-pr-dashboard-refresh))))
 
 (defun magit-dash-pr-dashboard-fetch-more ()
   "Double the number of PRs requested from GitHub and refresh."
@@ -2918,11 +3106,13 @@ buries the buffer."
 (defun magit-dash-pr-dashboard-clear-filters ()
   "Reset all dashboard filters to their defaults (open PRs) and refresh."
   (interactive)
-  (setq-local magit-dash-pr-dashboard--filters
-              (list :state "open" :author nil :repo nil :org nil))
-  (setq magit-dash-pr-dashboard--hide-failing nil)
-  (magit-dash-pr-dashboard--update-mode-line)
-  (magit-dash-pr-dashboard-refresh))
+  (if dashux-mode
+      (dashux-reset-to-base)
+    (setq-local magit-dash-pr-dashboard--filters
+                (magit-dash-pr--scope-filters magit-dash-pr-default-scope))
+    (setq magit-dash-pr-dashboard--hide-failing nil)
+    (magit-dash-pr-dashboard--update-mode-line)
+    (magit-dash-pr-dashboard-refresh)))
 
 (defconst magit-dash-pr-buffer-name "*magit-dash-pr*"
   "Default buffer name for the unfiltered pull request dashboard.")
@@ -2995,8 +3185,7 @@ when provided."
   (let* ((orig-buf (current-buffer))
          (orig-dir default-directory)
          (orig-win (selected-window))
-         (from-dash (or (derived-mode-p 'magit-dash-mode)
-                        (string= (buffer-name orig-buf) (or (bound-and-true-p magit-dash-buffer-name) "*magit-dash-repos[all]*"))))
+         (from-dash (with-current-buffer orig-buf (derived-mode-p 'magit-dash-mode)))
          (buf (get-buffer-create
                (magit-dash-pr--buffer-name
                 (when repo (list :state "open" :repo repo))))))
@@ -3008,6 +3197,7 @@ when provided."
         (when-let* ((resolved-dir (magit-dash-pr--resolve-dashboard-default-directory repo orig-dir)))
           (setq-local default-directory resolved-dir)
           (setq-local magit-dash-pr-dashboard--parent-directory resolved-dir)))
+      (magit-dash-pr--adopt-view)
       (magit-dash-pr-dashboard-refresh))
     (if (and from-dash (window-live-p orig-win))
         (let ((pr-win (or (get-buffer-window buf)
@@ -3036,6 +3226,7 @@ PR views can remain open simultaneously."
       (setq-local magit-dash-pr-dashboard--view-name label)
       (setq-local magit-dash-pr-dashboard--filters clean)
       (setq-local magit-dash-pr-dashboard--hide-failing hide-failing)
+      (magit-dash-pr--adopt-view label)
       (magit-dash-pr-dashboard--update-mode-line)
       (when-let* ((repo (plist-get clean :repo))
                   (resolved-dir (magit-dash-pr--resolve-dashboard-default-directory repo orig-dir)))
@@ -3071,10 +3262,9 @@ Annotates each buffer with its visible PR count and active filter summary."
                                       magit-dash-pr-dashboard--filters
                                       magit-dash-pr-dashboard--hide-failing)))
                          "")))
-           (chosen (if (fboundp 'acr-completing-read)
-                       (acr-completing-read "PR dashboard buffer: " names
-                                            :annotation-fn annotate)
-                     (completing-read "PR dashboard buffer: " names nil t))))
+           (chosen (annotated-completing-read
+                    (seq-map (lambda (name) (cons name (funcall annotate name))) names)
+                    :prompt "PR dashboard buffer: " :require-match t)))
       (pop-to-buffer (get-buffer chosen)))))
 
 (defun magit-dash-pr-dashboard-clone-view (&optional name)
@@ -3084,15 +3274,13 @@ allowing independent filter adjustments."
   (interactive)
   (unless (derived-mode-p 'magit-dash-pr-dashboard-mode)
     (user-error "Not in a PR dashboard buffer"))
-  (let* ((label (string-trim
-                 (or name
-                     (read-string "New PR dashboard view name: "))))
-         (filters (plist-put (copy-sequence magit-dash-pr-dashboard--filters)
-                             :hide-failing
-                             (and magit-dash-pr-dashboard--hide-failing t))))
-    (when (string-empty-p label)
-      (user-error "View name cannot be empty"))
-    (magit-dash-pr-dashboard--open-with-filters filters label)))
+  (let ((buffer (dashux-clone)))
+    (when name
+      (with-current-buffer buffer
+        (setf (dashux-state-name dashux--current) name)
+        (setq dashux--base (dashux-copy-state dashux--current))
+        (dashux--sync-buffer-name)))
+    buffer))
 
 (defun magit-dash-pr-dashboard--current-repo-slug ()
   "Return the OWNER/NAME slug for the repo at point or `default-directory'.
@@ -3113,7 +3301,7 @@ Signals `user-error' when no GitHub repository can be determined."
   "Open the PR dashboard showing all open pull requests across repositories."
   (interactive)
   (magit-dash-pr-dashboard--open-with-filters
-   (list :state "open" :author nil :repo nil :org nil)))
+   (list :state "open" :author "@me" :repo nil :org nil)))
 
 ;;;###autoload
 (defun magit-dash-pr-dash-mine ()
@@ -3143,7 +3331,7 @@ Signals `user-error' when no GitHub repository can be determined."
   "Open the PR dashboard showing pull requests with merge conflicts."
   (interactive)
   (magit-dash-pr-dashboard--open-with-filters
-   (list :state "open" :conflicts t :author nil :repo nil :org nil)))
+   (list :state "open" :conflicts t :author "@me" :repo nil :org nil)))
 
 (defun magit-dash-pr--git-worktrees (repo-dir)
   "Return a list of alists ((path . PATH) (branch . BRANCH) (head . HEAD)).
@@ -4489,7 +4677,6 @@ Key groups mirror `magit-dash-menu': w worktree, c CI, v view, f filter, m mark.
 (transient-define-prefix magit-dash-pr-views-menu ()
   "Jump to a pull request dashboard view."
   [["Pull Requests"
-    ("a" "All repos — open PRs"  magit-dash-pr-dash-all)
     ("m" "All repos — my PRs"    magit-dash-pr-dash-mine)
     ("h" "This repo — open PRs"  magit-dash-pr-dash-here)
     ("n" "This repo — my PRs"    magit-dash-pr-dash-mine-here)
@@ -4625,6 +4812,180 @@ approvals, independent of the order of PRS."
                prs)))
     (secure-hash 'md5 (string-join (sort rows #'string<) "\n"))))
 
+(defun magit-dash-pr--adopt-view (&optional name)
+  "Establish current legacy filters as an opened base view named NAME."
+  (setq dashux--current (magit-dash-pr--view-state magit-dash-pr-dashboard--filters name))
+  (unless (seq-some (lambda (key) (plist-get magit-dash-pr-dashboard--filters key))
+                    '(:repo :org :author :repos))
+    (unless (and (stringp (plist-get magit-dash-pr-dashboard--filters :review-requested))
+                 (not (member (plist-get magit-dash-pr-dashboard--filters :review-requested)
+                              '("any" "none" ""))))
+      (setq magit-dash-pr-dashboard--filters
+            (plist-put (copy-sequence magit-dash-pr-dashboard--filters) :author "@me"))))
+  (setq dashux--base (dashux-copy-state dashux--current))
+  (dashux--sync-buffer-name)
+  (setq tabulated-list-format (magit-dash-pr-dashboard--build-format))
+  (tabulated-list-init-header))
+
+(defun magit-dash-pr--view-state (filters &optional name)
+  "Convert legacy FILTERS into bounded printable view state named NAME."
+  (let* ((repo (plist-get filters :repo))
+         (org (plist-get filters :org))
+         (repos (plist-get filters :repos))
+         (author (plist-get filters :author))
+         (scope (cond
+                 (repos (list :type 'repo-set :repos repos :name name))
+                 (repo (list :type 'repo :value repo))
+                 (org (list :type 'org :value org))
+                 ((and (plist-get filters :review-requested)
+                       (not (member (plist-get filters :review-requested) '("any" "none" ""))))
+                  (list :type 'me-reviews :value (plist-get filters :review-requested)))
+                 (author (list :type 'me :value author))
+                 (t '(:type me))))
+         (clauses
+          (seq-keep (lambda (attribute)
+                      (when-let* ((value (plist-get filters (intern (concat ":" (symbol-name attribute))))))
+                        (unless (and (eq attribute 'author)
+                                     (eq (plist-get scope :type) 'me))
+                          (list attribute '+ value))))
+                    '(author ci review stack pending-reviews review-requested))))
+    (when (plist-get filters :conflicts) (push '(conflicts + true) clauses))
+    (when (plist-get filters :hide-failing) (push '(ci - "failing") clauses))
+    (when (plist-get filters :state)
+      (setq scope (plist-put scope :state (plist-get filters :state))))
+    (dashux-state-create :name name :scope scope :clauses clauses)))
+
+(defun magit-dash-pr--view-match-p (entry attribute value)
+  "Return whether ENTRY matches ATTRIBUTE VALUE using cached metadata only."
+  (let* ((magit-dash-pr--cached-login-only t)
+         (id (car entry))
+         (pr (plist-get id :pr)))
+    (pcase attribute
+      ('repo (equal value (plist-get id :repo)))
+      ('org (equal value (car (split-string (plist-get id :repo) "/"))))
+      ('author
+       (equal (if (equal value "@me")
+                  (magit-dash-pr-dashboard--resolve-me-login (plist-get id :repo))
+                value)
+              (map-elt (map-elt pr 'author) 'login)))
+      ('draft (eq (eq value 'true) (and (map-elt pr 'isDraft) t)))
+      ('state (equal value (downcase (or (map-elt pr 'state) "open"))))
+      ('conflicts
+       (eq (eq value 'true)
+           (and (magit-dash-pr-dashboard--entry-matches-filter-p entry '(:conflicts t)) t)))
+      (_ (let ((magit-dash-pr-dashboard--hide-failing nil))
+           (magit-dash-pr-dashboard--entry-matches-filter-p
+            entry (list (intern (concat ":" (symbol-name attribute))) value)))))))
+
+(defun magit-dash-pr--view-render (state)
+  "Render cached rows with STATE and enrich newly visible rows as needed."
+  (let* ((before (seq-map #'car tabulated-list-entries))
+         (filters (magit-dash-pr--scope-filters (dashux-state-scope state)))
+         (changed (not (equal filters
+                              (magit-dash-pr--scope-filters
+                               (dashux-state-scope
+                                (magit-dash-pr--view-state magit-dash-pr-dashboard--filters)))))))
+    (setq magit-dash-pr-dashboard--filters filters)
+    (if changed
+        (progn
+          (setq magit-dash-pr-dashboard--all-entries nil)
+          (setq tabulated-list-entries nil)
+          (setq magit-dash-pr-dashboard--statuses nil)
+          (setq magit-dash-pr-dashboard--local-state nil)
+          (setq magit-dash-pr-dashboard--comparisons nil)
+          (magit-dash-pr-dashboard-refresh))
+      (magit-dash-pr-dashboard--apply-current-filters)
+      (when-let* ((new (seq-filter (lambda (entry) (not (member (car entry) before)))
+                                   tabulated-list-entries)))
+        (let ((dir default-directory))
+          (magit-dash-pr-dashboard--enrich-ci
+           (current-buffer) (or (plist-get filters :state) "open") dir new)
+          (magit-dash-pr-dashboard--collect-statuses (current-buffer) dir new))))))
+
+(defun magit-dash-pr--migrate-views ()
+  "Import legacy saved filters once per name, preserving bounded scopes."
+  (seq-do
+   (lambda (entry)
+     (unless (seq-some (lambda (record)
+                        (and (eq 'magit-dash-pr (dashux-record-mode record))
+                             (equal (car entry) (dashux-record-name record))))
+                      dashux-saved-views)
+       (push (dashux-record-create :name (car entry) :mode 'magit-dash-pr
+                                   :state (magit-dash-pr--view-state (cdr entry) (car entry)))
+             dashux-saved-views)
+       (unless (seq-some (lambda (key) (plist-get (cdr entry) key))
+                         '(:repo :org :author :review-requested))
+         (message "Migrated unscoped PR view %s to @me" (car entry)))))
+   magit-dash-pr-saved-filters))
+
+(dashux-register-backend
+ (dashux-backend-create
+  :id 'magit-dash-pr :mode 'magit-dash-pr-dashboard-mode
+  :format-buffer-name (lambda (tag) (format "*pr: %s*" (or tag "@me")))
+  :items-fn (lambda () magit-dash-pr-dashboard--all-entries)
+  :attributes
+  (seq-map
+   (lambda (spec)
+     (let ((name (car spec))
+           (values (cdr spec)))
+       (dashux-attribute-create
+        :name name :label (symbol-name name) :cardinality 'single
+        :values-fn
+        (lambda (items)
+          (seq-map #'list
+                   (or values
+                       (thread-last items
+                         (seq-map
+                          (lambda (entry)
+                            (pcase name
+                              ('repo (plist-get (car entry) :repo))
+                              ('org (car (split-string (plist-get (car entry) :repo) "/")))
+                              ('author (map-elt (map-elt (plist-get (car entry) :pr) 'author) 'login)))))
+                         (seq-filter #'identity)
+                         seq-uniq))))
+        :prompt-fn (when (eq name 'pending-reviews)
+                     (lambda (_) (read-string "Pending reviews (N, >=N, N+): ")))
+        :match-fn (lambda (entry value) (magit-dash-pr--view-match-p entry name value)))))
+   '((author) (repo) (org) (ci "passing" "failing" "pending" "none")
+     (review "approved" "pending" "changes-requested")
+     (review-requested "@me" "any" "none") (stack "stacked" "main")
+     (draft true false) (conflicts true false) (state "open" "closed") (pending-reviews)))
+  :default-state-fn (lambda () (magit-dash-pr--view-state magit-dash-pr-dashboard--filters))
+  :apply-fn #'magit-dash-pr--view-render
+  :capture-extra-fn (lambda () (list :columns magit-dash-pr-columns
+                                    :show-org magit-dash-pr-show-org
+                                    :hide-failing magit-dash-pr-dashboard--hide-failing
+                                    :sort tabulated-list-sort-key
+                                    :limit magit-dash-pr-dashboard--limit))
+  :restore-extra-fn
+  (lambda (extra)
+    (setq magit-dash-pr-dashboard--hide-failing (plist-get extra :hide-failing))
+    (when (plist-member extra :show-org)
+      (setq-local magit-dash-pr-show-org (plist-get extra :show-org)))
+    (when (plist-member extra :columns)
+      (setq-local magit-dash-pr-columns (plist-get extra :columns)))
+    (when (plist-member extra :sort) (setq tabulated-list-sort-key (plist-get extra :sort)))
+    (when (plist-member extra :limit)
+      (setq magit-dash-pr-dashboard--limit (plist-get extra :limit))))
+  :scope-prompt-fn #'magit-dash-pr--read-scope
+  :scope-format-fn #'magit-dash-pr--scope-label
+  :clone-fn
+  (lambda (source target _state)
+    (with-current-buffer target
+      (seq-do (lambda (variable)
+                (set (make-local-variable variable)
+                     (dashux-copy-cache (buffer-local-value variable source))))
+              '(magit-dash-pr-dashboard--all-entries magit-dash-pr-dashboard--statuses
+                magit-dash-pr-dashboard--local-state magit-dash-pr-dashboard--comparisons
+                magit-dash-pr-dashboard--limit magit-dash-pr-dashboard--marked-entries
+                magit-dash-pr-dashboard--filters tabulated-list-entries
+                magit-dash-pr-dashboard--parent-directory default-directory))))
+  :open-buffer-fn
+  (lambda (_state)
+    (let ((buffer (generate-new-buffer "*pr: new*")))
+      (with-current-buffer buffer (magit-dash-pr-dashboard-mode))
+      buffer))))
+
 (provide 'magit-dash-pr)
 
-;;; magit-gh-pr.el ends here
+;;; magit-dash-pr.el ends here

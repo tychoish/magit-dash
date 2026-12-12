@@ -407,19 +407,19 @@
     (unwind-protect
         (let ((buf (get-buffer-create magit-dash-pr-buffer-name)))
           (magit-dash-pr)
-          (should (equal (buffer-name (get-buffer magit-dash-pr-buffer-name)) "*magit-dash-pr*"))
+          (should (equal (buffer-name buf) "*pr: @me*"))
           (with-current-buffer buf
             (should (eq major-mode 'magit-dash-pr-dashboard-mode))))
-      (when-let* ((buf (get-buffer magit-dash-pr-buffer-name)))
+      (when-let* ((buf (get-buffer "*pr: @me*")))
         (kill-buffer buf)))))
 
-(ert-deftest magit-dash-pr/default-filters-aggregate-all-open ()
-  "magit-dash-pr-dashboard-mode sets default filters with :author nil to aggregate all open PRs."
+(ert-deftest magit-dash-pr/default-filters-are-bounded ()
+  "The default scope is authored by the current account."
   (with-temp-buffer
     (magit-dash-pr-dashboard-mode)
     (let ((filters magit-dash-pr-dashboard--filters))
       (should (equal "open" (plist-get filters :state)))
-      (should-not (plist-get filters :author)))))
+      (should (equal "@me" (plist-get filters :author))))))
 
 (ert-deftest magit-dash-pr/open-worktree-opens-existing ()
   "open-worktree switches directly to existing worktree."
@@ -845,7 +845,7 @@
                           (symbol-value (cdr spec)))))
           '(("c" . magit-dash-pr-dashboard-review-map)
             ("m" . magit-dash-pr-dashboard-mark-map)
-            ("v" . magit-dash-pr-dashboard-view-map)
+            ("v" . dashux-map)
             ("f" . magit-dash-pr-dashboard-filter-map))))
 
 (ert-deftest magit-dash-pr/dashboard-mode-map-keys ()
@@ -939,8 +939,7 @@
                     #'magit-dash-pr-dashboard-diff-review))
     (should (eq (lookup-key magit-dash-pr-dashboard-mode-map (kbd "c v"))
                 #'magit-dash-pr-dashboard-diff-review))
-    (should (eq (lookup-key magit-dash-pr-dashboard-mode-map (kbd "v v"))
-                #'magit-dash-pr-dashboard-diff-review))
+    (should-not (lookup-key magit-dash-pr-dashboard-mode-map (kbd "v v")))
     (cl-letf (((symbol-function 'magit-dash-review-pr)
                (lambda (ent &optional _dir) (setq called-entry ent))))
       (magit-dash-pr-dashboard-diff-review
@@ -1488,7 +1487,7 @@
 (ert-deftest magit-dash-pr/build-args-includes-limit ()
   "Both listing forms pass --limit, defaulting to the custom variable."
   (let ((magit-dash-pr-fetch-limit 100))
-    (dolist (filters '((:state "open" :repo "o/r") (:state "open")))
+    (dolist (filters '((:state "open" :repo "o/r") (:state "open" :author "@me")))
       (let ((args (magit-dash-pr-dashboard--build-args filters)))
         (should (equal "100" (cadr (member "--limit" args)))))
       (should (equal "250" (cadr (member "--limit"
@@ -1881,44 +1880,34 @@
 
 (ert-deftest magit-dash-pr/status-kill-buffer-cancels-collection ()
   (magit-dash-pr-test/with-cache
-    (let ((cancelled 0)
+    (let (cancelled-p
           (buf (generate-new-buffer " *dash-kill*")))
-      (cl-letf (((symbol-function 'magit-dash-pr-status-collect-all-async)
-                 (lambda (&rest _) (lambda () (setq cancelled (1+ cancelled))))))
+      (cl-letf (((symbol-function 'magit-dash-pr-dashboard--collect-missing-statuses)
+                 (lambda (_buf _dir predicate &optional _entries)
+                   (setq cancelled-p predicate))))
         (with-current-buffer buf
           (magit-dash-pr-dashboard-mode)
           (magit-dash-pr-dashboard--collect-statuses buf "/")
           (should (functionp magit-dash-pr-dashboard--status-cancel)))
         (kill-buffer buf)
-        (should (= 1 cancelled))))))
+        (should (funcall cancelled-p))))))
 
 (ert-deftest magit-dash-pr/status-collect-wiring ()
   (magit-dash-pr-test/with-cache
-    (let (calls (cancelled 0) (messages nil))
-      (cl-letf (((symbol-function 'magit-dash-pr-status-collect-all-async)
-                 (lambda (on-done on-error dir on-start on-progress)
-                   (push (list on-done on-error dir on-start on-progress) calls)
-                   (lambda () (setq cancelled (1+ cancelled)))))
-                ((symbol-function 'message)
-                 (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+    (let (calls)
+      (cl-letf (((symbol-function 'magit-dash-pr-dashboard--collect-missing-statuses)
+                 (lambda (buffer dir predicate &optional entries)
+                   (push (list buffer dir predicate entries) calls))))
         (with-temp-buffer
           (magit-dash-pr-dashboard-mode)
           (setq tabulated-list-entries
                 (list (magit-dash-pr-dashboard--build-entry '((number . 1) (title . "a")) "o/r")))
           (magit-dash-pr-dashboard--collect-statuses (current-buffer) "/d")
-          (should (= 0 cancelled))
+          (should-not (funcall (nth 2 (car calls))))
           (magit-dash-pr-dashboard--collect-statuses (current-buffer) "/d")
-          (should (= 1 cancelled))
-          (let ((call (car calls))
-                (prs (list (append (list :repo "o/r" :number 1)
-                                   (magit-dash-pr-test/status :threads-open 4)))))
-            (should (equal "/d" (nth 2 call)))
-            (funcall (nth 4 call) prs nil nil)
-            (should (equal "4" (alist-get 'threads
-                                          (magit-dash-pr-test/cells
-                                           (car tabulated-list-entries)))))
-            (funcall (nth 1 call) "boom")
-            (should (seq-some (lambda (m) (string-match-p "unavailable: boom" m)) messages))))))))
+          (should (funcall (nth 2 (cadr calls))))
+          (should-not (funcall (nth 2 (car calls))))
+          (should (equal "/d" (nth 1 (car calls)))))))))
 
 (ert-deftest magit-dash-pr/status-unchanged-costs-no-disk ()
   (magit-dash-pr-test/with-cache
@@ -2707,9 +2696,9 @@ spawns (which also error, so no network)."
       (should (member "--review-requested"
                       (magit-dash-pr-dashboard--build-args '(:state "open" :review-requested "@me"))))
       (should-not (member "--review-requested"
-                          (magit-dash-pr-dashboard--build-args '(:state "open" :review-requested "any"))))
+                          (magit-dash-pr-dashboard--build-args '(:state "open" :org "o" :review-requested "any"))))
       (should-not (member "--review-requested"
-                          (magit-dash-pr-dashboard--build-args '(:state "open" :review-requested "none")))))))
+                          (magit-dash-pr-dashboard--build-args '(:state "open" :org "o" :review-requested "none")))))))
 
 (ert-deftest magit-dash-pr/filter-pending-reviews-count ()
   "Filter :pending-reviews supports exact and comparator expressions."
@@ -2769,6 +2758,7 @@ spawns (which also error, so no network)."
                (lambda () (setq refreshed (1+ refreshed)))))
       (with-temp-buffer
         (magit-dash-pr-dashboard-mode)
+        (dashux-mode -1)
         (setq magit-dash-pr-dashboard--filters
               '(:state "open" :author "@me" :ci "passing" :stack "stacked" :pending-reviews ">=1"))
         (setq magit-dash-pr-dashboard--hide-failing t)
@@ -2822,15 +2812,14 @@ spawns (which also error, so no network)."
           (setq magit-dash-pr-dashboard--all-entries (list e1 e2))
           (setq tabulated-list-entries (list e1 e2))
           (cl-letf (((symbol-function 'completing-read)
-                     (let ((answers '("stack" "stacked")))
-                       (lambda (&rest _) (pop answers)))))
+                     (lambda (&rest _) "+stack:stacked")))
             (magit-dash-pr-dashboard-set-filter))
           (should (= 0 refreshed))
           (should (equal '(2)
                          (seq-map (lambda (e) (plist-get (car e) :number))
                                   tabulated-list-entries)))
           ;; Invalid pending-reviews input signals user-error
-          (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "pending-reviews"))
+          (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "+pending-reviews:…"))
                     ((symbol-function 'read-string) (lambda (&rest _) "nope")))
             (should-error (magit-dash-pr-dashboard-set-filter) :type 'user-error)))))))
 
@@ -2876,6 +2865,7 @@ spawns (which also error, so no network)."
                (lambda () (setq refreshed (1+ refreshed)))))
       (with-temp-buffer
         (magit-dash-pr-dashboard-mode)
+        (dashux-mode -1)
         (magit-dash-pr-dashboard--build-entry
          '((number . 10) (author . ((login . "alice")))) "o/r")
         (magit-dash-pr-dashboard--build-entry
@@ -2940,11 +2930,11 @@ spawns (which also error, so no network)."
               (should (memq b-mine live))
               (should (memq b-alice live)))
             ;; View keymap bindings
-            (should (eq #'magit-dash-pr-dashboard-open-view
-                        (keymap-lookup magit-dash-pr-dashboard-mode-map "v n")))
-            (should (eq #'magit-dash-pr-dashboard-switch-buffer
+            (should (eq #'dashux-open
+                        (keymap-lookup magit-dash-pr-dashboard-mode-map "v o")))
+            (should (eq #'dashux-switch-buffer
                         (keymap-lookup magit-dash-pr-dashboard-mode-map "v b")))
-            (should (eq #'magit-dash-pr-dashboard-clone-view
+            (should (eq #'dashux-clone
                         (keymap-lookup magit-dash-pr-dashboard-mode-map "v c")))))
       (seq-do (lambda (b) (when (buffer-live-p b) (kill-buffer b)))
               created-bufs))))

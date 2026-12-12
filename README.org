@@ -29,7 +29,10 @@ clear clauses while retaining scope.  Buffer names follow the active view.
 Saved views persist when =savehist-mode= is enabled.
 
 Repository refreshes scan only visible repositories, worktrees, and submodules;
-clones own their caches and refresh cancellation handles.
+clones own their caches and refresh cancellation handles.  PR dashboards require
+an authored =@me=, requested-review, repository, owner, or finite repository-set
+scope.  The unbounded GitHub search preset is no longer available.  Change scope
+with =v w=; configure =magit-dash-pr-repo-sets= for named repository sets.
 
 * Contents                                                       :TOC:
 - [[#overview][Overview]]

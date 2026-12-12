@@ -531,7 +531,7 @@
     (magit-dash-pr-cache-test/discover-hiding-failing
      (list :state "open" :repo "o/r") "[]")
     (magit-dash-pr-cache-test/discover (list :state "open" :org "o") "[]")
-    (magit-dash-pr-cache-test/discover (list :state "open") "[]")
+    (magit-dash-pr-cache-test/discover (list :state "open" :author "@me") "[]")
     (let ((magit-dash-pr-fetch-limit 1))
       (magit-dash-pr-cache-test/discover
        (list :state "open" :repo "o/r")
