@@ -22,8 +22,8 @@ Each comment is a thread:
 |------------+-----------------+----------------------------------------------------------------------------|
 | =id=       | string          | Local id.                                                                  |
 | =path=     | string          | Optional; absent means a comment on the whole review.                      |
-| =lines=    | array of 2 ints | Optional. First and last line, inclusive, counted in the content =blob= names.       |
-| =blob=     | string          | Blob hash of =path= when the comment was written.                          |
+| =lines=    | array of 2 ints | Optional. First and last line, inclusive, counted in the content =blob= names. Omitted (with =blob=) for a file-only comment anchored on =path= without lines. |
+| =blob=     | string          | Optional. Blob hash of =path= when the comment was written (omitted for file-only comments). |
 | =author=   | string          |                                                                            |
 | =at=       | string          | ISO 8601 timestamp.                                                        |
 | =body=     | string          |                                                                            |
