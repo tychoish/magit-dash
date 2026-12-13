@@ -924,6 +924,15 @@ name such as \"pr-42\" needs `repo' and maps to `<root>/.wt/<name>'."
           :committed (if (plist-get res :committed) t :false)
           :sha (or (plist-get res :sha) :null))))
 
+;;;###autoload
+(defun magit-dash-mcp-provider ()
+  "Register and return the Magit Dash MCP service name."
+  (unless (mcpkit-get-service 'magit-dash)
+    (mcpkit-register-service magit-dash-mcp-service))
+  '(magit-dash))
+
+;;;###autoload (add-hook 'mcpkit-provider-functions #'magit-dash-mcp-provider)
+
 (provide 'magit-dash-mcp)
 
 ;;; magit-dash-mcp.el ends here

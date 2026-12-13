@@ -12,6 +12,12 @@
 (require 'magit-dash-mcp)
 (require 'magit-dash-worktree-clean)
 
+(ert-deftest magit-dash-mcp/provider ()
+  "The provider contributes the Magit Dash service."
+  (let ((mcpkit-registry nil))
+    (should (equal (magit-dash-mcp-provider) '(magit-dash)))
+    (should (mcpkit-get-service 'magit-dash))))
+
 (ert-deftest magit-dash-mcp/service-and-tools-registered ()
   "Verify `magit-dash' mcpkit service and its 4 high-level tools are registered."
   (let* ((svc (mcpkit-get-service 'magit-dash))
