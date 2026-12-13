@@ -27,11 +27,12 @@
 (require 'subr-x)
 (require 'map)
 (require 'color)
+(require 'eieio)
 (require 'transient)
 (require 'magit-dash-review)
 
-;; Optional external variables and functions (`diff-review' is not required
-;; at compile/load time so CI without `diff-review' stays clean).
+;; Optional external variables and functions (`diff-review' and `code-review'
+;; are not required at compile/load time so CI without them stays clean).
 (defvar diff-review-mode-map)
 (defvar diff-review-file-command-map)
 (defvar diff-review-raw-mode-map)
@@ -43,9 +44,12 @@
 (defvar diff-review--head-name)
 (defvar diff-review--head)
 (defvar diff-review--data)
+(defvar diff-review--comments)
 (defvar diff-review--overlays)
 (defvar diff-review--file-path)
 (defvar magit-dash-review-directory)
+(defvar magit-insert-section--current)
+(defvar code-review-mode-map)
 
 (declare-function diff-review-open-at-point "diff-review" ())
 (declare-function diff-review-next-file "diff-review" ())
@@ -74,17 +78,39 @@
 (declare-function diff-review-find-file "diff-review" (file &optional root base head))
 (declare-function diff-review--review-buffer "diff-review" ())
 (declare-function diff-review--file-buffers "diff-review" ())
+(declare-function diff-review--file-comments "diff-review" (path))
+(declare-function diff-review--comment "diff-review" (id))
+(declare-function diff-review--comment-id "diff-review" ())
+(declare-function diff-review--comment-lines "diff-review" (comment))
+(declare-function diff-review--author "diff-review" ())
+(declare-function diff-review--message "diff-review" (author body &optional table))
+(declare-function diff-review--modify-comments "diff-review" (fn))
+(declare-function diff-review--add-comment "diff-review" (path lines blob body))
+(declare-function diff-review--read-body "diff-review" (prompt))
+(declare-function diff-review--file "diff-review" (&optional index))
+(declare-function diff-review--file-index "diff-review" (path))
+(declare-function diff-review--open "diff-review" (i))
+(declare-function diff-review--goto-line "diff-review" (line))
+(declare-function diff-review--index-at-point "diff-review" ())
+(declare-function diff-review--line-pos "diff-review" (line))
+(declare-function diff-review--thread-string "diff-review" (comment first last stale open))
 (declare-function diff-review--thread-overlays "diff-review" ())
+(declare-function diff-review--track-threads "diff-review" ())
 (declare-function diff-review--redraw-thread "diff-review" (overlay open))
 (declare-function diff-review--redecorate-files "diff-review" ())
 (declare-function diff-review--key-hints "diff-review" (hints))
 (declare-function diff-review--git-at "diff-review" (directory &rest args))
 (declare-function diff-review--default-base "diff-review" (root))
+(declare-function magit-section-value-if "magit-section" (type))
+(declare-function magit-current-section "magit-section" ())
+(declare-function magit-file-section-p "magit-diff" (section))
 (declare-function magit-status-setup-buffer "magit-status" (&optional directory))
 (declare-function magit-dash-pr "magit-dash-pr" ())
 (declare-function magit-dash-review-analysis-refresh "magit-dash-review-analysis" (&optional file))
 (declare-function magit-dash-review-analysis-mode "magit-dash-review-analysis" (&optional arg))
 (declare-function annotated-completing-read "annotated-completing-read" (collection &rest args))
+(declare-function code-review-db-get-pullreq "code-review-db" ())
+(declare-function code-review--resolve-worktree-position "code-review-actions" ())
 
 (defgroup magit-dash-diffrx nil
   "Enhanced interactive ergonomics layered onto `diff-review'."
@@ -107,6 +133,14 @@ Prevents accidental edits from corrupting the review JSON file."
 
 (defcustom magit-dash-diffrx-alternate-comments t
   "When non-nil, alternate comment thread shades for visual distinction."
+  :type 'boolean
+  :group 'magit-dash-diffrx)
+
+(defcustom magit-dash-diffrx-code-review-defer nil
+  "When non-nil, redirect `code-review' comment-editing commands to `diff-review'.
+Inside `code-review-mode', invoking comment add/edit or single-comment
+commands opens `diff-review' at the file and line at point instead of
+creating local `code-review' drafts."
   :type 'boolean
   :group 'magit-dash-diffrx)
 
@@ -133,6 +167,9 @@ Prevents accidental edits from corrupting the review JSON file."
 (defvar magit-dash-diffrx--in-read-body nil
   "Non-nil while `diff-review--read-body' is setting up the comment buffer.")
 
+(defvar magit-dash-diffrx--in-insert-comments nil
+  "Non-nil while `diff-review--insert-comments' is populating the overview.")
+
 (defvar magit-dash-diffrx--edit-buffer nil
   "Buffer created by `string-edit' during comment composition.")
 
@@ -149,7 +186,10 @@ Prevents accidental edits from corrupting the review JSON file."
   "Saved (READ-ONLY . HEADER-LINE) from before `diff-review-raw-mode' setup.")
 
 (defvar magit-dash-diffrx--installed nil
-  "Non-nil when hooks, advice, and keybindings are currently installed.")
+  "Non-nil when `diff-review' hooks, advice, and keybindings are installed.")
+
+(defvar magit-dash-diffrx--cr-installed nil
+  "Non-nil when `code-review' integration bindings and advice are installed.")
 
 (defvar magit-dash-diffrx--saved-keys nil
   "Saved keymap entries overwritten when installing diffrx bindings.")
@@ -208,38 +248,81 @@ LIGHT-P selects darkening instead of lightening; STEP is a percentage."
                            (diff-review--review-buffer))))
     (map-elt magit-dash-diffrx--hidden-reviews review)))
 
-(defun magit-dash-diffrx--redraw-thread-advice (overlay open)
-  "Apply alternating shade or visibility to OVERLAY after redrawing.
-OPEN indicates whether the thread is currently expanded."
-  (when-let* ((text (overlay-get overlay 'after-string)))
-    (cond
-     ((magit-dash-diffrx--comments-hidden-p)
-      (overlay-put overlay 'face nil)
-      (overlay-put overlay 'after-string nil))
-     (magit-dash-diffrx-alternate-comments
-      (let ((idx (overlay-get overlay 'magit-dash-diffrx-index)))
-        (when (null idx)
-          (setq idx (if (integerp magit-dash-diffrx--thread-counter)
-                        (prog1 magit-dash-diffrx--thread-counter
-                          (setq magit-dash-diffrx--thread-counter
-                                (1+ magit-dash-diffrx--thread-counter)))
-                      0))
-          (overlay-put overlay 'magit-dash-diffrx-index idx))
-        (let* ((even-p (zerop (mod idx 2)))
-               (thread-face (if even-p
-                                'magit-dash-diffrx-comment-even
-                              'magit-dash-diffrx-comment-odd))
-               (range-face (if even-p
-                               'magit-dash-diffrx-comment-range-even
-                             'magit-dash-diffrx-comment-range-odd)))
-          (overlay-put overlay 'face (and open range-face))
+(defun magit-dash-diffrx--overlay-index (overlay)
+  "Return or assign the alternating visual index of OVERLAY."
+  (or (overlay-get overlay 'magit-dash-diffrx-index)
+      (let ((idx (if (integerp magit-dash-diffrx--thread-counter)
+                     (prog1 magit-dash-diffrx--thread-counter
+                       (setq magit-dash-diffrx--thread-counter
+                             (1+ magit-dash-diffrx--thread-counter)))
+                   0)))
+        (overlay-put overlay 'magit-dash-diffrx-index idx)
+        idx)))
+
+(defun magit-dash-diffrx--overlay-faces (overlay)
+  "Return (THREAD-FACE . RANGE-FACE) for OVERLAY."
+  (if (zerop (mod (magit-dash-diffrx--overlay-index overlay) 2))
+      (cons 'magit-dash-diffrx-comment-even 'magit-dash-diffrx-comment-range-even)
+    (cons 'magit-dash-diffrx-comment-odd 'magit-dash-diffrx-comment-range-odd)))
+
+(defun magit-dash-diffrx--redraw-thread-advice (orig overlay open)
+  "Render file-only overlays above line 1 and apply shades around ORIG.
+OVERLAY is the thread overlay and OPEN indicates expanded state."
+  (if (overlay-get overlay 'magit-dash-diffrx-file-only)
+      (progn
+        (overlay-put overlay 'diff-review-open open)
+        (overlay-put overlay 'face nil)
+        (overlay-put overlay 'after-string nil)
+        (if (magit-dash-diffrx--comments-hidden-p)
+            (overlay-put overlay 'before-string nil)
+          (let* ((text (diff-review--thread-string
+                        (overlay-get overlay 'diff-review-comment)
+                        nil nil nil open))
+                 (styled (if magit-dash-diffrx-alternate-comments
+                             (magit-dash-diffrx--replace-comment-face
+                              text (car (magit-dash-diffrx--overlay-faces overlay)))
+                           text)))
+            (overlay-put overlay 'before-string styled))))
+    (funcall orig overlay open)
+    (when-let* ((text (overlay-get overlay 'after-string)))
+      (cond
+       ((magit-dash-diffrx--comments-hidden-p)
+        (overlay-put overlay 'face nil)
+        (overlay-put overlay 'after-string nil))
+       (magit-dash-diffrx-alternate-comments
+        (let ((faces (magit-dash-diffrx--overlay-faces overlay)))
+          (overlay-put overlay 'face (and open (cdr faces)))
           (overlay-put overlay 'after-string
-                       (magit-dash-diffrx--replace-comment-face text thread-face))))))))
+                       (magit-dash-diffrx--replace-comment-face text (car faces)))))))))
 
 (defun magit-dash-diffrx--decorate-comments-advice (orig &rest args)
-  "Assign alternating visual indices to thread overlays around ORIG with ARGS."
+  "Add file-only overlays and alternating thread faces around ORIG with ARGS."
   (let ((magit-dash-diffrx--thread-counter 0))
     (apply orig args))
+  (when (and (bound-and-true-p diff-review-file-mode)
+             (fboundp 'diff-review--review-buffer)
+             (fboundp 'diff-review--file-comments)
+             (fboundp 'diff-review--comment-lines)
+             (fboundp 'diff-review--line-pos))
+    (when-let* ((review (diff-review--review-buffer))
+                (path diff-review--file-path)
+                (file-only (seq-filter
+                            (lambda (c) (null (diff-review--comment-lines c)))
+                            (with-current-buffer review
+                              (diff-review--file-comments path)))))
+      (seq-do
+       (lambda (comment)
+         (let* ((pos (diff-review--line-pos 1))
+                (overlay (make-overlay pos pos nil t nil)))
+           (overlay-put overlay 'diff-review-comment comment)
+           (overlay-put overlay 'diff-review-stale nil)
+           (overlay-put overlay 'magit-dash-diffrx-file-only t)
+           (overlay-put overlay 'priority 2)
+           (push overlay diff-review--overlays)
+           (diff-review--redraw-thread overlay nil)))
+       file-only)
+      (when (fboundp 'diff-review--track-threads)
+        (diff-review--track-threads))))
   (when (and magit-dash-diffrx-alternate-comments
              (fboundp 'diff-review--thread-overlays)
              (fboundp 'diff-review--redraw-thread))
@@ -253,9 +336,70 @@ OPEN indicates whether the thread is currently expanded."
        (diff-review--thread-overlays)))))
 
 (defun magit-dash-diffrx--insert-comments-advice (orig &rest args)
-  "Alternate review-wide thread faces while ORIG runs with ARGS."
-  (let ((magit-dash-diffrx--overview-counter 0))
+  "Render file-only threads and alternate thread faces while ORIG runs with ARGS."
+  (let ((magit-dash-diffrx--overview-counter 0)
+        (magit-dash-diffrx--in-insert-comments t))
     (apply orig args)))
+
+(defun magit-dash-diffrx--insert-heading-advice (&rest _)
+  "Insert full thread text for file-only comments in the overview."
+  (when (and magit-dash-diffrx--in-insert-comments
+             (bound-and-true-p magit-insert-section--current)
+             (eq (slot-value magit-insert-section--current 'type) 'diff-review-comment)
+             (fboundp 'diff-review--comment)
+             (fboundp 'diff-review--comment-lines)
+             (fboundp 'diff-review--thread-string))
+    (when-let* ((id (slot-value magit-insert-section--current 'value))
+                (comment (diff-review--comment id))
+                ((map-elt comment "path"))
+                ((null (diff-review--comment-lines comment))))
+      (insert (diff-review--thread-string comment nil nil nil t)))))
+
+(defun magit-dash-diffrx--thread-here-advice ()
+  "Resolve thread at point in `diff-review-mode' overview sections."
+  (when (and (derived-mode-p 'diff-review-mode)
+             (fboundp 'diff-review--comment))
+    (let ((id (or (and (fboundp 'magit-section-value-if)
+                       (magit-section-value-if 'diff-review-comment))
+                  (get-text-property (line-beginning-position) 'diff-review-comment))))
+      (or (and id (diff-review--comment id))
+          (user-error "No comment on this line")))))
+
+(defun magit-dash-diffrx--add-comment-advice (orig path lines blob body)
+  "Allow nil LINES with non-nil PATH in `diff-review--add-comment' (ORIG)."
+  (if (and path (null lines))
+      (let ((c (make-hash-table :test #'equal)))
+        (setf (map-elt c "id") (diff-review--comment-id))
+        (setf (map-elt c "path") path)
+        (diff-review--message (diff-review--author) body c)
+        (setf (map-elt c "replies") [])
+        (diff-review--modify-comments
+         (lambda ()
+           (setq diff-review--comments (vconcat diff-review--comments (vector c)))))
+        c)
+    (funcall orig path lines blob body)))
+
+;;;###autoload
+(defun magit-dash-diffrx-comment-file ()
+  "Comment on the current file as a whole (path without lines or blob)."
+  (interactive)
+  (let* ((review (or (and (fboundp 'diff-review--review-buffer)
+                          (diff-review--review-buffer))
+                     (user-error "Not in a review")))
+         (path (cond
+                ((bound-and-true-p diff-review-file-mode)
+                 diff-review--file-path)
+                ((and (fboundp 'diff-review--index-at-point)
+                      (fboundp 'diff-review--file))
+                 (when-let* ((idx (diff-review--index-at-point)))
+                   (with-current-buffer review
+                     (plist-get (diff-review--file idx) :path))))
+                (t nil))))
+    (unless path
+      (user-error "No file at point"))
+    (let ((body (diff-review--read-body (format "Comment on %s" path))))
+      (with-current-buffer review
+        (diff-review--add-comment path nil nil body)))))
 
 (defun magit-dash-diffrx--thread-string-advice (text)
   "Restyle overview thread TEXT with alternating shades when appropriate."
@@ -589,7 +733,102 @@ syncs them; otherwise starts without comments."
           (diff-review-find-file picked)
         (find-file picked)))))
 
-;;; Transient Menus
+;;; code-review Companion Navigation & Optional Edit Deferral
+
+(defvar magit-dash-diffrx-mode)
+
+(defun magit-dash-diffrx--code-review-target ()
+  "Return PR and position plist from the current `code-review-mode' buffer."
+  (unless (derived-mode-p 'code-review-mode)
+    (user-error "Not in a code-review buffer"))
+  (unless (fboundp 'code-review-db-get-pullreq)
+    (user-error "Package `code-review' is not loaded"))
+  (let* ((pr (or (code-review-db-get-pullreq)
+                 (user-error "No pull request associated with this code-review buffer")))
+         (owner (with-no-warnings (slot-value pr 'owner)))
+         (repo (with-no-warnings (slot-value pr 'repo)))
+         (num (with-no-warnings (slot-value pr 'number)))
+         (slug (and owner repo (format "%s/%s" owner repo)))
+         (cur (and (fboundp 'magit-current-section) (magit-current-section)))
+         (path nil)
+         (line nil))
+    (while (and cur (not path))
+      (let ((val (and (slot-boundp cur 'value) (funcall #'slot-value cur 'value))))
+        (cond
+         ((and (fboundp 'magit-file-section-p) (magit-file-section-p cur) (stringp val))
+          (setq path (replace-regexp-in-string "\\`[ab]/" "" (substring-no-properties val))))
+         ((and (listp val) (stringp (alist-get 'path val)))
+          (setq path (alist-get 'path val)))))
+      (unless path
+        (setq cur (and (slot-boundp cur 'parent) (funcall #'slot-value cur 'parent)))))
+    (when (fboundp 'code-review--resolve-worktree-position)
+      (when-let* ((pos (ignore-errors (code-review--resolve-worktree-position))))
+        (when (integerp (cdr pos))
+          (setq line (cdr pos)))))
+    (list :repo slug
+          :number num
+          :dir (or (and (boundp 'code-review-repo-worktree)
+                        (stringp code-review-repo-worktree)
+                        (file-directory-p code-review-repo-worktree)
+                        code-review-repo-worktree)
+                   (magit-dash-worktree-main-dir default-directory)
+                   default-directory)
+          :path path
+          :line line)))
+
+;;;###autoload
+(defun magit-dash-diffrx-open-diff-review ()
+  "Open `diff-review' for the PR shown in the current `code-review' buffer.
+When point is inside a file or hunk section, opens that file (and jumps
+to its line) in `diff-review'."
+  (interactive)
+  (let* ((target (magit-dash-diffrx--code-review-target))
+         (slug (plist-get target :repo))
+         (num (plist-get target :number))
+         (dir (plist-get target :dir))
+         (path (plist-get target :path))
+         (line (plist-get target :line))
+         (num-int (cond
+                   ((integerp num) num)
+                   ((stringp num) (string-to-number num))))
+         (existing (and slug num-int
+                        (magit-dash-review-file dir num-int slug)))
+         (rev-buf (cond
+                   ((and existing (file-readable-p existing) (fboundp 'diff-review-find-file))
+                    (diff-review-find-file existing))
+                   ((and slug num-int)
+                    (let ((rf (magit-dash-review-pr (list :repo slug :number num-int) dir)))
+                      (or (find-buffer-visiting rf) (current-buffer))))
+                   (t
+                    (user-error "Cannot resolve PR metadata for diff-review")))))
+    (when (and (buffer-live-p rev-buf) path
+               (fboundp 'diff-review--file-index)
+               (fboundp 'diff-review--open))
+      (with-current-buffer rev-buf
+        (when-let* ((idx (diff-review--file-index path))
+                    (fbuf (diff-review--open idx)))
+          (when (and line (fboundp 'diff-review--goto-line))
+            (with-current-buffer fbuf
+              (diff-review--goto-line line))))))))
+
+(defun magit-dash-diffrx--code-review-defer-advice (orig &rest args)
+  "Redirect `code-review' comment-editing ORIG (with ARGS) to `diff-review'."
+  (if (and magit-dash-diffrx-mode
+           magit-dash-diffrx-code-review-defer
+           (derived-mode-p 'code-review-mode))
+      (progn
+        (message "Editing is handled in diff-review; opening diff-review")
+        (magit-dash-diffrx-open-diff-review))
+    (apply orig args)))
+
+;;; Keymaps and Transient Menus
+
+(defvar-keymap magit-dash-diffrx-overview-comment-map
+  :doc "Comment commands in `diff-review-mode' under `c'."
+  "f" #'magit-dash-diffrx-comment-file
+  "r" #'diff-review-reply
+  "x" #'diff-review-toggle-resolved
+  "d" #'diff-review-delete-comment)
 
 ;;;###autoload (autoload 'magit-dash-diffrx-overview-menu "magit-dash-diffrx" nil t)
 (transient-define-prefix magit-dash-diffrx-overview-menu ()
@@ -601,6 +840,11 @@ syncs them; otherwise starts without comments."
     ("u"   "Next unviewed"          diff-review-next-unviewed)
     ("v"   "Toggle viewed"          diff-review-toggle-viewed)
     ("t"   "Toggle sidebar"         diff-review-toggle-sidebar)]
+   ["Comments"
+    ("cf"  "Comment on file"        magit-dash-diffrx-comment-file)
+    ("cr"  "Reply to thread"        diff-review-reply)
+    ("cx"  "Resolve / reopen"       diff-review-toggle-resolved)
+    ("cd"  "Delete comment"         diff-review-delete-comment)]
    ["Review"
     ("xa"  "Approve"                diff-review-approve)
     ("xc"  "Request changes"        diff-review-request-changes)
@@ -636,6 +880,7 @@ syncs them; otherwise starts without comments."
     ("t"   "Toggle sidebar"         diff-review-toggle-sidebar)]
    ["Comments"
     ("c"   "New comment"            diff-review-comment)
+    ("f"   "Comment on file"        magit-dash-diffrx-comment-file)
     ("r"   "Reply to thread"        diff-review-reply)
     ("x"   "Resolve / reopen"       diff-review-toggle-resolved)
     ("o"   "Toggle all threads"     diff-review-toggle-threads)
@@ -694,7 +939,7 @@ syncs them; otherwise starts without comments."
    magit-dash-diffrx--saved-keys)
   (setq magit-dash-diffrx--saved-keys nil))
 
-(defun magit-dash-diffrx--install ()
+(defun magit-dash-diffrx--install-diff-review ()
   "Install diffrx keybindings, advice, and hooks into `diff-review'."
   (when (and (featurep 'diff-review) (not magit-dash-diffrx--installed))
     (setq magit-dash-diffrx--installed t)
@@ -702,12 +947,18 @@ syncs them; otherwise starts without comments."
     (add-hook 'enable-theme-functions #'magit-dash-diffrx-refresh-faces)
     (add-hook 'diff-review-raw-mode-hook #'magit-dash-diffrx--on-raw-mode)
     (add-hook 'string-edit-minor-mode-hook #'magit-dash-diffrx--on-string-edit-minor-mode)
-    (advice-add 'diff-review--redraw-thread :after
+    (advice-add 'diff-review--redraw-thread :around
                 #'magit-dash-diffrx--redraw-thread-advice)
     (advice-add 'diff-review--decorate-comments :around
                 #'magit-dash-diffrx--decorate-comments-advice)
     (advice-add 'diff-review--insert-comments :around
                 #'magit-dash-diffrx--insert-comments-advice)
+    (advice-add 'magit-insert-heading :after
+                #'magit-dash-diffrx--insert-heading-advice)
+    (advice-add 'diff-review--thread-here :before-until
+                #'magit-dash-diffrx--thread-here-advice)
+    (advice-add 'diff-review--add-comment :around
+                #'magit-dash-diffrx--add-comment-advice)
     (advice-add 'diff-review--thread-string :filter-return
                 #'magit-dash-diffrx--thread-string-advice)
     (advice-add 'diff-review--read-body :around
@@ -724,6 +975,8 @@ syncs them; otherwise starts without comments."
       (magit-dash-diffrx--bind-key diff-review-mode-map "?" #'magit-dash-diffrx-overview-menu)
       (magit-dash-diffrx--bind-key diff-review-mode-map "m" #'magit-dash-diffrx-overview-menu)
       (magit-dash-diffrx--bind-key diff-review-mode-map "b" #'magit-dash-review-open-backend)
+      (magit-dash-diffrx--bind-key diff-review-mode-map "c"
+                                   (cons "comment" magit-dash-diffrx-overview-comment-map))
       (magit-dash-diffrx--bind-key diff-review-mode-map "o m" #'magit-dash-diffrx-open-magit)
       (magit-dash-diffrx--bind-key diff-review-mode-map "o p" #'magit-dash-pr)
       (magit-dash-diffrx--bind-key diff-review-mode-map "r n" #'magit-dash-diffrx-new-review)
@@ -734,6 +987,7 @@ syncs them; otherwise starts without comments."
       (magit-dash-diffrx--bind-key diff-review-file-command-map "?" #'magit-dash-diffrx-file-menu)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "m" #'magit-dash-diffrx-file-menu)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "b" #'magit-dash-review-open-backend)
+      (magit-dash-diffrx--bind-key diff-review-file-command-map "f" #'magit-dash-diffrx-comment-file)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g m" #'magit-dash-diffrx-open-magit)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g n" #'magit-dash-diffrx-new-review)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g f" #'magit-dash-diffrx-fresh-review)
@@ -754,8 +1008,26 @@ syncs them; otherwise starts without comments."
        '(menu-item "" magit-dash-review-open-backend
                    :filter (lambda (cmd) (when buffer-read-only cmd)))))))
 
+(defun magit-dash-diffrx--install-code-review ()
+  "Install `diff-review' bindings and edit deferral in `code-review'."
+  (when (and (featurep 'code-review) (not magit-dash-diffrx--cr-installed))
+    (setq magit-dash-diffrx--cr-installed t)
+    (when (boundp 'code-review-mode-map)
+      (magit-dash-diffrx--bind-key code-review-mode-map "b" #'magit-dash-diffrx-open-diff-review))
+    (advice-add 'code-review-comment-add-or-edit :around
+                #'magit-dash-diffrx--code-review-defer-advice)
+    (advice-add 'code-review-submit-single-diff-comment-at-point :around
+                #'magit-dash-diffrx--code-review-defer-advice)
+    (advice-add 'code-review-comment-code-suggestion :around
+                #'magit-dash-diffrx--code-review-defer-advice)))
+
+(defun magit-dash-diffrx--install ()
+  "Install diffrx integrations for any loaded review packages."
+  (magit-dash-diffrx--install-diff-review)
+  (magit-dash-diffrx--install-code-review))
+
 (defun magit-dash-diffrx--uninstall ()
-  "Remove diffrx keybindings, advice, and hooks from `diff-review'."
+  "Remove diffrx keybindings, advice, and hooks from review packages."
   (when magit-dash-diffrx--installed
     (setq magit-dash-diffrx--installed nil)
     (remove-hook 'enable-theme-functions #'magit-dash-diffrx-refresh-faces)
@@ -764,39 +1036,49 @@ syncs them; otherwise starts without comments."
     (advice-remove 'diff-review--redraw-thread #'magit-dash-diffrx--redraw-thread-advice)
     (advice-remove 'diff-review--decorate-comments #'magit-dash-diffrx--decorate-comments-advice)
     (advice-remove 'diff-review--insert-comments #'magit-dash-diffrx--insert-comments-advice)
+    (advice-remove 'magit-insert-heading #'magit-dash-diffrx--insert-heading-advice)
+    (advice-remove 'diff-review--thread-here #'magit-dash-diffrx--thread-here-advice)
+    (advice-remove 'diff-review--add-comment #'magit-dash-diffrx--add-comment-advice)
     (advice-remove 'diff-review--thread-string #'magit-dash-diffrx--thread-string-advice)
     (advice-remove 'diff-review--read-body #'magit-dash-diffrx--read-body-advice)
     (advice-remove 'string-edit #'magit-dash-diffrx--string-edit-advice)
     (advice-remove 'diff-review--branch-file #'magit-dash-diffrx--branch-file-advice)
     (advice-remove 'diff-review--range-file #'magit-dash-diffrx--range-file-advice)
-    (advice-remove 'diff-review--file-header #'magit-dash-diffrx--file-header-advice)
-    (magit-dash-diffrx--restore-keys)))
+    (advice-remove 'diff-review--file-header #'magit-dash-diffrx--file-header-advice))
+  (when magit-dash-diffrx--cr-installed
+    (setq magit-dash-diffrx--cr-installed nil)
+    (advice-remove 'code-review-comment-add-or-edit #'magit-dash-diffrx--code-review-defer-advice)
+    (advice-remove 'code-review-submit-single-diff-comment-at-point
+                   #'magit-dash-diffrx--code-review-defer-advice)
+    (advice-remove 'code-review-comment-code-suggestion
+                   #'magit-dash-diffrx--code-review-defer-advice))
+  (magit-dash-diffrx--restore-keys))
 
 (defvar magit-dash-diffrx-mode)
 
 (defun magit-dash-diffrx--on-after-load (file)
-  "Install diffrx integrations when `diff-review' loads from FILE."
+  "Install diffrx integrations when `diff-review' or `code-review' loads from FILE."
   (when (and magit-dash-diffrx-mode
              (stringp file)
-             (string-match-p "diff-review" file)
-             (featurep 'diff-review))
+             (or (and (string-match-p "diff-review" file) (featurep 'diff-review))
+                 (and (string-match-p "code-review" file) (featurep 'code-review))))
     (magit-dash-diffrx--install)))
 
 ;;;###autoload
 (define-minor-mode magit-dash-diffrx-mode
   "Global minor mode layering enhanced UX onto `diff-review'.
-Adds mode-specific transient menus, clear routes out to `code-review'
-and Magit, write-protected raw JSON buffers, alternating comment gray
-shades, real Markdown/GFM mode for comment composition, and
-state-directory / independent session helpers.  Safe to enable before
-`diff-review' loads."
+Adds mode-specific transient menus, file-only thread rendering and
+commands, clear routes between `diff-review', `code-review', and Magit,
+write-protected raw JSON buffers, alternating comment gray shades, real
+Markdown/GFM mode for comment composition, and state-directory /
+independent session helpers.  Safe to enable before `diff-review' or
+`code-review' loads."
   :global t
   :group 'magit-dash-diffrx
   (if magit-dash-diffrx-mode
       (progn
         (add-hook 'after-load-functions #'magit-dash-diffrx--on-after-load)
-        (when (featurep 'diff-review)
-          (magit-dash-diffrx--install)))
+        (magit-dash-diffrx--install))
     (remove-hook 'after-load-functions #'magit-dash-diffrx--on-after-load)
     (magit-dash-diffrx--uninstall)))
 

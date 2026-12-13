@@ -125,8 +125,8 @@ FILE is the loaded file passed by `after-load-functions'."
                (fboundp 'magit-dash-pr-dashboard--setup-code-review-keys))
       (magit-dash-pr-dashboard--setup-code-review-keys))
     (when (and magit-dash-global-enable-diffrx
-               (string-match-p "diff-review" file)
-               (featurep 'diff-review)
+               (or (and (string-match-p "diff-review" file) (featurep 'diff-review))
+                   (and (string-match-p "code-review" file) (featurep 'code-review)))
                (locate-library "magit-dash-diffrx"))
       (require 'magit-dash-diffrx)
       (magit-dash-diffrx-mode 1))))
