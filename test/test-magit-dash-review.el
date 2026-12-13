@@ -3776,5 +3776,100 @@ alist of path to state, :head GitHub's head.  Seam and gh calls are logged."
           (should (equal (map-elt (magit-dash-review--read-json-file rf) "root")
                          (file-name-as-directory (expand-file-name ".wt/cr-21" default-directory)))))))))
 
+(ert-deftest magit-dash-review/file-only-submit-payloads-and-describe ()
+  "File-only comments serialize as subjectType FILE for GraphQL and line nil for code-review."
+  (let* ((fc (magit-dash-review-test/c "id" "f1" "path" "a.el" "body" "file note"))
+         (gql (magit-dash-review--thread-payload fc))
+         (cr (magit-dash-review--cr-comment-item fc)))
+    (should (equal (map-elt gql "path") "a.el"))
+    (should (equal (map-elt gql "body") "file note"))
+    (should (equal (map-elt gql "subjectType") "FILE"))
+    (should-not (map-contains-key gql "line"))
+    (should-not (map-contains-key gql "side"))
+    (should (equal cr '(:id "c:f1" :path "a.el" :body "file note" :line nil :side nil)))
+    (should (equal (magit-dash-review--cr-describe
+                    (magit-dash-review-test/c "id" "c:f1" "path" "a.el"))
+                   "c:f1 (a.el)"))))
+
+(ert-deftest magit-dash-review/file-only-graphql-and-cr-submit ()
+  "File-only GitHub threads transcode and submit on both GraphQL and code-review paths."
+  (magit-dash-review-test/with-temp-dir
+    (let* ((gh-node `((id . "PRRT_f1")
+                      (path . "a.el")
+                      (isResolved . :false)
+                      (comments
+                       . ((nodes
+                           . (((id . "PRRC_f1")
+                               (author . ((login . "octo")))
+                               (body . "File feedback")
+                               (createdAt . "2026-12-01T00:00:00Z"))))))))
+           (transcoded (magit-dash-review-json-transcode-thread
+                        gh-node default-directory "H1" "abc"))
+           (new-cr (magit-dash-review-test/c
+                    "id" "new-file"
+                    "path" "b.el"
+                    "body" "New file comment"
+                    "resolved" :false
+                    "replies" []))
+           (verdict (magit-dash-review-test/c "state" "comment" "head" "H1"))
+           (file (magit-dash-review-test/submit-file
+                  (list transcoded new-cr) verdict "H1")))
+      (should (equal (map-elt transcoded "path") "a.el"))
+      (should-not (map-contains-key transcoded "lines"))
+      ;; 1. code-review submit path keeps :line nil and :side nil.
+      (magit-dash-review-test/with-cr (list :submit #'magit-dash-review-test/cr-ok-submit)
+        (magit-dash-review-submit file "summary")
+        (let* ((call (magit-dash-review-test/cr-call 'submit))
+               (keys (nth 2 call))
+               (items (plist-get keys :comments)))
+          (should (= (length items) 1))
+          (should (equal (car items)
+                         '(:id "c:new-file" :path "b.el" :body "New file comment"
+                               :line nil :side nil)))))
+      ;; 2. legacy/GraphQL submit path sets subjectType: FILE.
+      (let ((file2 (magit-dash-review-test/submit-file
+                    (list (magit-dash-review-test/c
+                           "id" "gql-file" "path" "b.el"
+                           "body" "GraphQL file" "resolved" :false "replies" []))
+                    verdict "H1"))
+            (captured-inputs nil))
+        (let ((magit-dash-review-submit-via-code-review nil)
+              (magit-dash-review-sync-viewed nil))
+          (cl-letf (((symbol-function 'magit-dash-review--fetch-pr-metadata)
+                     (lambda (&rest _) '((headRefOid . "H1") (id . "PR_ID"))))
+                    ((symbol-function 'magit-dash-review--fetch-pr-node-id)
+                     (lambda (&rest _) "PR_ID"))
+                    ((symbol-function 'magit-dash-review--gh-graphql)
+                     (lambda (query vars _dir)
+                       (let ((inp (map-elt vars "input")))
+                         (push inp captured-inputs)
+                         (cond
+                          ((string-match-p "addPullRequestReviewThread" query)
+                           '((data . ((addPullRequestReviewThread
+                                       . ((thread
+                                           . ((id . "PRRT_1")
+                                              (comments
+                                               . ((nodes
+                                                   . (((id . "PRRC_1")
+                                                       (path . "b.el")
+                                                       (body . "GraphQL file"))))))))))))))
+                          ((string-match-p "submitPullRequestReview" query)
+                           '((data . ((submitPullRequestReview
+                                       . ((pullRequestReview
+                                           . ((id . "PRR_1")
+                                              (state . "COMMENTED")))))))))
+                          (t
+                           '((data . ((addPullRequestReview
+                                       . ((pullRequestReview
+                                           . ((id . "PRR_1")
+                                              (state . "PENDING"))))))))))))))
+            (magit-dash-review-submit file2 "summary")
+            (let* ((thread-inp (seq-find (lambda (i) (equal (map-elt i "path") "b.el"))
+                                         captured-inputs)))
+              (should thread-inp)
+              (should (equal (map-elt thread-inp "subjectType") "FILE"))
+              (should-not (map-contains-key thread-inp "line"))
+              (should-not (map-contains-key thread-inp "side")))))))))
+
 (provide 'test-magit-dash-review)
 ;;; test-magit-dash-review.el ends here

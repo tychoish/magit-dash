@@ -1056,14 +1056,17 @@ Those have no `gh_thread_id' and a status other than draft or sent."
          (side (map-elt c "diff_side")))
     (setf (map-elt t-ht "path") (map-elt c "path"))
     (setf (map-elt t-ht "body") (or (map-elt c "body") ""))
-    (when (or l2 l1)
-      (setf (map-elt t-ht "line") (or l2 l1)))
-    (when (and l1 l2 (< l1 l2))
-      (setf (map-elt t-ht "startLine") l1))
-    (when (member side '("LEFT" "RIGHT"))
-      (setf (map-elt t-ht "side") side)
-      (when (map-elt t-ht "startLine")
-        (setf (map-elt t-ht "startSide") side)))
+    (cond
+     ((or l2 l1)
+      (setf (map-elt t-ht "line") (or l2 l1))
+      (when (and l1 l2 (< l1 l2))
+        (setf (map-elt t-ht "startLine") l1))
+      (when (member side '("LEFT" "RIGHT"))
+        (setf (map-elt t-ht "side") side)
+        (when (map-elt t-ht "startLine")
+          (setf (map-elt t-ht "startSide") side))))
+     ((map-elt c "path")
+      (setf (map-elt t-ht "subjectType") "FILE")))
     t-ht))
 
 (defun magit-dash-review--node-matches-p (c node strict)
@@ -1681,14 +1684,16 @@ The legacy body of `magit-dash-review-submit'; see there."
   (let* ((lines (append (map-elt c "lines") nil))
          (l1 (nth 0 lines))
          (l2 (nth 1 lines))
-         (side (cond
-                ((member (map-elt c "diff_side") '("LEFT" "RIGHT"))
-                 (map-elt c "diff_side"))
-                (t "RIGHT")))
+         (has-line (or l2 l1))
+         (side (when has-line
+                 (cond
+                  ((member (map-elt c "diff_side") '("LEFT" "RIGHT"))
+                   (map-elt c "diff_side"))
+                  (t "RIGHT"))))
          (item (list :id (concat "c:" (or (map-elt c "id") ""))
                      :path (map-elt c "path")
                      :body (or (map-elt c "body") "")
-                     :line (or l2 l1)
+                     :line has-line
                      :side side)))
     (cond
      ((and l1 l2 (< l1 l2))
@@ -2120,11 +2125,13 @@ The record goes when no item is left.  Nothing is written when FILE has none."
         (magit-dash-review--write-json-file file data stamp)))))
 
 (defun magit-dash-review--cr-describe (entry)
-  "Return a short name for the pending record ENTRY: its id and path:line."
+  "Return a short name for the pending record ENTRY: its id and path[:line]."
   (format "%s%s" (map-elt entry "id")
           (cond
-           ((map-elt entry "path")
+           ((and (map-elt entry "path") (map-elt entry "line"))
             (format " (%s:%s)" (map-elt entry "path") (map-elt entry "line")))
+           ((map-elt entry "path")
+            (format " (%s)" (map-elt entry "path")))
            (t ""))))
 
 (defun magit-dash-review--cr-entry-id (entry)
