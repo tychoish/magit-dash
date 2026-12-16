@@ -362,6 +362,25 @@ Last refreshed: [2026-11-06 Fri 12:00]
     (should (eq (lookup-key map (kbd "o x")) #'magit-dash-pr-status-stop-timer)))
   (should (eq (lookup-key magit-dash-mode-map (kbd "m o")) #'magit-dash-open-repo)))
 
+(ert-deftest md-test/transient-menus-expose-pr-status-org ()
+  "Every PR/GitHub/dashboard transient menu exposes the Org PR status commands."
+  (require 'magit-dash-status)
+  (require 'magit-dash-actionable)
+  (dolist (menu '(magit-dash-menu
+                  magit-dash-pr-dashboard-menu
+                  magit-dash-pr-views-menu
+                  magit-dash-status-pr-menu
+                  magit-dash-dispatch
+                  magit-dash-gh-menu
+                  magit-dash-actionable-menu))
+    (let ((flat (format "%S" (get menu 'transient--layout))))
+      (should (string-match-p "magit-dash-pr-status-sync\\b" flat))
+      (should (string-match-p "magit-dash-pr-status-visit-file\\b" flat))))
+  (let ((views-flat (format "%S" (get 'magit-dash-pr-views-menu 'transient--layout))))
+    (should (string-match-p "magit-dash-pr-status-sync-here\\b" views-flat))
+    (should (string-match-p "magit-dash-pr-status-start-timer\\b" views-flat))
+    (should (string-match-p "magit-dash-pr-status-stop-timer\\b" views-flat))))
+
 (ert-deftest md-test/failure-warning-escalation ()
   (md-test/with-file f nil
     (let ((magit-dash-pr-status-file f)

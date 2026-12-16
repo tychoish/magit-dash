@@ -4647,8 +4647,8 @@ Key groups mirror `magit-dash-menu': w worktree, c CI, v view, f filter, m mark.
                           "Sync marked"
                         "Sync this view"))
      magit-dash-pr-status-sync-here)
-    ("oo"  "Sync all"                 magit-dash-pr-status-sync)
-    ("of"  "Visit file"               magit-dash-pr-status-visit-file)
+    ("oo"  "Sync all to Org"          magit-dash-pr-status-sync)
+    ("of"  "Visit Org file"           magit-dash-pr-status-visit-file)
     ("ot"  "Start timer"              magit-dash-pr-status-start-timer)
     ("ox"  "Stop timer"               magit-dash-pr-status-stop-timer)]]
   [["View"
@@ -4678,12 +4678,19 @@ Key groups mirror `magit-dash-menu': w worktree, c CI, v view, f filter, m mark.
     ("q"   "Quit"                     magit-dash-pr-dashboard-quit)]])
 
 (transient-define-prefix magit-dash-pr-views-menu ()
-  "Jump to a pull request dashboard view."
+  "Jump to a pull request dashboard view or sync PR tasks to Org."
   [["Pull Requests"
     ("m" "All repos — my PRs"    magit-dash-pr-dash-mine)
     ("h" "This repo — open PRs"  magit-dash-pr-dash-here)
     ("n" "This repo — my PRs"    magit-dash-pr-dash-mine-here)
-    ("c" "Merge conflicts"       magit-dash-pr-dash-conflicts)]])
+    ("c" "Merge conflicts"       magit-dash-pr-dash-conflicts)]
+   ["PR status (Org)"
+    ("os" "Sync this view"       magit-dash-pr-status-sync-here
+     :inapt-if-not (lambda () (derived-mode-p 'magit-dash-mode 'magit-dash-pr-dashboard-mode)))
+    ("oo" "Sync all to Org"      magit-dash-pr-status-sync)
+    ("of" "Visit Org file"       magit-dash-pr-status-visit-file)
+    ("ot" "Start timer"          magit-dash-pr-status-start-timer)
+    ("ox" "Stop timer"           magit-dash-pr-status-stop-timer)]])
 
 ;;;; In-memory PR tracking
 

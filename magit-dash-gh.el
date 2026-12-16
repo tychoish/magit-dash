@@ -51,6 +51,8 @@
 (declare-function magit-dash-repo-gh-host "magit-dash")
 (declare-function magit-dash--repo-at-point "magit-dash")
 (declare-function magit-dash--repo-at-point-p "magit-dash")
+(autoload 'magit-dash-pr-status-sync "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-visit-file "magit-dash-pr-status-org" nil t)
 (defvar magit-dash-repo-list)
 
 ;;; Core helpers shared by all magit-dash-gh-* modules
@@ -1626,6 +1628,9 @@ to the other configured account."
    ("w" "Trigger workflow run"         magit-dash-gh-workflow-run)
    ("u" "Switch users"                 magit-dash-gh-auth-switch)
    ("r" "Refresh status data"          magit-dash-status-refresh-all)]
+  ["PR status (Org)"
+   ("s" "Sync PR tasks to Org"         magit-dash-pr-status-sync)
+   ("f" "Visit PR status Org file"     magit-dash-pr-status-visit-file)]
   ["Quit"
    ("q" "Quit"                         transient-quit-one)])
 ;;;; Latest check attempts

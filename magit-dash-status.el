@@ -55,6 +55,8 @@
 (declare-function magit-dash-pr-fetch "magit-dash-pr")
 (declare-function magit-dash-pr-code-review-available-p "magit-dash-pr")
 (declare-function magit-dash-gh-workflow-run "magit-dash-gh-actions")
+(autoload 'magit-dash-pr-status-sync "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-visit-file "magit-dash-pr-status-org" nil t)
 
 (defgroup magit-dash-status nil
   "GitHub status and PR integration in `magit-status' buffers."
@@ -783,7 +785,10 @@ Calls CALLBACK with list of PR plists."
     :inapt-if-not magit-dash-status--has-pr-at-point-p)
    ("o" "Open PR dashboard"            magit-dash-pr)
    ("g" "Refresh PR data"              magit-dash-status-pr-refresh)
-   ("q" "Quit"                         transient-quit-one)])
+   ("q" "Quit"                         transient-quit-one)]
+  ["PR status (Org)"
+   ("s" "Sync PR tasks to Org"         magit-dash-pr-status-sync)
+   ("f" "Visit PR status Org file"     magit-dash-pr-status-visit-file)])
 
 ;;; Central Magit Dash Dispatcher (bound to "." and in magit-dispatch)
 
@@ -820,6 +825,9 @@ Calls CALLBACK with list of PR plists."
    ("w" "Trigger workflow run"         magit-dash-gh-workflow-run)
    ("u" "Switch users"                 magit-dash-gh-auth-switch)
    ("r" "Refresh status data"          magit-dash-status-refresh-all)]
+  ["PR status (Org)"
+   ("s" "Sync PR tasks to Org"         magit-dash-pr-status-sync)
+   ("f" "Visit PR status Org file"     magit-dash-pr-status-visit-file)]
   ["Quit"
    ("q" "Quit"                         transient-quit-one)])
 ;;; Setup Function

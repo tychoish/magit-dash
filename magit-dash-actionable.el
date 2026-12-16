@@ -17,6 +17,8 @@
 (require 'seq)
 
 (declare-function magit-dash-gh-ci--failure-p "magit-dash-gh-ci")
+(autoload 'magit-dash-pr-status-sync "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-visit-file "magit-dash-pr-status-org" nil t)
 (defvar magit-dash--inhibit-dashux)
 
 (defvar magit-dash-actionable--why-cache (make-hash-table :test #'equal)
@@ -292,6 +294,9 @@ of other buffers."
    ["Pull request"
     :if magit-dash-actionable--pr-p
     ("o" "Open in browser" magit-dash-actionable-open-pr)]
+   ["PR status (Org)"
+    ("fs" "Sync PR tasks to Org" magit-dash-pr-status-sync)
+    ("ff" "Visit PR status Org file" magit-dash-pr-status-visit-file)]
    ["View"
     ("g" "Refresh" magit-dash-actionable-refresh)
     ("d" "Full dashboard" magit-dash-open)]])

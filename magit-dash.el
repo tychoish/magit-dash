@@ -5936,8 +5936,8 @@ Indicates whether batch operations target all repos or marked repos."
    ["PR status (Org)"
     ("os"  (lambda () (if (magit-dash--has-marks-p) "Sync marked" "Sync this view"))
      magit-dash-pr-status-sync-here)
-    ("oo"  "Sync all"        magit-dash-pr-status-sync)
-    ("of"  "Visit file"      magit-dash-pr-status-visit-file)
+    ("oo"  "Sync all to Org" magit-dash-pr-status-sync)
+    ("of"  "Visit Org file"  magit-dash-pr-status-visit-file)
     ("ot"  "Start timer"     magit-dash-pr-status-start-timer)
     ("ox"  "Stop timer"      magit-dash-pr-status-stop-timer)]
    ["Dashboard"

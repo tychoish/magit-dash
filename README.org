@@ -512,11 +512,14 @@ are marked DONE.  Add every file to =org-agenda-files=, =denote-directory= or
 another file stay there when a repository is moved to its own file.
 
 From the repository list and the PR dashboard, =o= is the prefix (also in
-the =?= menu): =o s= syncs the files for the marked rows, else every row of the
+the =?= menu and =magit-dash-pr-views-menu=): =o s= syncs the files for the marked rows, else every row of the
 current view (=C-u= for the row at point only), =o o= syncs everything,
 =o f= visits the file for the row at point, and =o t= / =o x= start and stop
 the hourly timer.  (=o= used to be =magit-dash-open-repo= in the
-repository list; that is now =m o=.)  A scoped sync still writes every PR routed to a shared file,
+repository list; that is now =m o=.)  =magit-dash-status-pr-menu=,
+=magit-dash-dispatch=, and =magit-dash-gh-menu= also expose =s= to sync
+and =f= to visit the Org file (=f s= / =f f= in =magit-dash-actionable-menu=).
+A scoped sync still writes every PR routed to a shared file,
 so a shared file is never left holding only part of its PRs.
 
 Repository list buffers are named =*magit-dash-repos[VIEW]*=, with the
