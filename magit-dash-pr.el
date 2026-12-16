@@ -4654,7 +4654,7 @@ Key groups mirror `magit-dash-menu': w worktree, c CI, v view, f filter, m mark.
                           "Sync marked"
                         "Sync this view"))
      magit-dash-pr-status-sync-here)
-    ("oo"  "Sync all to Org"          magit-dash-pr-status-sync)
+    ("oo"  "Sync view to Org"         magit-dash-pr-status-sync)
     ("of"  "Visit Org file"           magit-dash-pr-status-visit-file)
     ("ot"  "Start timer"              magit-dash-pr-status-start-timer)
     ("ox"  "Stop timer"               magit-dash-pr-status-stop-timer)]]
@@ -4694,7 +4694,10 @@ Key groups mirror `magit-dash-menu': w worktree, c CI, v view, f filter, m mark.
    ["PR status (Org)"
     ("os" "Sync this view"       magit-dash-pr-status-sync-here
      :inapt-if-not (lambda () (derived-mode-p 'magit-dash-mode 'magit-dash-pr-dashboard-mode)))
-    ("oo" "Sync all to Org"      magit-dash-pr-status-sync)
+    ("oo" (lambda () (if (derived-mode-p 'magit-dash-pr-dashboard-mode)
+                         "Sync view to Org"
+                       "Sync PRs to Org…"))
+     magit-dash-pr-status-sync)
     ("of" "Visit Org file"       magit-dash-pr-status-visit-file)
     ("ot" "Start timer"          magit-dash-pr-status-start-timer)
     ("ox" "Stop timer"           magit-dash-pr-status-stop-timer)]])
