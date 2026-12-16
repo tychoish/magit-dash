@@ -284,6 +284,10 @@ of other buffers."
     ("p" "Push" magit-dash-actionable-push :inapt-if-not magit-dash-actionable--repo-p)
     ("u" "Pull" magit-dash-actionable-pull :inapt-if-not magit-dash-actionable--repo-p)
     ("x" "Stage all" magit-dash-stage-all :inapt-if-not magit-dash-actionable--repo-p)
+    ("aw" "Workflows" magit-dash-agent-shell-workflow
+     :inapt-if-not magit-dash--agent-shell-workflow-available-p)
+    ("ad" "Dispatch workflow" magit-dash-dispatch-workflow
+     :inapt-if-not magit-dash--agent-shell-workflow-available-p)
     ("?" "Full menu" magit-dash-menu :inapt-if-not magit-dash-actionable--repo-p)]
    ["Pull request"
     :if magit-dash-actionable--pr-p

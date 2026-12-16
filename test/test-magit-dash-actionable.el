@@ -296,5 +296,16 @@
         (should (equal (magit-dash-repo-path (caar tabulated-list-entries))
                        "/tmp/repo-a"))))))
 
+(ert-deftest magit-dash-actionable/menu-exposes-workflows ()
+  "`magit-dash-actionable-menu' exposes workflow dispatch commands."
+  (let* ((aw (transient-get-suffix 'magit-dash-actionable-menu "aw"))
+         (ad (transient-get-suffix 'magit-dash-actionable-menu "ad"))
+         (aw-plist (if (integerp (car aw)) (nth 2 aw) (cdr aw)))
+         (ad-plist (if (integerp (car ad)) (nth 2 ad) (cdr ad))))
+    (should aw)
+    (should ad)
+    (should (eq (plist-get aw-plist :command) 'magit-dash-agent-shell-workflow))
+    (should (eq (plist-get ad-plist :command) 'magit-dash-dispatch-workflow))))
+
 (provide 'test-magit-dash-actionable)
 ;;; test-magit-dash-actionable.el ends here
