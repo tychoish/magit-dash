@@ -78,6 +78,10 @@
 (declare-function magit-checkout "magit-branch")
 (declare-function magit-merge-plain "magit-merge")
 (declare-function magit-git-rebase "magit-sequence")
+(declare-function magit-dash-actionable-refresh "magit-dash-actionable" ())
+
+(defvar magit-dash--inhibit-dashux nil
+  "Non-nil prevents `magit-dash-mode' from enabling `dashux-mode'.")
 (declare-function magit-anything-modified-p "magit-status")
 (declare-function magit-dash-worktree-for-branch "magit-dash-worktree")
 (declare-function magit-worktree-checkout "magit-worktree")
@@ -3304,7 +3308,8 @@ Registers command abbreviations and adjusts idle delay."
   (setq-local magit-dash-show-discovered-worktrees magit-dash-show-discovered-worktrees)
   (setq-local magit-dash-show-discovered-submodules magit-dash-show-discovered-submodules)
   (magit-dash--which-key-setup)
-  (dashux-mode 1))
+  (unless magit-dash--inhibit-dashux
+    (dashux-mode 1)))
 
 (defun magit-dash--row-stale-p (stats &optional now)
   "Return non-nil when the repo row backed by STATS should be dimmed.
@@ -3739,39 +3744,44 @@ When invoked outside `magit-dash-mode', safely redirects to the
 `magit-dash-buffer-name' buffer if live, preventing accidental corruption
 of other buffers."
   (interactive)
-  (if (not (derived-mode-p 'magit-dash-mode))
-      (if-let* ((buf (get-buffer magit-dash-buffer-name)))
-          (if (and (buffer-live-p buf)
-                   (with-current-buffer buf (derived-mode-p 'magit-dash-mode)))
-              (with-current-buffer buf
-                (magit-dash-refresh))
-            (when (called-interactively-p 'interactive)
-              (user-error "Buffer %s is not in magit-dash-mode" magit-dash-buffer-name)))
-        (when (called-interactively-p 'interactive)
-          (user-error "No %s buffer exists" magit-dash-buffer-name)))
+  (cond
+   ((derived-mode-p 'magit-dash-actionable-mode)
+    (magit-dash-actionable-refresh))
+   ((not (derived-mode-p 'magit-dash-mode))
+    (if-let* ((buf (get-buffer magit-dash-buffer-name)))
+        (if (and (buffer-live-p buf)
+                 (with-current-buffer buf (derived-mode-p 'magit-dash-mode)))
+            (with-current-buffer buf
+              (magit-dash-refresh))
+          (when (called-interactively-p 'interactive)
+            (user-error "Buffer %s is not in magit-dash-mode" magit-dash-buffer-name)))
+      (when (called-interactively-p 'interactive)
+        (user-error "No %s buffer exists" magit-dash-buffer-name))))
+   (t
     (magit-dash--cancel-refresh-jobs)
     (let ((visible-base (magit-dash--view-visible-base)))
       (magit-dash--discover-worktrees visible-base)
-    (let ((subm-handle (magit-dash--discover-submodules nil visible-base)))
-      (magit-dash--rebuild-submodule-path-set)
-      (let* ((repos (magit-dash--view-repos)))
-        (when magit-dash--view-name
-          (setq-local mode-name (format "Repos[%s]" magit-dash--view-name)))
-        (setq tabulated-list-format (magit-dash--build-format repos))
-        (tabulated-list-init-header)
-        (setq tabulated-list-entries (seq-map #'magit-dash--build-entry repos))
-        (magit-dash--print)
-        (let* ((dash-buf (current-buffer))
-               (_ (when tabulated-list-entries
-                    (magit-dash--dim-buffer dash-buf)))
-               (refresh-handle (magit-dash--refresh-repos
-                                repos nil nil
-                                (lambda ()
-                                  (magit-dash--undim-buffer dash-buf)) dash-buf)))
-          (setq magit-dash--refresh-cancel-handle
-                (lambda (&optional action)
-                  (when (functionp subm-handle) (funcall subm-handle action))
-                  (when (functionp refresh-handle) (funcall refresh-handle action))))))))))
+      (let ((subm-handle (magit-dash--discover-submodules nil visible-base)))
+        (magit-dash--rebuild-submodule-path-set)
+        (let* ((repos (magit-dash--view-repos)))
+          (when magit-dash--view-name
+            (setq-local mode-name (format "Repos[%s]" magit-dash--view-name)))
+          (setq tabulated-list-format (magit-dash--build-format repos))
+          (tabulated-list-init-header)
+          (setq tabulated-list-entries (seq-map #'magit-dash--build-entry repos))
+          (magit-dash--print)
+          (let* ((dash-buf (current-buffer))
+                 (_ (when tabulated-list-entries
+                      (magit-dash--dim-buffer dash-buf)))
+                 (refresh-handle (magit-dash--refresh-repos
+                                  repos nil nil
+                                  (lambda ()
+                                    (magit-dash--undim-buffer dash-buf))
+                                  dash-buf)))
+            (setq magit-dash--refresh-cancel-handle
+                  (lambda (&optional action)
+                    (when (functionp subm-handle) (funcall subm-handle action))
+                    (when (functionp refresh-handle) (funcall refresh-handle action)))))))))))
 
 (defun magit-dash-hard-refresh ()
   "Clear all caches and repopulate the dashboard from scratch.

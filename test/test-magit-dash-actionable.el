@@ -134,7 +134,7 @@
         (should (string-match-p "work@github.com" header-line-format))))))
 
 (ert-deftest magit-dash-actionable-refresh-clears-header-on-clean-success ()
-  "A refresh that completes with no problems removes the loading header."
+  "A refresh that completes with no problems restores column headers."
   (with-temp-buffer
     (magit-dash-actionable-mode)
     (let ((magit-dash-repo-list nil)
@@ -144,7 +144,82 @@
         (magit-dash-actionable-refresh)
         (should (string-match-p "loading" header-line-format))
         (funcall callbacks nil)
-        (should (null header-line-format))))))
+        (should header-line-format)
+        (should-not (string-match-p "loading" (format-mode-line header-line-format)))))))
+
+(ert-deftest magit-dash-actionable/open-preserves-buffer-name ()
+  "Opening actionable view keeps *magit-dash-actions* even alongside repos view."
+  (let ((repos-buf (get-buffer-create "*magit-dash-repos*"))
+        (actions-buf nil)
+        (magit-dash-repo-list nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'magit-dash--view-repos) (lambda (&rest _) nil))
+                  ((symbol-function 'magit-dash--discover-worktrees) (lambda (&rest _) nil))
+                  ((symbol-function 'magit-dash--prune-worktrees) (lambda (&rest _) nil))
+                  ((symbol-function 'magit-dash-pr-status-collect-all-async)
+                   (lambda (on-ok &rest _) (funcall on-ok nil) #'ignore))
+                  ((symbol-function 'pop-to-buffer) (lambda (buf &rest _) buf)))
+          (with-current-buffer repos-buf
+            (magit-dash-mode)
+            (should (bound-and-true-p dashux-mode)))
+          (magit-dash-actionable-open)
+          (setq actions-buf (get-buffer "*magit-dash-actions*"))
+          (should (buffer-live-p actions-buf))
+          (with-current-buffer actions-buf
+            (should (string= (buffer-name) "*magit-dash-actions*"))
+            (should (eq major-mode 'magit-dash-actionable-mode))
+            (should-not (bound-and-true-p dashux-mode))
+            (should header-line-format)
+            ;; Direct mode re-activation (without `magit-dash--inhibit-dashux')
+            ;; also restores `*magit-dash-actions*' rather than keeping dashux's name.
+            (magit-dash-actionable-mode)
+            (should (string= (buffer-name) "*magit-dash-actions*"))
+            (should-not (bound-and-true-p dashux-mode))))
+      (when (buffer-live-p repos-buf) (kill-buffer repos-buf))
+      (when (buffer-live-p actions-buf) (kill-buffer actions-buf)))))
+
+(ert-deftest magit-dash-actionable/tag-and-refresh-keep-actionable-view ()
+  "Tagging or refreshing in actionable mode keeps the filtered view and header."
+  (let* ((dirty-repo (magit-dash-repo--make :name "dirty-repo" :path "/tmp/dirty-repo"))
+         (clean-repo (magit-dash-repo--make :name "clean-repo" :path "/tmp/clean-repo"))
+         (magit-dash-repo-list (list dirty-repo clean-repo))
+         (magit-dash--repo-tags (make-hash-table :test #'equal))
+         (view-repos-called nil)
+         (buf (get-buffer-create "*magit-dash-actions*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'magit-dash--view-repos)
+                   (lambda (&rest _) (setq view-repos-called t) nil))
+                  ((symbol-function 'magit-dash--get-stats)
+                   (lambda (repo)
+                     (if (eq repo dirty-repo)
+                         '(:branch "main" :dirty t :ahead 0 :behind 0)
+                       '(:branch "main" :dirty nil :ahead 0 :behind 0))))
+                  ((symbol-function 'magit-dash--get-stats-fast)
+                   (lambda (repo)
+                     (if (eq repo dirty-repo)
+                         '(:branch "main" :dirty t :ahead 0 :behind 0)
+                       '(:branch "main" :dirty nil :ahead 0 :behind 0))))
+                  ((symbol-function 'magit-dash--repo-tags-list)
+                   (lambda (repo) (gethash (magit-dash-repo-path repo) magit-dash--repo-tags)))
+                  ((symbol-function 'magit-dash--save-tags) #'ignore)
+                  ((symbol-function 'completing-read) (lambda (&rest _) "focus"))
+                  ((symbol-function 'magit-dash-pr-status-collect-all-async)
+                   (lambda (on-ok &rest _) (funcall on-ok nil) #'ignore)))
+          (with-current-buffer buf
+            (magit-dash-actionable-mode)
+            (magit-dash-actionable-refresh)
+            (goto-char (point-min))
+            (should (eq (tabulated-list-get-id) dirty-repo))
+            (should (= (length tabulated-list-entries) 1))
+            (magit-dash-add-tag)
+            (should-not view-repos-called)
+            (should (string= (buffer-name) "*magit-dash-actions*"))
+            (should (eq major-mode 'magit-dash-actionable-mode))
+            (should (= (length tabulated-list-entries) 1))
+            (should (eq (tabulated-list-get-id) dirty-repo))
+            (should header-line-format)
+            (should-not (string-match-p "loading" (format-mode-line header-line-format)))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (ert-deftest magit-dash-actionable-refresh-renders-progress-and-cancels-previous ()
   "Rows render as accounts answer, and a new refresh cancels the previous one."

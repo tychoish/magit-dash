@@ -17,6 +17,7 @@
 (require 'seq)
 
 (declare-function magit-dash-gh-ci--failure-p "magit-dash-gh-ci")
+(defvar magit-dash--inhibit-dashux)
 
 (defvar magit-dash-actionable--why-cache (make-hash-table :test #'equal)
   "Cache mapping repository paths to their why/attention summary strings.")
@@ -117,9 +118,7 @@ marker tells the reader that bucket may be incomplete."
 PROBLEMS is nil or a string describing PR collection failures or progress."
   (clrhash magit-dash-actionable--why-cache)
   (clrhash magit-dash-actionable--pr-cache)
-  (let* ((all-repos (or (and (fboundp 'magit-dash--all-repos)
-                             (magit-dash--all-repos))
-                        magit-dash-repo-list))
+  (let* ((all-repos magit-dash-repo-list)
          (attention-prs (seq-filter (lambda (pr)
                                       (memq (plist-get pr :bucket) '(fix-ci threads blocked)))
                                     prs-raw))
@@ -164,9 +163,10 @@ PROBLEMS is nil or a string describing PR collection failures or progress."
     (setq actionable-repos (nreverse actionable-repos))
     (setq tabulated-list-format (magit-dash--build-format actionable-repos))
     (tabulated-list-init-header)
-    (setq header-line-format (and problems (format "PR status: %s" problems)))
+    (when problems
+      (setq header-line-format (format "PR status: %s" problems)))
     (setq tabulated-list-entries (seq-map #'magit-dash--build-entry actionable-repos))
-    (tabulated-list-print t)))
+    (magit-dash--print)))
 
 (defun magit-dash-actionable--async-render (buffer id prs-raw problems)
   "Render PRS-RAW and PROBLEMS in BUFFER if refresh ID is still the latest."
@@ -311,7 +311,13 @@ Updated timestamp column and omitting Type, Sync, and Why columns."
                 (worktree . nil) (sync . nil) (why . nil)
                 (cached . nil) (upstream . nil)))
   (when (bound-and-true-p dashux-mode)
-    (dashux-mode -1))
+    (let ((target (bound-and-true-p dashux--name-target)))
+      (dashux-mode -1)
+      (when (and target (string-prefix-p target (buffer-name)))
+        (rename-buffer "*magit-dash-actions*" t)))
+    (setq dashux--name-target nil
+          dashux--current nil
+          dashux--base nil))
   (setq tabulated-list-format (magit-dash--build-format nil))
   (tabulated-list-init-header))
 
@@ -319,7 +325,8 @@ Updated timestamp column and omitting Type, Sync, and Why columns."
 (defun magit-dash-actionable-open ()
   "Open filtered repository view of items needing attention."
   (interactive)
-  (let ((buffer (get-buffer-create "*magit-dash-actions*")))
+  (let ((buffer (get-buffer-create "*magit-dash-actions*"))
+        (magit-dash--inhibit-dashux t))
     (with-current-buffer buffer
       (magit-dash-actionable-mode)
       (magit-dash-actionable-refresh))
