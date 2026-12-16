@@ -32,8 +32,11 @@
 (require 'magit-dash-pr)
 
 (declare-function magit-dash-repo-path "magit-dash")
+(declare-function magit-dash-repo-repo "magit-dash")
+(declare-function magit-dash-repo-upstream-repo "magit-dash")
 (declare-function magit-dash-repo-gh-host "magit-dash")
 (declare-function magit-dash-repo-gh-account "magit-dash")
+(declare-function magit-dash-pr-dashboard--find-local-path "magit-dash-pr")
 (defvar magit-dash-repo-list)
 
 
@@ -112,6 +115,7 @@ GitHub's gateway timeout (502) deterministically; keep this small.")
 (defun magit-dash-pr-status--pr-fields ()
   "Return the GraphQL selection set shared by every PullRequest query."
   (format "number title url state isDraft headRefName baseRefName
+        author{ login }
         repository{ nameWithOwner }
         reviewDecision mergeStateStatus
         reviews(last:%d){ pageInfo{ hasPreviousPage } nodes{ state author{ login __typename } } }
@@ -494,6 +498,7 @@ awaiting a response."
                                  threads)))
     (list :number (map-elt node 'number)
           :repo (map-nested-elt node '(repository nameWithOwner))
+          :author (map-nested-elt node '(author login))
           :title (map-elt node 'title)
           :url (map-elt node 'url)
           :branch (map-elt node 'headRefName)
@@ -754,6 +759,112 @@ when any repository, or none, lacks a configured account."
           (if magit-dash-pr-status-include-archived "" " archived:false")
           magit-dash-pr-status-author))
 
+(defun magit-dash-pr-status--repo-target (slug dir)
+  "Return a search target plist for repository SLUG, falling back to DIR."
+  (list :label slug
+        :dir (or (and (fboundp 'magit-dash-pr-dashboard--find-local-path)
+                      (magit-dash-pr-dashboard--find-local-path slug))
+                 dir
+                 default-directory)))
+
+(defun magit-dash-pr-status--repo-set-targets (repos dir &optional author)
+  "Return (TARGET . QUERY) pairs covering REPOS from DIR, grouped by account.
+Optional AUTHOR restricts the search query with `author:AUTHOR'."
+  (let* ((reg (and (boundp 'magit-dash-repo-list) magit-dash-repo-list))
+         (archived (if magit-dash-pr-status-include-archived "" " archived:false"))
+         (author-q (if (and (stringp author) (not (string-empty-p author)))
+                       (format " author:%s" author)
+                     ""))
+         (groups (make-hash-table :test #'equal)))
+    (seq-do
+     (lambda (slug)
+       (magit-dash-pr-status--check-slug slug)
+       (let* ((down (downcase slug))
+              (match (seq-find
+                      (lambda (r)
+                        (or (and (stringp (magit-dash-repo-repo r))
+                                 (equal (downcase (magit-dash-repo-repo r)) down))
+                            (and (stringp (magit-dash-repo-upstream-repo r))
+                                 (equal (downcase (magit-dash-repo-upstream-repo r))
+                                        down))))
+                      reg))
+              (acct (and match (magit-dash-repo-gh-account match)))
+              (key (if acct
+                       (format "%s@%s" acct
+                               (or (magit-dash-repo-gh-host match) "github.com"))
+                     "default"))
+              (entry (map-elt groups key)))
+         (unless entry
+           (setq entry (list (or (and match (magit-dash-repo-path match))
+                                 dir default-directory)
+                             (when acct key))))
+         (setf (map-elt groups key)
+               (list (car entry) (cadr entry) (append (caddr entry) (list slug))))))
+     (seq-uniq repos))
+    (seq-mapcat
+     (lambda (pair)
+       (pcase-let ((`(,target-dir ,label ,slugs) (cdr pair)))
+         (seq-map
+          (lambda (chunk)
+            (cons (list :label (or label (car chunk)) :dir target-dir)
+                  (format "%s is:pr is:open%s%s"
+                          (mapconcat (lambda (s) (concat "repo:" s)) chunk " ")
+                          archived author-q)))
+          (seq-partition slugs 10))))
+     (map-pairs groups))))
+
+(defun magit-dash-pr-status--scope-targets (scope dir)
+  "Return (TARGET . QUERY) pairs for bounded SCOPE run from DIR."
+  (let* ((archived (if magit-dash-pr-status-include-archived "" " archived:false"))
+         (author-opt (plist-get scope :author))
+         (author-q (if (and (stringp author-opt) (not (string-empty-p author-opt)))
+                       (format " author:%s" author-opt)
+                     ""))
+         (type (plist-get scope :type)))
+    (pcase type
+      ('me
+       (let ((q (if (and (null (plist-get scope :value))
+                         (null (plist-get scope :state)))
+                    (magit-dash-pr-status--all-query)
+                  (format "is:pr is:open%s author:%s"
+                          archived
+                          (or (plist-get scope :value)
+                              magit-dash-pr-status-author)))))
+         (seq-map (lambda (target) (cons target q))
+                  (magit-dash-pr-status--targets dir))))
+      ('me-reviews
+       (let ((q (format "is:pr is:open%s review-requested:%s"
+                        archived
+                        (or (plist-get scope :value)
+                            magit-dash-pr-status-author))))
+         (seq-map (lambda (target) (cons target q))
+                  (magit-dash-pr-status--targets dir))))
+      ('author
+       (let ((author (plist-get scope :value)))
+         (unless (and (stringp author) (not (string-empty-p (string-trim author))))
+           (user-error "Author scope is empty"))
+         (let ((q (format "is:pr is:open%s author:%s" archived author)))
+           (seq-map (lambda (target) (cons target q))
+                    (magit-dash-pr-status--targets dir)))))
+      ('repo
+       (let ((slug (plist-get scope :value)))
+         (magit-dash-pr-status--check-slug slug)
+         (list (cons (magit-dash-pr-status--repo-target slug dir)
+                     (format "repo:%s is:pr is:open%s%s" slug archived author-q)))))
+      ('org
+       (let ((owner (plist-get scope :value)))
+         (unless (and (stringp owner) (not (string-empty-p (string-trim owner))))
+           (user-error "Owner scope is empty"))
+         (let ((q (format "user:%s is:pr is:open%s%s" owner archived author-q)))
+           (seq-map (lambda (target) (cons target q))
+                    (magit-dash-pr-status--targets dir)))))
+      ('repo-set
+       (let ((repos (plist-get scope :repos)))
+         (unless (consp repos)
+           (user-error "Repository set must contain at least one repository"))
+         (magit-dash-pr-status--repo-set-targets repos dir author-opt)))
+      (_ (user-error "Unknown PR status scope: %S" scope)))))
+
 (defun magit-dash-pr-status--parse-target (response)
   "Return PR plists parsed from RESPONSE with per-repository approval counts."
   (magit-dash-pr-status--parse
@@ -819,6 +930,27 @@ failures identically."
                notes))
     (funcall on-success (plist-get summary :prs)))))
 
+(defun magit-dash-pr-status-collect-scope (scope &optional dir on-partial)
+  "Return PR plists matching bounded SCOPE, run from DIR.
+SCOPE is a bounded scope plist (`:type' me, me-reviews, author, repo, org
+or repo-set).  ON-PARTIAL receives truncation/partial-failure notes."
+  (magit-dash-pr-status--conclude
+   (magit-dash-pr-status--summarize
+    (seq-map
+     (lambda (pair)
+       (let ((target (car pair))
+             (query (cdr pair)))
+         (cons target
+               (condition-case err
+                   (list :prs (magit-dash-pr-status--parse-target
+                               (magit-dash-pr-status--fetch-search
+                                query (plist-get target :dir))))
+                 (error (list :error (error-message-string err)))))))
+     (magit-dash-pr-status--scope-targets scope dir)))
+   on-partial
+   #'identity
+   (lambda (errors) (user-error "%s" errors))))
+
 (defun magit-dash-pr-status-collect-all (&optional dir on-partial)
   "Return PR plists for the author's open PRs across all repositories.
 Run from DIR (default `default-directory').  One search query without a
@@ -832,44 +964,17 @@ notes are reported exactly as `magit-dash-pr-status-collect-all-async'
 does: ON-PARTIAL is called with the note strings (default: `message'
 each), which are also left in `magit-dash-pr-status-last-notes'.
 The tracking cache is never touched."
-  (magit-dash-pr-status--conclude
-   (magit-dash-pr-status--summarize
-    (seq-map
-     (lambda (target)
-       (cons target
-             (condition-case err
-                 (list :prs (magit-dash-pr-status--parse-target
-                             (magit-dash-pr-status--fetch-search
-                              (magit-dash-pr-status--all-query)
-                              (plist-get target :dir))))
-               (error (list :error (error-message-string err))))))
-     (magit-dash-pr-status--targets dir)))
-   on-partial
-   #'identity
-   (lambda (errors) (user-error "%s" errors))))
+  (magit-dash-pr-status-collect-scope '(:type me) dir on-partial))
 
-(defun magit-dash-pr-status-collect-all-async (on-success &optional on-error dir on-partial on-progress)
-  "Asynchronously collect PR plists for open PRs across all repositories.
-Run from DIR (default `default-directory'), one query per configured
-GitHub account, in parallel.
-ON-SUCCESS is called with the merged list of PR plists.  When some
-accounts fail or some PRs have truncated data, ON-PARTIAL is first
-called with a list of note strings such as \"ACCOUNT: MESSAGE\"
-(default: `message' each; see `magit-dash-pr-status--conclude').
-ON-ERROR is called with a message string when every account fails;
-if nil, `message' is called.
-ON-PROGRESS, when non-nil, is called as each account but the last
-answers, with the PRs and note strings so far and the number of accounts
-still pending, so a view can render progressively.
-An account that has not answered within `magit-dash-pr-status-timeout'
-is reported as failed (\"ACCOUNT: no response within Ns\") and its
-process is killed.  Return a function that cancels the collection: it
-stops every process and timer and no callback is called afterwards."
+(defun magit-dash-pr-status-collect-scope-async (scope on-success &optional on-error dir on-partial on-progress)
+  "Asynchronously collect PR plists matching bounded SCOPE from DIR.
+See `magit-dash-pr-status-collect-all-async' for ON-SUCCESS, ON-ERROR,
+ON-PARTIAL and ON-PROGRESS."
   (let* ((errback (or on-error
                       (lambda (err) (message "magit-dash: PR collection failed: %s" err))))
-         (query (magit-dash-pr-status--all-query))
-         (jobs (seq-map (lambda (target) (cons target (list nil)))
-                        (magit-dash-pr-status--targets dir)))
+         (pairs (magit-dash-pr-status--scope-targets scope dir))
+         (jobs (seq-map (lambda (pair) (list (car pair) (cdr pair) (list nil)))
+                        pairs))
          (pending (length jobs))
          (results nil)
          (done nil)
@@ -879,7 +984,7 @@ stops every process and timer and no callback is called afterwards."
                    (when timer
                      (cancel-timer timer))
                    (seq-do (lambda (entry)
-                             (magit-dash-pr-status--job-cancel (cdr entry)))
+                             (magit-dash-pr-status--job-cancel (nth 2 entry)))
                            jobs)))
          (record
           (lambda (target result)
@@ -901,14 +1006,14 @@ stops every process and timer and no callback is called afterwards."
              (lambda ()
                (seq-do (lambda (entry)
                          (unless (assq (car entry) results)
-                           (magit-dash-pr-status--job-cancel (cdr entry))
+                           (magit-dash-pr-status--job-cancel (nth 2 entry))
                            (funcall record (car entry)
                                     (list :error (format "no response within %ss"
                                                          magit-dash-pr-status-timeout)))))
                        jobs)))))
     (seq-do
      (lambda (entry)
-       (let ((target (car entry)))
+       (pcase-let ((`(,target ,query ,job) entry))
          (magit-dash-pr-status--fetch-search-async
           query (plist-get target :dir)
           (lambda (response)
@@ -917,9 +1022,29 @@ stops every process and timer and no callback is called afterwards."
                          (list :prs (magit-dash-pr-status--parse-target response))
                        (error (list :error (error-message-string err))))))
           (lambda (err) (funcall record target (list :error err)))
-          (cdr entry))))
+          job)))
      jobs)
     cancel))
+
+(defun magit-dash-pr-status-collect-all-async (on-success &optional on-error dir on-partial on-progress)
+  "Asynchronously collect PR plists for open PRs across all repositories.
+Run from DIR (default `default-directory'), one query per configured
+GitHub account, in parallel.
+ON-SUCCESS is called with the merged list of PR plists.  When some
+accounts fail or some PRs have truncated data, ON-PARTIAL is first
+called with a list of note strings such as \"ACCOUNT: MESSAGE\"
+(default: `message' each; see `magit-dash-pr-status--conclude').
+ON-ERROR is called with a message string when every account fails;
+if nil, `message' is called.
+ON-PROGRESS, when non-nil, is called as each account but the last
+answers, with the PRs and note strings so far and the number of accounts
+still pending, so a view can render progressively.
+An account that has not answered within `magit-dash-pr-status-timeout'
+is reported as failed (\"ACCOUNT: no response within Ns\") and its
+process is killed.  Return a function that cancels the collection: it
+stops every process and timer and no callback is called afterwards."
+  (magit-dash-pr-status-collect-scope-async
+   '(:type me) on-success on-error dir on-partial on-progress))
 
 (defun magit-dash-pr-status-run (slug dir)
   "Collect PRs for repository SLUG from DIR; return a data plist.
