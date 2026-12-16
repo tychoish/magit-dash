@@ -96,9 +96,12 @@ Last refreshed: [2026-11-06 Fri 12:00]
     (magit-dash-pr-status-sync-file (list (md-test/pr 1)) f)
     (let ((content (md-test/slurp f)))
       (should (string-match-p "^#\\+title: Open PR status" content))
+      (should (string-match-p "^#\\+category: " content))
       (should (string-match-p "^\\* Summary" content))
-      (should (string-match-p "^\\* Tasks" content))
-      (should (string-match-p "^\\*\\* TODO 1:" content)))))
+      (should (string-match-p "^\\* TODO \\[0/1\\] Open PRs: .+:GROUP:" content))
+      (should (string-match-p
+               "^\\*\\* TODO \\[0/1\\] \\[\\[https://github\\.com/casaphq/go-monorepo/pull/1\\]\\[casaphq/go-monorepo#1\\]\\] PR 1 (ready to merge) +:ready:"
+               content)))))
 
 (ert-deftest md-test/summary-table ()
   (md-test/with-file f nil
@@ -118,7 +121,11 @@ Last refreshed: [2026-11-06 Fri 12:00]
                                           :failing-checks '("ci/build")))))
       (magit-dash-pr-status-sync-file (list pr) f)
       (let ((content (md-test/slurp f)))
-        (should (string-match-p "^\\*\\* TODO 1: 1: fix failing tests: ci/build" content))
+        (should (string-match-p
+                 "^\\*\\* TODO \\[[0-9]+/[0-9]+\\] \\[\\[https://github\\.com/casaphq/go-monorepo/pull/1\\]\\[casaphq/go-monorepo#1\\]\\] PR 1 (fix 1 task) +:fix_ci:EPIC:"
+                 content))
+        (should (string-match-p "^- \\[ \\] fix 1 failing CI check" content))
+        (should (string-match-p "^\\*\\*\\* TODO \\[\\[url\\]\\[ci/build\\]\\]" content))
         (should (string-match-p ":STEP: +fix-ci" content))))))
 
 (ert-deftest md-test/closed-pr-done ()
@@ -127,7 +134,7 @@ Last refreshed: [2026-11-06 Fri 12:00]
       ;; PR 2 is omitted; should be marked DONE with CLOSED planning info.
       (magit-dash-pr-status-sync-file (list (md-test/pr 1)) f)
       (let ((content (md-test/slurp f)))
-        (should (string-match-p "^\\*\\* TODO 1:" content))
+        (should (string-match-p "^\\*\\* TODO .*casaphq/go-monorepo#1\\]" content))
         (should (string-match-p "^\\*\\* DONE 2:" content))
         (should (string-match-p "CLOSED: \\[" content))))))
 
@@ -147,7 +154,7 @@ Last refreshed: [2026-11-06 Fri 12:00]
       (should (string-match-p "^\\*\\* DONE 2:" (md-test/slurp f)))
       ;; Now reopen PR 2
       (magit-dash-pr-status-sync-file (list (md-test/pr 1) (md-test/pr 2)) f)
-      (should (string-match-p "^\\*\\* TODO 2:" (md-test/slurp f))))))
+      (should (string-match-p "^\\*\\* TODO .*casaphq/go-monorepo#2\\]" (md-test/slurp f))))))
 
 (ert-deftest md-test/sync-pure-elisp-synchronous ()
   (md-test/with-file f nil
@@ -157,7 +164,7 @@ Last refreshed: [2026-11-06 Fri 12:00]
       (cl-letf (((symbol-function 'magit-dash-pr-status-collect-all)
                  (lambda (&rest _) (list (md-test/pr 1)))))
         (magit-dash-pr-status-sync t f)
-        (should (string-match-p "^\\*\\* TODO 1:" (md-test/slurp f)))
+        (should (string-match-p "^\\*\\* TODO .*casaphq/go-monorepo#1\\]" (md-test/slurp f)))
         (should magit-dash-pr-status-org--fingerprint)
         (should (= magit-dash-pr-status-org--last-count 1))))))
 
@@ -172,7 +179,7 @@ Last refreshed: [2026-11-06 Fri 12:00]
                    (funcall on-success (list (md-test/pr 1))))))
         (magit-dash-pr-status-sync 'async f (lambda (_file _status) (setq done t)))
         (should done)
-        (should (string-match-p "^\\*\\* TODO 1:" (md-test/slurp f)))))))
+        (should (string-match-p "^\\*\\* TODO .*casaphq/go-monorepo#1\\]" (md-test/slurp f)))))))
 
 (ert-deftest md-test/sync-fingerprint-unchanged-skips ()
   (md-test/with-file f nil
@@ -208,8 +215,9 @@ Last refreshed: [2026-11-06 Fri 12:00]
 (defmacro md-test/with-routing (bindings &rest body)
   "Run BODY with temp files for BINDINGS (symbols), clean fingerprint state."
   (declare (indent 1))
-  `(let ,(mapcar (lambda (b) `(,b (make-temp-file "md-test-route-" nil ".org")))
-                 bindings)
+  `(let ,(append (list '(cache-root (make-temp-file "md-test-cache-" t)))
+                 (mapcar (lambda (b) `(,b (make-temp-file "md-test-route-" nil ".org")))
+                         bindings))
      (unwind-protect
          (let ((magit-dash-pr-status-org--fingerprint nil)
                (magit-dash-pr-status-org--last-count 0)
@@ -217,7 +225,10 @@ Last refreshed: [2026-11-06 Fri 12:00]
                 (make-hash-table :test #'equal))
                (magit-dash-pr-status-max-prs 50))
            (dolist (f (list ,@bindings)) (delete-file f))
-           ,@body)
+           (cl-letf (((symbol-function 'sprite-state-path)
+                      (lambda (name) (expand-file-name name cache-root))))
+             ,@body))
+       (when (file-directory-p cache-root) (delete-directory cache-root t))
        (dolist (f (list ,@bindings))
          (when (file-exists-p f) (delete-file f))))))
 
@@ -256,8 +267,10 @@ Last refreshed: [2026-11-06 Fri 12:00]
         (magit-dash-pr-status-sync t)
         (setq prs (list (md-test/repo-pr "b/two" 2)))
         (magit-dash-pr-status-sync t)
-        (should (string-match-p "^\\*\\* DONE 1:" (md-test/slurp one)))
-        (should (string-match-p "^\\*\\* TODO 2:" (md-test/slurp global)))))))
+        (let ((one-content (md-test/slurp one)))
+          (should (string-match-p "^\\* DONE \\[1/1\\] a/one: all clear +:GROUP:" one-content))
+          (should (string-match-p "^\\*\\* DONE \\[1/1\\] .*\\[#1\\]\\]" one-content)))
+        (should (string-match-p "^\\*\\* TODO .*\\[b/two#2\\]\\]" (md-test/slurp global)))))))
 
 (ert-deftest md-test/unchanged-repo-file-is-left-untouched ()
   (md-test/with-routing (global one)
@@ -417,6 +430,332 @@ Last refreshed: [2026-11-06 Fri 12:00]
           (should-not magit-dash-pr-status-org--timer))
       (when (timerp magit-dash-pr-status-org--timer)
         (cancel-timer magit-dash-pr-status-org--timer)))))
+
+(defun md-test/dash-entry (repo num &rest kvs)
+  "Build a PR dashboard entry for REPO and NUM with raw PR field overrides KVS."
+  (let ((pr (list (cons 'number num)
+                  (cons 'title (format "PR %s#%d" repo num))
+                  (cons 'url (format "https://github.com/%s/pull/%d" repo num))
+                  (cons 'state "OPEN")
+                  (cons 'isDraft nil)
+                  (cons 'headRefName (format "b%d" num))
+                  (cons 'baseRefName "main")
+                  (cons 'mergeStateStatus "CLEAN")
+                  (cons 'author '((login . "alice"))))))
+    (while kvs
+      (let ((k (pop kvs)) (v (pop kvs)))
+        (setf (alist-get k pr) v)))
+    (magit-dash-pr-dashboard--build-entry pr repo)))
+
+(ert-deftest md-test/default-file-is-ghprs ()
+  (should (string-suffix-p "/ghprs.org" magit-dash-pr-status-file)))
+
+(ert-deftest md-test/sync-from-dashboard-syncs-only-visible-entries ()
+  (md-test/with-routing (global)
+    (let ((magit-dash-pr-status-file global)
+          (magit-dash-pr-status-repo-files nil)
+          (magit-dash-pr-status-org--syncing nil))
+      (with-temp-buffer
+        (magit-dash-pr-dashboard-mode)
+        (let ((e1 (md-test/dash-entry "a/one" 1))
+              (e2 (md-test/dash-entry "b/two" 2)))
+          (setq magit-dash-pr-dashboard--all-entries (list e1 e2)
+                tabulated-list-entries (list e1))
+          (magit-dash-pr-dashboard--set-status "a/one" 1 '(:bucket ready :approvals 1 :required 1))
+          (cl-letf (((symbol-function 'magit-dash-pr-status-collect-all)
+                     (lambda (&rest _) (error "must not collect all")))
+                    ((symbol-function 'magit-dash-pr-status-collect-all-async)
+                     (lambda (&rest _) (error "must not collect all async")))
+                    ((symbol-function 'magit-dash-pr--read-scope)
+                     (lambda (&rest _) (error "must not prompt in dashboard"))))
+            (call-interactively #'magit-dash-pr-status-sync))
+          (let ((content (md-test/slurp global)))
+            (should (string-match-p "^:REPO: a/one" content))
+            (should-not (string-match-p "^:REPO: b/two" content))))))))
+
+(ert-deftest md-test/sync-from-dashboard-preserves-out-of-scope-tasks ()
+  (md-test/with-routing (global)
+    (let ((magit-dash-pr-status-file global)
+          (magit-dash-pr-status-repo-files nil)
+          (magit-dash-pr-status-org--syncing nil))
+      (magit-dash-pr-status-sync-file
+       (list (md-test/repo-pr "a/one" 1) (md-test/repo-pr "b/two" 2)) global t)
+      (with-temp-buffer
+        (magit-dash-pr-dashboard-mode)
+        (let ((e1 (md-test/dash-entry "a/one" 1)))
+          (setq magit-dash-pr-dashboard--filters '(:state "open" :author "@me")
+                magit-dash-pr-dashboard--all-entries (list e1 (md-test/dash-entry "b/two" 2))
+                tabulated-list-entries (list e1))
+          (dashux-add-clause '(repo + "a/one"))
+          (magit-dash-pr-dashboard--set-status
+           "a/one" 1 '(:bucket threads :threads-open 2 :approvals 1 :required 1))
+          (call-interactively #'magit-dash-pr-status-sync)
+          (let ((content (md-test/slurp global)))
+            (should (string-match-p "^\\*\\* TODO .*a/one#1\\].*:threads:" content))
+            (should (string-match-p "^\\*\\* TODO .*b/two#2\\]" content))
+            (should (string-match-p "| +1 | a/one" content))
+            (should (string-match-p "| +2 | b/two" content))))))))
+
+(ert-deftest md-test/sync-from-dashboard-unfiltered-repo-closes-vanished ()
+  (md-test/with-routing (global)
+    (let ((magit-dash-pr-status-file global)
+          (magit-dash-pr-status-repo-files nil)
+          (magit-dash-pr-status-org--syncing nil))
+      (magit-dash-pr-status-sync-file
+       (list (md-test/repo-pr "a/one" 1)
+             (md-test/repo-pr "a/one" 9)
+             (md-test/repo-pr "b/two" 2))
+       global t)
+      (with-temp-buffer
+        (magit-dash-pr-dashboard-mode)
+        (let ((e1 (md-test/dash-entry "a/one" 1)))
+          (setq magit-dash-pr-dashboard--filters '(:state "open" :repo "a/one")
+                magit-dash-pr-dashboard--all-entries (list e1)
+                tabulated-list-entries (list e1))
+          (magit-dash-pr-dashboard--set-status "a/one" 1 '(:bucket ready :approvals 1 :required 1))
+          (call-interactively #'magit-dash-pr-status-sync)
+          (let ((content (md-test/slurp global)))
+            (should (string-match-p "^\\*\\* TODO .*a/one#1\\]" content))
+            (should (string-match-p "^\\*\\* DONE .*a/one#9\\]" content))
+            (should (string-match-p "^\\*\\* TODO .*b/two#2\\]" content))
+            (should-not (string-match-p "| +9 | a/one" content))
+            (should (string-match-p "| +2 | b/two" content))))))))
+
+(ert-deftest md-test/sync-from-dashboard-fetches-missing-statuses ()
+  (md-test/with-routing (global)
+    (let ((magit-dash-pr-status-file global)
+          (magit-dash-pr-status-repo-files nil)
+          (magit-dash-pr-status-org--syncing nil)
+          (noninteractive nil)
+          (fetched nil))
+      (with-temp-buffer
+        (magit-dash-pr-dashboard-mode)
+        (let ((e1 (md-test/dash-entry "a/one" 1)))
+          (setq magit-dash-pr-dashboard--all-entries (list e1)
+                tabulated-list-entries (list e1))
+          (cl-letf (((symbol-function 'magit-dash-pr-status-fetch-one)
+                     (lambda (repo num _dir on-ok _on-err)
+                       (push (cons repo num) fetched)
+                       (funcall on-ok '(:bucket threads :threads-open 3 :approvals 0 :required 1)))))
+            (call-interactively #'magit-dash-pr-status-sync))
+          (should (equal fetched '(("a/one" . 1))))
+          (should (eq 'threads (plist-get (magit-dash-pr-dashboard--status "a/one" 1) :bucket)))
+          (should (string-match-p ":STEP: +threads" (md-test/slurp global))))))))
+
+(ert-deftest md-test/sync-here-in-dashboard-respects-marks-and-point ()
+  (md-test/with-routing (global)
+    (let ((magit-dash-pr-status-file global)
+          (magit-dash-pr-status-repo-files nil)
+          (magit-dash-pr-status-org--syncing nil))
+      (with-temp-buffer
+        (magit-dash-pr-dashboard-mode)
+        (let ((e1 (md-test/dash-entry "a/one" 1))
+              (e2 (md-test/dash-entry "b/two" 2)))
+          (setq magit-dash-pr-dashboard--all-entries (list e1 e2)
+                tabulated-list-entries (list e1 e2))
+          (magit-dash-pr-dashboard--set-status "a/one" 1 '(:bucket ready :approvals 1 :required 1))
+          (magit-dash-pr-dashboard--set-status "b/two" 2 '(:bucket ready :approvals 1 :required 1))
+          (tabulated-list-print t)
+          (goto-char (point-min))
+          (magit-dash-pr-dashboard-mark)
+          (magit-dash-pr-status-sync-here)
+          (let ((content (md-test/slurp global)))
+            (should (string-match-p "^:REPO: a/one" content))
+            (should-not (string-match-p "^:REPO: b/two" content)))
+          (magit-dash-pr-dashboard-unmark-all)
+          (goto-char (point-min))
+          (forward-line 1)
+          (magit-dash-pr-status-sync-here t)
+          (let ((content (md-test/slurp global)))
+            (should (string-match-p "^\\*\\* TODO .*a/one#1\\]" content))
+            (should (string-match-p "^\\*\\* TODO .*b/two#2\\]" content))))))))
+
+(ert-deftest md-test/sync-interactive-outside-dashboard-prompts-scope ()
+  (md-test/with-routing (global)
+    (let ((magit-dash-pr-status-file global)
+          (magit-dash-pr-status-repo-files nil)
+          (magit-dash-pr-status-org--syncing nil)
+          (noninteractive nil)
+          (prompted nil)
+          (got-scope nil))
+      (with-temp-buffer
+        (cl-letf (((symbol-function 'magit-dash-pr--read-scope)
+                   (lambda (&rest _) (setq prompted t) '(:type repo :value "a/one")))
+                  ((symbol-function 'magit-dash-pr-status-collect-scope-async)
+                   (lambda (scope on-ok &rest _)
+                     (setq got-scope scope)
+                     (funcall on-ok (list (md-test/repo-pr "a/one" 1)))))
+                  ((symbol-function 'magit-dash-pr-status-collect-all-async)
+                   (lambda (&rest _) (error "must use scoped collector"))))
+          (call-interactively #'magit-dash-pr-status-sync)))
+      (should prompted)
+      (should (equal got-scope '(:type repo :value "a/one")))
+      (should (string-match-p "^:REPO: a/one" (md-test/slurp global))))))
+
+(ert-deftest md-test/closed-pr-in-view-closes-task ()
+  (md-test/with-routing (global)
+    (let ((magit-dash-pr-status-file global)
+          (magit-dash-pr-status-repo-files nil))
+      (magit-dash-pr-status-sync-file (list (md-test/repo-pr "a/one" 1)) global t)
+      (magit-dash-pr-status-sync-file
+       (list (md-test/repo-pr "a/one" 1 :state "MERGED")
+             (md-test/repo-pr "a/one" 3 :state "CLOSED"))
+       global nil #'ignore)
+      (let ((content (md-test/slurp global)))
+        (should (string-match-p "^\\*\\* DONE .*a/one#1\\]" content))
+        (should-not (string-match-p "^:PR: 3$" content))))))
+
+(ert-deftest md-test/me-reviews-tasks-preserved-by-me-sync ()
+  (md-test/with-routing (global)
+    (let ((magit-dash-pr-status-file global)
+          (magit-dash-pr-status-repo-files nil)
+          (magit-dash-pr-status-org--syncing nil))
+      (cl-letf (((symbol-function 'magit-dash-pr-status-collect-scope)
+                 (lambda (scope &rest _)
+                   (pcase (plist-get scope :type)
+                     ('me-reviews (list (md-test/repo-pr "x/rev" 7 :author "bob")))
+                     ('me (list (md-test/repo-pr "a/one" 1 :author "alice")))))))
+        (magit-dash-pr-status-sync t global nil nil '(:type me-reviews))
+        (magit-dash-pr-status-sync t global nil nil '(:type me))
+        (let ((content (md-test/slurp global)))
+          (should (string-match-p "^\\*\\* TODO .*x/rev#7\\]" content))
+          (should (string-match-p "^\\*\\* TODO .*a/one#1\\]" content)))))))
+
+(ert-deftest md-test/heading-uses-title-or-branch-by-80-col-limit ()
+  (md-test/with-file f nil
+    (let ((short (md-test/repo-pr
+                  "a/one" 1
+                  :title "fix: short title"
+                  :branch "tycho/very-long-branch-name"
+                  :bucket 'reviews))
+          (long (md-test/repo-pr
+                 "casaphq/go-monorepo" 11051
+                 :title "feat(db): parity-drift-check cli for baseline audit (FND-1269)"
+                 :branch "tycho/fnd-1269-parity-drift-check-cli"
+                 :bucket 'threads)))
+      (magit-dash-pr-status-sync-file (list short long) f)
+      (let ((content (md-test/slurp f)))
+        (should (string-match-p
+                 "^\\*\\* TODO \\[0/0\\] \\[\\[https://github\\.com/casaphq/go-monorepo/pull/1\\]\\[a/one#1\\]\\] fix: short title +:reviews:"
+                 content))
+        (should (string-match-p
+                 "^\\*\\* TODO \\[0/0\\] \\[\\[https://github\\.com/casaphq/go-monorepo/pull/11051\\]\\[casaphq/go-monorepo#11051\\]\\] tycho/fnd-1269-parity-drift-check-cli +:threads:"
+                 content)))))
+  (md-test/with-file f nil
+    (let ((pr (md-test/repo-pr "a/one" 1 :title "short" :branch "b1" :bucket 'ready)))
+      (magit-dash-pr-status-sync-file (list pr) f)
+      ;; Add a custom user tag and verify bucket transition replaces only the bucket tag.
+      (with-temp-buffer
+        (insert-file-contents f)
+        (org-mode)
+        (goto-char (point-min))
+        (re-search-forward "^\\*\\* TODO ")
+        (org-set-tags '("ready" "urgent"))
+        (write-region (point-min) (point-max) f nil 'silent))
+      (magit-dash-pr-status-sync-file
+       (list (md-test/repo-pr "a/one" 1 :title "short" :branch "b1" :bucket 'fix-ci
+                              :failing '(("lint" . "https://ci/1"))))
+       f)
+      (let ((content (md-test/slurp f)))
+        (should (string-match-p ":urgent:fix_ci:EPIC:" content))
+        (should-not (string-match-p ":ready:" content))))))
+
+(ert-deftest md-test/per-repo-file-collapses-names-and-resolves-relative ()
+  (md-test/with-routing (global _unused)
+    (let* ((dir (file-name-directory global))
+           (workpr (expand-file-name "workpr.org" dir))
+           (magit-dash-pr-status-file global)
+           (magit-dash-pr-status-repo-files
+            '(("casaphq/go-monorepo" . "chqprs.org")
+              ("acme/api" . "workpr.org")
+              ("acme/web" . "workpr.org"))))
+      (unwind-protect
+          (progn
+            (should (equal (expand-file-name "chqprs.org" dir)
+                           (expand-file-name
+                            (magit-dash-pr-status-file-for "casaphq/go-monorepo"))))
+            (magit-dash-pr-status-sync-file
+             (list (md-test/repo-pr "casaphq/go-monorepo" 42
+                                    :failing '(("test-a" . "https://ci/a")
+                                               ("test-b" . "https://ci/b"))
+                                    :threads-open 3
+                                    :bucket 'fix-ci))
+             (magit-dash-pr-status-file-for "casaphq/go-monorepo"))
+            (let ((chq (md-test/slurp (magit-dash-pr-status-file-for "casaphq/go-monorepo"))))
+              (should (string-match-p
+                       "^\\* TODO \\[0/1\\] casaphq/go-monorepo: fix 1 task; 3 open comments +:GROUP:"
+                       chq))
+              (should (string-match-p
+                       "^\\*\\* TODO \\[0/2\\] \\[\\[.+\\]\\[#42\\]\\] .+ (fix 2 tasks; 3 open comments) +:fix_ci:EPIC:"
+                       chq))
+              (should (string-match-p "^- \\[ \\] fix 2 failing CI checks" chq))
+              (should (string-match-p "^- \\[ \\] respond to 3 open review threads" chq))
+              (should (string-match-p "^\\*\\*\\* TODO \\[\\[https://ci/a\\]\\[test-a\\]\\]" chq))
+              (should (string-match-p "^\\*\\*\\* TODO \\[\\[https://ci/b\\]\\[test-b\\]\\]" chq)))
+            (magit-dash-pr-status-sync-file
+             (list (md-test/repo-pr "acme/api" 7)
+                   (md-test/repo-pr "acme/web" 8))
+             workpr)
+            (let ((w (md-test/slurp workpr)))
+              (should (string-match-p "\\[api#7\\]" w))
+              (should (string-match-p "\\[web#8\\]" w))))
+        (dolist (p (list (expand-file-name "chqprs.org" dir) workpr))
+          (when (file-exists-p p) (delete-file p)))))))
+
+(defvar md-test/preflight-calls nil)
+
+(ert-deftest md-test/checklists-and-ci-subtasks-reconcile-across-syncs ()
+  (md-test/with-file f nil
+    (let ((md-test/preflight-calls nil)
+          (magit-dash-pr-status-org--preflight-requests nil)
+          (magit-dash-pr-status-org--preflight-procs (make-hash-table :test #'equal))
+          (magit-dash-pr-status-ci-preflight
+           '(("casaphq/go-monorepo" :dir "/tmp/repo")))
+          (magit-dash-pr-status-preflight-function
+           (lambda (ctx cb)
+             (push ctx md-test/preflight-calls)
+             (funcall cb (list :ci-dir "/tmp/repo/.ci/run-99"
+                              :ci-index-file "/tmp/repo/.ci/run-99/index.org")))))
+      (magit-dash-pr-status-sync-file
+       (list (md-test/repo-pr
+              "casaphq/go-monorepo" 10
+              :bucket 'fix-ci
+              :threads-open 2
+              :failing '(("check-1" . "https://github.com/o/r/actions/runs/99/job/1")
+                         ("check-2" . "https://github.com/o/r/actions/runs/99/job/2"))))
+       f)
+      (let ((c1 (md-test/slurp f)))
+        (should (= 1 (length md-test/preflight-calls)))
+        (should (string-match-p "^- \\[ \\] fix 2 failing CI checks" c1))
+        (should (string-match-p "^- \\[ \\] respond to 2 open review threads" c1))
+        (should (string-match-p "^\\*\\*\\* TODO \\[\\[https://github\\.com/o/r/actions/runs/99/job/1\\]\\[check-1\\]\\]" c1))
+        (should (string-match-p "^- Logs: \\[\\[file:/tmp/repo/\\.ci/run-99\\]" c1))
+        (should (string-match-p ":RUN_ID: +99" c1)))
+      ;; Now check-1 passes and threads drop to 0: check-1 closes DONE,
+      ;; threads checklist turns into [X], cookie updates to [1/2], EPIC stays for check-2.
+      (magit-dash-pr-status-sync-file
+       (list (md-test/repo-pr
+              "casaphq/go-monorepo" 10
+              :bucket 'fix-ci
+              :threads-open 0
+              :failing '(("check-2" . "https://github.com/o/r/actions/runs/100/job/2"))))
+       f)
+      (let ((c2 (md-test/slurp f)))
+        (should (string-match-p "^\\*\\* TODO \\[1/2\\] " c2))
+        (should (string-match-p "^- \\[ \\] fix 1 failing CI check" c2))
+        (should (string-match-p "^- \\[X\\] respond to 2 open review threads" c2))
+        (should (string-match-p "^\\*\\*\\* DONE \\[\\[.+\\]\\[check-1\\]\\]" c2))
+        (should (string-match-p "^\\*\\*\\* TODO \\[\\[https://github\\.com/o/r/actions/runs/100/job/2\\]\\[check-2\\]\\]" c2))
+        (should (string-match-p ":EPIC:" c2)))
+      ;; Now all CI passes: EPIC tag is removed cleanly!
+      (magit-dash-pr-status-sync-file
+       (list (md-test/repo-pr "casaphq/go-monorepo" 10 :bucket 'ready))
+       f)
+      (let ((c3 (md-test/slurp f)))
+        (should (string-match-p "^\\*\\*\\* DONE \\[\\[.+\\]\\[check-2\\]\\]" c3))
+        (should-not (string-match-p ":EPIC:" c3))
+        (should (string-match-p "- \\[X\\] fix 1 failing CI check" c3))
+        (should (string-match-p "- \\[ \\] merge" c3))))))
 
 (provide 'test-magit-dash-pr-status-org)
 ;;; test-magit-dash-pr-status-org.el ends here

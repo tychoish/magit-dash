@@ -22,15 +22,22 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'map)
 (require 'seq)
 (require 'org)
+(require 'org-table)
 (require 'subr-x)
+(require 'logx)
 (require 'magit-dash-pr)
 (require 'magit-dash-pr-status)
-(require 'logx)
 (require 'orgx nil t)
 
 (defvar org-directory)
+(defvar dashux-mode)
+(defvar dashux--current)
+(declare-function dashux-state-clauses "dashux")
+(declare-function magit-dash-pr--read-scope "magit-dash-pr")
+(declare-function magit-dash-pr--view-state "magit-dash-pr")
 
 (defgroup magit-dash-pr-status-org nil
   "Org synchronizer for open PR status."
@@ -38,7 +45,7 @@
   :prefix "magit-dash-pr-status-")
 
 (defcustom magit-dash-pr-status-file
-  (expand-file-name "pr-review-status.org"
+  (expand-file-name "ghprs.org"
                     (if (boundp 'org-directory) org-directory "~/org"))
   "Org file kept in sync with the open PR list by `magit-dash-pr-status-sync'."
   :type 'file
@@ -102,15 +109,64 @@ Repositories not listed get a fix-ci action without downloaded logs."
 (defvar magit-dash-pr-status-org--preflight-procs (make-hash-table :test #'equal)
   "Map \"repo#number\" to t while a preflight of that PR is running.")
 
+(defvar magit-dash-pr-status-org--current-file nil
+  "Expanded file path currently being synced by `--edit-file'.")
+
 ;;;; String & Org Sanitization Helpers
 
 ;;;###autoload
 (defun magit-dash-pr-status-file-for (slug)
   "Return the Org file tracking the PRs of repository SLUG.
 SLUG is an owner/name string; nil and unlisted repositories use
+`magit-dash-pr-status-file'.  Relative entries in
+`magit-dash-pr-status-repo-files' resolve against the directory of
 `magit-dash-pr-status-file'."
-  (or (cdr (assoc slug magit-dash-pr-status-repo-files))
-      magit-dash-pr-status-file))
+  (if-let* ((entry (cdr (assoc slug magit-dash-pr-status-repo-files))))
+      (expand-file-name
+       entry
+       (file-name-directory (expand-file-name magit-dash-pr-status-file)))
+    magit-dash-pr-status-file))
+
+(defun magit-dash-pr-status-org--active-file ()
+  "Return the expanded file path for the current buffer, or nil."
+  (when-let* ((f (or magit-dash-pr-status-org--current-file
+                     (buffer-file-name (buffer-base-buffer)))))
+    (expand-file-name f)))
+
+(defun magit-dash-pr-status-org--file-routed-repos (&optional file)
+  "Return repo slugs routed exclusively to FILE."
+  (when-let* ((target (or (and file (expand-file-name file))
+                          (magit-dash-pr-status-org--active-file))))
+    (let ((global (expand-file-name magit-dash-pr-status-file)))
+      (unless (equal target global)
+        (delq nil
+              (mapcar (lambda (entry)
+                        (when (equal (expand-file-name
+                                      (magit-dash-pr-status-file-for (car entry)))
+                                     target)
+                          (car entry)))
+                      magit-dash-pr-status-repo-files))))))
+
+(defun magit-dash-pr-status-org--pr-label (repo number &optional file)
+  "Format the link label for REPO and NUMBER in FILE.
+Collapses REPO when FILE is a dedicated per-repo file, and collapses the
+owner prefix when every repo routed to FILE shares one owner."
+  (let* ((routed (magit-dash-pr-status-org--file-routed-repos file))
+         (owners (when routed
+                   (delete-dups
+                    (delq nil
+                          (mapcar (lambda (s)
+                                    (when (string-match "\\`\\([^/]+\\)/" s)
+                                      (match-string 1 s)))
+                                  routed))))))
+    (cond
+     ((string-empty-p repo) (format "#%s" number))
+     ((and (= (length routed) 1) (equal (car routed) repo))
+      (format "#%s" number))
+     ((and (= (length owners) 1) (member repo routed)
+           (string-match "\\`[^/]+/\\(.+\\)\\'" repo))
+      (format "%s#%s" (match-string 1 repo) number))
+     (t (format "%s#%s" repo number)))))
 
 (defun magit-dash-pr-status-org--pr-field (pr key)
   "Return tracking KEY of PR."
@@ -127,15 +183,85 @@ Control characters (including newlines) collapse to single spaces."
    (replace-regexp-in-string "[[:cntrl:]]+" " "
                              (format "%s" (if (null value) "" value)))))
 
-(defun magit-dash-pr-status-org--pr-heading-text (pr)
-  "Return the sanitized task heading text (without stars or keyword) for PR."
-  (let ((text (magit-dash-pr-status-org--line
-               (format "%s: %s" (plist-get pr :number)
-                       (or (magit-dash-pr-status-org--pr-field pr :action-summary)
-                           (plist-get pr :title) "")))))
-    ;; A trailing :word: would be parsed as heading tags.
-    (string-trim-right
-     (replace-regexp-in-string "[ \t]+:[[:alnum:]_@#%:]+:\\'" "" text))))
+(defconst magit-dash-pr-status-org--bucket-tags
+  '("fix_ci" "threads" "reviews" "blocked" "ready" "unknown")
+  "Org tags managed by `magit-dash-pr-status-org' for PR buckets.")
+
+(defun magit-dash-pr-status-org--bucket-tag (pr)
+  "Return the sanitized Org tag string for PR's bucket."
+  (replace-regexp-in-string
+   "[^[:alnum:]_@#%]+" "_"
+   (magit-dash-pr-status-org--pr-step pr)))
+
+(defun magit-dash-pr-status-org--pr-overview (pr)
+  "Return a high-level status overview string for PR, or nil."
+  (let* ((failing (length (magit-dash-pr-status-org--failing-alist pr)))
+         (threads (or (plist-get pr :threads-open) 0))
+         (changes (or (plist-get pr :changes-requested) 0))
+         (missing (- (or (plist-get pr :required) 1)
+                     (or (plist-get pr :approvals) 0)))
+         (merge-state (plist-get pr :merge-state))
+         parts)
+    (when (> failing 0)
+      (push (format "fix %s" (magit-dash-pr-status-org--plural failing "task"))
+            parts))
+    (when (> threads 0)
+      (push (magit-dash-pr-status-org--plural threads "open comment") parts))
+    (if parts
+        (mapconcat #'identity (nreverse parts) "; ")
+      (cond
+       ((equal merge-state "DIRTY") "merge conflicts")
+       ((> changes 0) "changes requested")
+       ((> missing 0)
+        (format "needs %s" (magit-dash-pr-status-org--plural missing "review")))
+       ((equal merge-state "BEHIND") "behind base")
+       ((plist-get pr :draft) "draft")
+       ((eq (plist-get pr :bucket) 'ready) "ready to merge")))))
+
+(defun magit-dash-pr-status-org--pr-heading-text (pr &optional prefix-len file)
+  "Return the sanitized task heading text for PR (no stars, keyword, or tags).
+Includes `[/]' statistics cookie, `[[URL][LABEL]]' (collapsed per FILE via
+`magit-dash-pr-status-org--pr-label'), TITLE (switching to BRANCH when
+the visible heading line would exceed 80 columns), and a parenthetical
+high-level overview.  PREFIX-LEN is the width of stars and TODO keyword."
+  (let* ((repo (magit-dash-pr-status-org--line (plist-get pr :repo)))
+         (num (magit-dash-pr-status-org--line (plist-get pr :number)))
+         (label (magit-dash-pr-status-org--pr-label repo num file))
+         (url (magit-dash-pr-status-org--line (plist-get pr :url)))
+         (link (if (string-empty-p url)
+                   label
+                 (magit-dash-pr-status-org--org-link url label)))
+         (title (magit-dash-pr-status-org--line (plist-get pr :title)))
+         (branch (magit-dash-pr-status-org--line (plist-get pr :branch)))
+         (overview (magit-dash-pr-status-org--pr-overview pr))
+         (overview-suffix (if (and overview (not (string-empty-p overview)))
+                              (format " (%s)" overview)
+                            ""))
+         (has-failing (not (null (magit-dash-pr-status-org--failing-alist pr))))
+         (tag-len (+ 3 (length (magit-dash-pr-status-org--bucket-tag pr))
+                     (if has-failing 5 0)))
+         ;; Account for "[0/0] " (6 chars) before the link.
+         (visible-title-len (+ (or prefix-len 8)
+                               6
+                               (length label)
+                               (if (string-empty-p title) 0 (1+ (length title)))
+                               (length overview-suffix)
+                               tag-len))
+         (summary (cond
+                   ((string-empty-p title) branch)
+                   ((and (not (string-empty-p branch))
+                         (> visible-title-len 80))
+                    branch)
+                   (t title)))
+         ;; A trailing :word: would be parsed as heading tags.
+         (clean (string-trim-right
+                 (replace-regexp-in-string
+                  "[ \t]+:[[:alnum:]_@#%:]+:\\'" "" summary))))
+    (concat "[/] "
+            (if (string-empty-p clean)
+                link
+              (format "%s %s" link clean))
+            overview-suffix)))
 
 (defun magit-dash-pr-status-org--body-line (value)
   "Return VALUE as a safe Org list item line, or nil if empty.
@@ -163,16 +289,44 @@ text inside example/src/export/comment blocks."
          (setq found (line-beginning-position))))
      found)))
 
+(defun magit-dash-pr-status-org--find-group-heading ()
+  "Return position of the level-1 PR group container heading, or nil."
+  (or (org-with-wide-buffer
+       (goto-char (point-min))
+       (let (found)
+         (while (and (not found) (re-search-forward "^\\* " nil t))
+           (when (equal (org-entry-get nil "ROLE") "pr-group")
+             (setq found (line-beginning-position))))
+         found))
+      (magit-dash-pr-status-org--find-heading "Tasks")))
+
 (defun magit-dash-pr-status-org--ensure-skeleton ()
-  "Ensure the current Org buffer has the title, filetags, Summary and Tasks."
+  "Ensure the Org buffer has title, category, filetags, Summary and Group."
   (org-with-wide-buffer
    (when (zerop (buffer-size))
-     (insert "#+title: Open PR status (@me)\n#+filetags: :agent:prs:\n\n"))
-   (dolist (h '("Summary" "Tasks"))
-     (unless (magit-dash-pr-status-org--find-heading h)
+     (let* ((file (magit-dash-pr-status-org--active-file))
+            (cat (if file (file-name-base file) "ghprs")))
+       (insert (format "#+title: Open PR status\n#+category: %s\n#+filetags: :agent:prs:\n\n"
+                       cat))))
+   (unless (magit-dash-pr-status-org--find-heading "Summary")
+     (goto-char (point-max))
+     (unless (or (bobp) (bolp)) (insert "\n"))
+     (insert "* Summary\n"))
+   (let ((group (magit-dash-pr-status-org--find-group-heading)))
+     (unless group
        (goto-char (point-max))
        (unless (or (bobp) (bolp)) (insert "\n"))
-       (insert (format "* %s\n" h))))))
+       (setq group (point))
+       (insert (format "* %s[/] Open PRs :GROUP:\n"
+                       (if-let* ((kw (magit-dash-pr-status-org--open-keyword)))
+                           (concat kw " ")
+                         ""))))
+     (org-with-point-at group
+       (unless (equal (org-entry-get nil "ROLE") "pr-group")
+         (magit-dash-pr-status-org--set-prop "ROLE" "pr-group" group))
+       (let ((tags (org-get-tags nil t)))
+         (unless (member "GROUP" tags)
+           (org-set-tags (append tags (list "GROUP")))))))))
 
 (defun magit-dash-pr-status-org--task-entries ()
   "Return an alist ((REPO . PR) . MARKER) of entries with REPO and PR properties."
@@ -194,33 +348,61 @@ text inside example/src/export/comment blocks."
         (orgx-entry-set-property prop value pos)
       (org-with-point-at pos (org-entry-put nil prop value)))))
 
-(defun magit-dash-pr-status-org--write-summary (prs)
-  "Replace the body of the Summary section with a refresh line and table of PRS."
+(defun magit-dash-pr-status-org--read-summary-rows (start end)
+  "Return existing Summary table data rows between START and END."
+  (save-excursion
+    (goto-char start)
+    (when (re-search-forward "^|" end t)
+      (goto-char (line-beginning-position))
+      (let ((table (org-table-to-lisp)))
+        (seq-filter #'listp (cdr (memq 'hline table)))))))
+
+(defun magit-dash-pr-status-org--pr-summary-row (pr)
+  "Format PR plist into a list of Summary table cell strings."
+  (mapcar
+   #'magit-dash-pr-status-org--cell
+   (list (plist-get pr :number)
+         (plist-get pr :repo)
+         (plist-get pr :branch)
+         (or (plist-get pr :approvals) 0)
+         (length (magit-dash-pr-status-org--pr-field pr :failing-checks))
+         (or (plist-get pr :threads-open) 0)
+         (plist-get pr :bucket))))
+
+(defun magit-dash-pr-status-org--write-summary (prs &optional partial-p closed-keys)
+  "Replace the body of the Summary section with a refresh line and table of PRS.
+When PARTIAL-P is non-nil, existing rows whose (REPO . PR) is neither in
+PRS nor in CLOSED-KEYS are preserved alongside PRS."
   (org-with-wide-buffer
    (goto-char (magit-dash-pr-status-org--find-heading "Summary"))
    (forward-line 1)
    (unless (bolp) (insert "\n"))
-   (let ((start (point))
-         (end (save-excursion
-                (cond ((looking-at org-outline-regexp-bol) (point))
-                      ((outline-next-heading) (point))
-                      (t (point-max))))))
+   (let* ((start (point))
+          (end (save-excursion
+                 (cond ((looking-at org-outline-regexp-bol) (point))
+                       ((outline-next-heading) (point))
+                       (t (point-max)))))
+          (existing (when partial-p
+                      (magit-dash-pr-status-org--read-summary-rows start end)))
+          (pr-keys (mapcar (lambda (pr)
+                             (cons (magit-dash-pr-status-org--line (plist-get pr :repo))
+                                   (magit-dash-pr-status-org--line (plist-get pr :number))))
+                           prs))
+          (kept (seq-filter
+                 (lambda (row)
+                   (let ((key (cons (magit-dash-pr-status-org--line (nth 1 row))
+                                    (magit-dash-pr-status-org--line (nth 0 row)))))
+                     (and (not (member key pr-keys))
+                          (not (member key closed-keys)))))
+                 existing))
+          (rows (append kept (mapcar #'magit-dash-pr-status-org--pr-summary-row prs))))
      (delete-region start end)
      (insert (format "Last refreshed: %s\n\n" (format-time-string "[%F %a %R]")))
      (let ((table-start (point)))
        (insert "| PR | Repo | Branch | Approvals | CI failing | Unresolved | Bucket |\n|-\n")
-       (dolist (pr prs)
+       (dolist (row rows)
          (insert (format "| %s |\n"
-                          (mapconcat
-                           #'magit-dash-pr-status-org--cell
-                           (list (plist-get pr :number) (plist-get pr :repo)
-                                 (plist-get pr :branch)
-                                 (or (plist-get pr :approvals) 0)
-                                 (length (magit-dash-pr-status-org--pr-field
-                                          pr :failing-checks))
-                                 (or (plist-get pr :threads-open) 0)
-                                 (plist-get pr :bucket))
-                           " | "))))
+                         (mapconcat #'magit-dash-pr-status-org--cell row " | "))))
        (save-excursion (goto-char table-start) (org-table-align)))
      (insert "\n"))))
 
@@ -259,7 +441,7 @@ text inside example/src/export/comment blocks."
   (format "%d %s%s" n word (if (= n 1) "" "s")))
 
 (defun magit-dash-pr-status-org--pr-actions (pr)
-  "Return the outstanding activities of PR as a list of (KIND TEXT . FAILING)."
+  "Return the outstanding checklist actions of PR as a list of (KIND TEXT)."
   (let* ((failing (magit-dash-pr-status-org--failing-alist pr))
          (koalaty (seq-filter (lambda (f) (string-match-p "koalaty" (car f))) failing))
          (tests (seq-remove (lambda (f) (member f koalaty)) failing))
@@ -270,8 +452,10 @@ text inside example/src/export/comment blocks."
          (merge-state (plist-get pr :merge-state))
          acts)
     (when tests
-      (push `(fix-ci ,(format "fix failing tests: %s" (mapconcat #'car tests ", "))
-                     . ,tests)
+      (push (list 'fix-ci
+                  (format "fix %s"
+                          (magit-dash-pr-status-org--plural
+                           (length tests) "failing CI check")))
             acts))
     (when koalaty
       (push '(koalaty "raise koalaty rating") acts))
@@ -299,6 +483,23 @@ text inside example/src/export/comment blocks."
       (push '(merge "merge") acts))
     (nreverse acts)))
 
+(defconst magit-dash-pr-status-org--action-checkbox-patterns
+  '((fix-ci . "\\`fix [0-9]+ failing CI checks?\\'\\|\\`fix failing tests:")
+    (koalaty . "\\`raise koalaty rating\\'")
+    (conflicts . "\\`fix merge conflicts with ")
+    (behind . "\\`update branch from ")
+    (threads . "\\`respond to [0-9]+ open review threads?\\'")
+    (changes . "\\`address changes requested by ")
+    (reviews . "\\`find [0-9]+ more reviews?\\'")
+    (draft . "\\`mark ready for review\\'")
+    (merge . "\\`merge\\'"))
+  "Alist mapping checklist action KIND symbols to text regexps.")
+
+(defun magit-dash-pr-status-org--checkbox-kind (text)
+  "Return the managed action KIND symbol matching checkbox TEXT, or nil."
+  (car (seq-find (lambda (entry) (string-match-p (cdr entry) text))
+                 magit-dash-pr-status-org--action-checkbox-patterns)))
+
 (defun magit-dash-pr-status-org--task-open-p (marker)
   "Return non-nil when the task at MARKER is open (not in a done state)."
   (let ((state (org-with-point-at marker (org-get-todo-state))))
@@ -306,16 +507,21 @@ text inside example/src/export/comment blocks."
         (member state org-not-done-keywords)
       (null org-not-done-keywords))))
 
+(defun magit-dash-pr-status-org--normalize-cookies (text)
+  "Normalize `[N/M]' statistics cookies in TEXT to `[/]' for comparison."
+  (replace-regexp-in-string "\\[[0-9]+/[0-9]+\\]" "[/]" text t t))
+
 (defun magit-dash-pr-status-org--set-heading-text (marker text)
   "Replace the heading text of the entry at MARKER with TEXT."
   (org-with-point-at marker
     (org-back-to-heading t)
     (when (looking-at org-complex-heading-regexp)
-      (unless (equal (match-string 4) text)
+      (unless (equal (magit-dash-pr-status-org--normalize-cookies (match-string 4))
+                     (magit-dash-pr-status-org--normalize-cookies text))
         (replace-match text t t nil 4)))))
 
-(defun magit-dash-pr-status-org--action-children (marker)
-  "Return ((KIND . MARKER) ...) of the action items under the entry at MARKER."
+(defun magit-dash-pr-status-org--direct-children-with-prop (marker prop)
+  "Return ((VAL . CHILD-MARKER) ...) for direct children of MARKER with PROP."
   (org-with-point-at marker
     (org-back-to-heading t)
     (let ((level (org-current-level))
@@ -324,13 +530,20 @@ text inside example/src/export/comment blocks."
       (save-excursion
         (while (and (outline-next-heading) (< (point) end))
           (when-let* (((= (org-current-level) (1+ level)))
-                      (kind (org-entry-get nil "ACTION")))
-            (push (cons kind (copy-marker (point) t)) res))))
+                      (val (org-entry-get nil prop)))
+            (push (cons val (copy-marker (point) t)) res))))
       (nreverse res))))
 
-(defun magit-dash-pr-status-org--append-action (marker kind text)
-  "Insert an open action item KIND with TEXT as the last child of MARKER's entry.
-Return a marker at the new heading."
+(defun magit-dash-pr-status-org--action-children (marker)
+  "Return ((KIND . MARKER) ...) of legacy ACTION items under MARKER."
+  (magit-dash-pr-status-org--direct-children-with-prop marker "ACTION"))
+
+(defun magit-dash-pr-status-org--check-children (marker)
+  "Return ((NAME . MARKER) ...) of failing-check subtasks under MARKER."
+  (magit-dash-pr-status-org--direct-children-with-prop marker "CHECK"))
+
+(defun magit-dash-pr-status-org--append-child-task (marker text prop val)
+  "Insert an open child task with TEXT and PROP set to VAL under MARKER."
   (org-with-point-at marker
     (org-back-to-heading t)
     (let ((stars (make-string (1+ (org-current-level)) ?*))
@@ -339,8 +552,9 @@ Return a marker at the new heading."
       (org-end-of-subtree t t)
       (unless (bolp) (insert "\n"))
       (setq start (point))
-      (insert (format "%s %s%s\n:PROPERTIES:\n:ACTION: %s\n:END:\n"
-                      stars (if kw (concat kw " ") "") text kind))
+      (insert (format "%s %s%s\n:PROPERTIES:\n:%s: %s\n:END:\n"
+                      stars (if kw (concat kw " ") "") text prop
+                      (magit-dash-pr-status-org--line val)))
       (copy-marker start t))))
 
 (defun magit-dash-pr-status-org--set-body-line (marker prefix text)
@@ -378,7 +592,7 @@ Return a marker at the new heading."
     label))
 
 (defun magit-dash-pr-status-org--sync-ci-action (marker pr failing)
-  "Refresh the failing-test links, staleness and preflight of the fix-ci item."
+  "Refresh CI fingerprint, run id, staleness, and preflight on PR entry MARKER."
   (let* ((fp (magit-dash-pr-status-org--ci-fingerprint failing))
          (old (org-with-point-at marker (org-entry-get nil "CI_FINGERPRINT")))
          (fetched (org-with-point-at marker (org-entry-get nil "LOGS_FETCHED")))
@@ -386,12 +600,6 @@ Return a marker at the new heading."
          (run-id (magit-dash-pr-status-org--ci-run-id failing))
          (number (plist-get pr :number)))
     (magit-dash-pr-status-org--set-prop "CI_FINGERPRINT" fp marker)
-    (magit-dash-pr-status-org--set-body-line
-     marker "Failing"
-     (mapconcat (lambda (f)
-                  (magit-dash-pr-status-org--org-link
-                   (cdr f) (magit-dash-pr-status-org--line (car f))))
-                failing ", "))
     (when run-id (magit-dash-pr-status-org--set-prop "RUN_ID" run-id marker))
     (let ((stale (and fetched (not (equal logged fp)))))
       (when (and fetched old (not (equal old fp)) (not stale))
@@ -404,51 +612,130 @@ Return a marker at the new heading."
         (push (list (plist-get pr :repo) number fp run-id (plist-get pr :branch))
               magit-dash-pr-status-org--preflight-requests)))))
 
-(defun magit-dash-pr-status-org--sync-actions (marker pr)
-  "Reconcile the action item children of the PR task at MARKER with PR."
-  (let ((existing (magit-dash-pr-status-org--action-children marker))
-        (wanted (magit-dash-pr-status-org--pr-actions pr)))
-    (dolist (act wanted)
-      (let* ((kind (symbol-name (car act)))
-              (text (magit-dash-pr-status-org--line (cadr act)))
-              (hit (assoc kind existing))
-              (m (if hit
-                     (cdr hit)
-                   (magit-dash-pr-status-org--append-action marker kind text))))
-        (when hit
-          (magit-dash-pr-status-org--set-heading-text m text)
-          (unless (magit-dash-pr-status-org--task-open-p m)
-            (magit-dash-pr-status-org--set-todo
-             m (or (magit-dash-pr-status-org--open-keyword) ""))
-            (org-with-point-at m (org-entry-delete nil "CLOSED"))))
-        (when (eq (car act) 'fix-ci)
-          (magit-dash-pr-status-org--sync-ci-action m pr (cddr act)))
-        (unless hit (set-marker m nil))))
-    (dolist (e existing)
-      (when (and (not (assq (intern (car e)) wanted))
-                 (magit-dash-pr-status-org--task-open-p (cdr e)))
-        (magit-dash-pr-status-org--close-task (cdr e))))
-    (dolist (e existing) (set-marker (cdr e) nil))))
+(defun magit-dash-pr-status-org--sync-checklists (marker actions)
+  "Reconcile managed checklist ACTIONS (`- [ ]' / `- [X]') in MARKER's body."
+  (org-with-point-at marker
+    (org-back-to-heading t)
+    (let ((body-start (save-excursion (org-end-of-meta-data nil) (point)))
+          (body-end (copy-marker (save-excursion
+                                   (or (outline-next-heading) (point-max)))
+                                 t))
+          (present nil))
+      (unwind-protect
+          (progn
+            (save-excursion
+              (goto-char body-start)
+              (while (re-search-forward "^- \\[\\([ X-]\\)\\] \\(.+\\)$" body-end t)
+                (let* ((state (match-string 1))
+                       (text (match-string 2))
+                       (kind (magit-dash-pr-status-org--checkbox-kind text)))
+                  (when kind
+                    (push kind present)
+                    (if-let* ((act (assq kind actions)))
+                        (replace-match
+                         (format "- [ ] %s"
+                                 (magit-dash-pr-status-org--line (cadr act)))
+                         t t)
+                      (unless (equal state "X")
+                        (replace-match "X" t t nil 1)))))))
+            (save-excursion
+              (goto-char body-end)
+              (dolist (act actions)
+                (unless (memq (car act) present)
+                  (unless (bolp) (insert "\n"))
+                  (insert (format "- [ ] %s\n"
+                                  (magit-dash-pr-status-org--line (cadr act))))))))
+        (set-marker body-end nil)))))
 
-(defun magit-dash-pr-status-org--append-task (pr)
-  "Append a new task entry for PR under the Tasks heading, with its actions."
+(defun magit-dash-pr-status-org--sync-check-subtasks (marker failing)
+  "Reconcile individual failing CI check subtasks under MARKER.
+Returns non-nil when FAILING has at least one entry."
+  (let ((existing (magit-dash-pr-status-org--check-children marker))
+        (seen nil))
+    (unwind-protect
+        (progn
+          (dolist (f failing)
+            (let* ((name (magit-dash-pr-status-org--line (car f)))
+                   (text (magit-dash-pr-status-org--org-link (cdr f) name))
+                   (hit (assoc name existing)))
+              (push name seen)
+              (if hit
+                  (let ((m (cdr hit)))
+                    (magit-dash-pr-status-org--set-heading-text m text)
+                    (unless (magit-dash-pr-status-org--task-open-p m)
+                      (magit-dash-pr-status-org--set-todo
+                       m (or (magit-dash-pr-status-org--open-keyword) ""))
+                      (org-with-point-at m (org-entry-delete nil "CLOSED"))))
+                (set-marker
+                 (magit-dash-pr-status-org--append-child-task marker text "CHECK" name)
+                 nil))))
+          (dolist (e existing)
+            (when (and (not (member (car e) seen))
+                       (magit-dash-pr-status-org--task-open-p (cdr e)))
+              (magit-dash-pr-status-org--close-task (cdr e))))
+          (not (null failing)))
+      (dolist (e existing) (set-marker (cdr e) nil)))))
+
+(defun magit-dash-pr-status-org--sync-actions (marker pr)
+  "Reconcile checklists, CI metadata, and check subtasks of PR at MARKER."
+  (let ((actions (magit-dash-pr-status-org--pr-actions pr))
+        (failing (magit-dash-pr-status-org--failing-alist pr)))
+    (magit-dash-pr-status-org--set-prop "COOKIE_DATA" "checkbox" marker)
+    (magit-dash-pr-status-org--sync-checklists marker actions)
+    ;; Close any legacy `:ACTION:' child headings from prior versions.
+    (dolist (c (magit-dash-pr-status-org--action-children marker))
+      (when (magit-dash-pr-status-org--task-open-p (cdr c))
+        (magit-dash-pr-status-org--close-task (cdr c)))
+      (set-marker (cdr c) nil))
+    (if failing
+        (magit-dash-pr-status-org--sync-ci-action marker pr failing)
+      (org-with-point-at marker (org-entry-delete nil "STALE")))
+    (magit-dash-pr-status-org--sync-check-subtasks marker failing)))
+
+(defun magit-dash-pr-status-org--sync-bucket-tag (marker pr &optional has-epic)
+  "Ensure MARKER carries PR's bucket tag (and `:EPIC:' iff HAS-EPIC)."
+  (let ((tag (magit-dash-pr-status-org--bucket-tag pr))
+        (managed (cons "EPIC" magit-dash-pr-status-org--bucket-tags)))
+    (org-with-point-at marker
+      (org-back-to-heading t)
+      (let* ((current (org-get-tags nil t))
+             (kept (seq-remove (lambda (tg) (member tg managed)) current))
+             (next (append kept (list tag))))
+        (when (and has-epic (not (member "EPIC" next)))
+          (setq next (append next (list "EPIC"))))
+        (setq next (delete-dups next))
+        (unless (equal current next)
+          (org-set-tags next))))))
+
+(defun magit-dash-pr-status-org--append-task (pr &optional scope)
+  "Append a new task entry for PR under the PR group heading, with checklists.
+SCOPE, when `me-reviews', tags the task so `@me' syncs leave it open."
   (org-with-wide-buffer
-   (goto-char (magit-dash-pr-status-org--find-heading "Tasks"))
+   (goto-char (magit-dash-pr-status-org--find-group-heading))
    (let* ((stars (make-string (1+ (org-current-level)) ?*))
           (kw (magit-dash-pr-status-org--open-keyword))
+          (prefix (format "%s %s" stars (if kw (concat kw " ") "")))
           (l #'magit-dash-pr-status-org--line)
+          (author (plist-get pr :author))
+          (has-checks (not (null (magit-dash-pr-status-org--failing-alist pr))))
           start)
      (org-end-of-subtree t t)
      (unless (bolp) (insert "\n"))
      (setq start (copy-marker (point)))
      (insert
-      (format "%s %s%s\n:PROPERTIES:\n:REPO: %s\n:PR: %s\n:STEP: %s\n:LAST_SEEN: %s\n:BRANCH: %s\n:URL: %s\n:END:\n%s"
-              stars (if kw (concat kw " ") "")
-              (magit-dash-pr-status-org--pr-heading-text pr)
+      (format "%s%s\n:PROPERTIES:\n:REPO: %s\n:PR: %s\n:STEP: %s\n:LAST_SEEN: %s\n:BRANCH: %s\n:URL: %s\n:COOKIE_DATA: checkbox\n%s%s:END:\n%s"
+              prefix
+              (magit-dash-pr-status-org--pr-heading-text pr (length prefix))
               (funcall l (plist-get pr :repo)) (funcall l (plist-get pr :number))
               (magit-dash-pr-status-org--pr-step pr)
               (funcall l (magit-dash-pr-status-org--pr-field pr :last-seen))
               (funcall l (plist-get pr :branch)) (funcall l (plist-get pr :url))
+              (if (and (stringp author) (not (string-empty-p author)))
+                  (format ":AUTHOR: %s\n" (funcall l author))
+                "")
+              (if (eq (plist-get scope :type) 'me-reviews)
+                  ":SCOPE: reviews\n"
+                "")
               (mapconcat (lambda (s) (concat s "\n"))
                          (delq nil
                                (list (magit-dash-pr-status-org--body-line
@@ -458,6 +745,7 @@ Return a marker at the new heading."
                                        pr :delta-reason))))
                          "")))
      (set-marker-insertion-type start t)
+     (magit-dash-pr-status-org--sync-bucket-tag start pr has-checks)
      (magit-dash-pr-status-org--sync-actions start pr)
      (set-marker start nil))))
 
@@ -467,29 +755,26 @@ Return a marker at the new heading."
    file
    (lambda ()
      (when-let* ((parent (cdr (assoc (cons repo (format "%s" number))
-                                     (magit-dash-pr-status-org--task-entries))))
-                 (child (cdr (assoc "fix-ci"
-                                    (magit-dash-pr-status-org--action-children
-                                     parent)))))
+                                     (magit-dash-pr-status-org--task-entries)))))
        (if (not ok)
-           (magit-dash-pr-status-org--set-prop "PREFLIGHT_ERROR" detail child)
+           (magit-dash-pr-status-org--set-prop "PREFLIGHT_ERROR" detail parent)
          (let* ((root (file-name-as-directory
                        (expand-file-name
                         (plist-get (cdr (assoc repo magit-dash-pr-status-ci-preflight))
                                    :dir))))
                 (dir (expand-file-name (or (plist-get detail :ci-dir) "") root))
                 (index (expand-file-name (or (plist-get detail :ci-index-file) "") root)))
-           (org-with-point-at child (org-entry-delete nil "PREFLIGHT_ERROR"))
+           (org-with-point-at parent (org-entry-delete nil "PREFLIGHT_ERROR"))
            (magit-dash-pr-status-org--set-prop
-            "LOGS_FETCHED" (format-time-string "[%F %a %R]") child)
-           (magit-dash-pr-status-org--set-prop "LOGS_FINGERPRINT" fp child)
+            "LOGS_FETCHED" (format-time-string "[%F %a %R]") parent)
+           (magit-dash-pr-status-org--set-prop "LOGS_FINGERPRINT" fp parent)
            (magit-dash-pr-status-org--set-body-line
-            child "Logs"
+            parent "Logs"
             (format "[[file:%s][%s]], [[file:%s][triage index]]"
                     dir (abbreviate-file-name dir) index))
-           (when (equal fp (org-with-point-at child
+           (when (equal fp (org-with-point-at parent
                              (org-entry-get nil "CI_FINGERPRINT")))
-             (org-with-point-at child (org-entry-delete nil "STALE")))))))))
+             (org-with-point-at parent (org-entry-delete nil "STALE")))))))))
 
 (defun magit-dash-pr-status-org--start-preflight (file request)
   "Run the preflight for REQUEST, recording the result into FILE."
@@ -522,17 +807,30 @@ Return a marker at the new heading."
     (magit-dash-pr-status-org--start-preflight file req))
   (setq magit-dash-pr-status-org--preflight-requests nil))
 
-(defun magit-dash-pr-status-org--update-task (marker pr)
-  "Update STEP and LAST_SEEN (and the heading on step change) of PR at MARKER."
+(defun magit-dash-pr-status-org--update-task (marker pr &optional scope)
+  "Update STEP, heading, tags, actions, and LAST_SEEN of PR at MARKER.
+SCOPE adjusts `:SCOPE:' when `me' or `me-reviews' is synced."
   (let ((step (magit-dash-pr-status-org--pr-step pr))
-        (state (org-with-point-at marker (org-get-todo-state))))
+        (state (org-with-point-at marker (org-get-todo-state)))
+        (author (plist-get pr :author))
+        (has-checks (not (null (magit-dash-pr-status-org--failing-alist pr)))))
     (unless (equal step (org-with-point-at marker (org-entry-get nil "STEP")))
-      (magit-dash-pr-status-org--set-prop "STEP" step marker)
-      (magit-dash-pr-status-org--set-heading-text
-       marker (magit-dash-pr-status-org--pr-heading-text pr)))
+      (magit-dash-pr-status-org--set-prop "STEP" step marker))
     (when (and state (member state org-done-keywords))
       (magit-dash-pr-status-org--set-todo
        marker (or (magit-dash-pr-status-org--open-keyword) "")))
+    (let ((prefix-len (org-with-point-at marker
+                        (org-back-to-heading t)
+                        (when (looking-at org-complex-heading-regexp)
+                          (- (match-beginning 4) (line-beginning-position))))))
+      (magit-dash-pr-status-org--set-heading-text
+       marker (magit-dash-pr-status-org--pr-heading-text pr prefix-len)))
+    (magit-dash-pr-status-org--sync-bucket-tag marker pr has-checks)
+    (when (and (stringp author) (not (string-empty-p author)))
+      (magit-dash-pr-status-org--set-prop "AUTHOR" author marker))
+    (pcase (plist-get scope :type)
+      ('me-reviews (magit-dash-pr-status-org--set-prop "SCOPE" "reviews" marker))
+      ('me (org-with-point-at marker (org-entry-delete nil "SCOPE"))))
     (magit-dash-pr-status-org--set-prop
      "LAST_SEEN"
      (magit-dash-pr-status-org--pr-field pr :last-seen) marker)
@@ -548,11 +846,13 @@ Return a marker at the new heading."
       (org-add-planning-info 'closed (org-current-effective-time)))))
 
 (defun magit-dash-pr-status-org--close-with-actions (marker)
-  "Close the PR task at MARKER and every open action item under it."
-  (dolist (c (magit-dash-pr-status-org--action-children marker))
+  "Close the PR task at MARKER, its subtasks, and its action checkboxes."
+  (dolist (c (append (magit-dash-pr-status-org--check-children marker)
+                     (magit-dash-pr-status-org--action-children marker)))
     (when (magit-dash-pr-status-org--task-open-p (cdr c))
       (magit-dash-pr-status-org--close-task (cdr c)))
     (set-marker (cdr c) nil))
+  (magit-dash-pr-status-org--sync-checklists marker nil)
   (magit-dash-pr-status-org--close-task marker))
 
 (defun magit-dash-pr-status-org--close-allowed-p (prs)
@@ -562,27 +862,132 @@ An empty or truncated (>= max-prs) list is never trusted."
        (< (length prs)
           (or (bound-and-true-p magit-dash-pr-status-max-prs) 100))))
 
-(defun magit-dash-pr-status-org--sync-buffer (prs &optional authoritative)
+(defun magit-dash-pr-status-org--pr-closed-p (pr)
+  "Return non-nil when PR has a CLOSED or MERGED state."
+  (member (upcase (or (plist-get pr :state) "OPEN")) '("CLOSED" "MERGED")))
+
+(defun magit-dash-pr-status-org--entry-metrics (marker)
+  "Return (NEEDS-FIX-P . OPEN-COMMENTS) inferred from PR entry MARKER."
+  (org-with-point-at marker
+    (org-back-to-heading t)
+    (let ((body-start (save-excursion (org-end-of-meta-data nil) (point)))
+          (body-end (save-excursion (or (outline-next-heading) (point-max))))
+          (needs-fix nil)
+          (comments 0))
+      (save-excursion
+        (goto-char body-start)
+        (while (re-search-forward "^- \\[ \\] \\(.+\\)$" body-end t)
+          (let ((text (match-string 1)))
+            (unless (string-equal text "merge")
+              (setq needs-fix t))
+            (when (string-match "\\`respond to \\([0-9]+\\) open review thread" text)
+              (setq comments (+ comments (string-to-number (match-string 1 text))))))))
+      (unless needs-fix
+        (when (cl-some #'magit-dash-pr-status-org--task-open-p
+                       (mapcar #'cdr (magit-dash-pr-status-org--check-children marker)))
+          (setq needs-fix t)))
+      (cons needs-fix comments))))
+
+(defun magit-dash-pr-status-org--update-group-heading (open-prs)
+  "Refresh the `:GROUP:' heading summary from OPEN-PRS and buffer entries."
+  (when-let* ((pos (magit-dash-pr-status-org--find-group-heading)))
+    (let* ((group-marker (copy-marker pos t))
+           (pr-map (mapcar (lambda (pr)
+                             (cons (cons (magit-dash-pr-status-org--line (plist-get pr :repo))
+                                         (magit-dash-pr-status-org--line (plist-get pr :number)))
+                                   pr))
+                           open-prs))
+           (entries (magit-dash-pr-status-org--task-entries))
+           (routed (magit-dash-pr-status-org--file-routed-repos))
+           (repos (delete-dups
+                   (delq nil (mapcar (lambda (e) (caar e)) entries))))
+           (label (cond
+                   ((= (length routed) 1) (car routed))
+                   ((and (= (length repos) 1) routed) (car repos))
+                   (t "Open PRs")))
+           (total (length entries))
+           (open-count 0)
+           (fix-count 0)
+           (comment-count 0))
+      (unwind-protect
+          (progn
+            (dolist (e entries)
+              (when (magit-dash-pr-status-org--task-open-p (cdr e))
+                (cl-incf open-count)
+                (if-let* ((pr (cdr (assoc (car e) pr-map))))
+                    (progn
+                      (unless (eq (plist-get pr :bucket) 'ready)
+                        (cl-incf fix-count))
+                      (setq comment-count
+                            (+ comment-count (or (plist-get pr :threads-open) 0))))
+                  (let ((m (magit-dash-pr-status-org--entry-metrics (cdr e))))
+                    (when (car m) (cl-incf fix-count))
+                    (setq comment-count (+ comment-count (cdr m)))))))
+            (let ((headline
+                   (if (zerop open-count)
+                       (format "[/] %s: all clear" label)
+                     (format "[/] %s: fix %s; %s"
+                             label
+                             (magit-dash-pr-status-org--plural fix-count "task")
+                             (magit-dash-pr-status-org--plural comment-count "open comment")))))
+              (magit-dash-pr-status-org--set-heading-text group-marker headline))
+            (if (and (> total 0) (zerop open-count))
+                (when (magit-dash-pr-status-org--task-open-p group-marker)
+                  (magit-dash-pr-status-org--close-task group-marker))
+              (unless (magit-dash-pr-status-org--task-open-p group-marker)
+                (magit-dash-pr-status-org--set-todo
+                 group-marker (or (magit-dash-pr-status-org--open-keyword) ""))
+                (org-with-point-at group-marker
+                  (org-entry-delete nil "CLOSED")))))
+        (dolist (e entries) (set-marker (cdr e) nil))
+        (set-marker group-marker nil)))))
+
+(defun magit-dash-pr-status-org--sync-buffer (prs &optional authoritative close-pred scope)
   "Apply PRS to the current Org buffer.
 Tasks whose PR vanished are closed when AUTHORITATIVE is non-nil, or when
-PRS alone looks complete (see `magit-dash-pr-status-org--close-allowed-p')."
+PRS alone looks complete (see `magit-dash-pr-status-org--close-allowed-p').
+CLOSE-PRED, when a function, is called with (REPO PR) at each vanished
+open heading and must return non-nil to close it; otherwise every
+vanished open task closes and Summary is replaced.  SCOPE tags new/updated
+tasks when `me-reviews'."
   (magit-dash-pr-status-org--ensure-skeleton)
-  (magit-dash-pr-status-org--write-summary prs)
   (let ((entries (magit-dash-pr-status-org--task-entries))
-        (seen nil))
+        (seen nil)
+        (open-prs nil)
+        (closed-keys nil))
     (dolist (pr prs)
       (let* ((key (cons (magit-dash-pr-status-org--line (plist-get pr :repo))
                         (magit-dash-pr-status-org--line (plist-get pr :number))))
              (hit (assoc key entries)))
         (push key seen)
-        (if hit
-            (magit-dash-pr-status-org--update-task (cdr hit) pr)
-          (magit-dash-pr-status-org--append-task pr))))
-    (when (or authoritative (magit-dash-pr-status-org--close-allowed-p prs))
+        (if (magit-dash-pr-status-org--pr-closed-p pr)
+            (progn
+              (push key closed-keys)
+              (when hit
+                (magit-dash-pr-status-org--update-task (cdr hit) pr scope)
+                (when (magit-dash-pr-status-org--task-open-p (cdr hit))
+                  (magit-dash-pr-status-org--close-with-actions (cdr hit)))))
+          (push pr open-prs)
+          (if hit
+              (magit-dash-pr-status-org--update-task (cdr hit) pr scope)
+            (magit-dash-pr-status-org--append-task pr scope)))))
+    (when (or authoritative
+              (and (not (functionp close-pred))
+                   (magit-dash-pr-status-org--close-allowed-p prs)))
       (dolist (e entries)
         (unless (member (car e) seen)
-          (when (magit-dash-pr-status-org--task-open-p (cdr e))
+          (when (and (magit-dash-pr-status-org--task-open-p (cdr e))
+                     (or (not (functionp close-pred))
+                         (org-with-point-at (cdr e)
+                           (funcall close-pred (caar e) (cdar e)))))
+            (push (car e) closed-keys)
             (magit-dash-pr-status-org--close-with-actions (cdr e))))))
+    (setq open-prs (nreverse open-prs))
+    (magit-dash-pr-status-org--write-summary
+     open-prs (functionp close-pred) closed-keys)
+    (magit-dash-pr-status-org--update-group-heading open-prs)
+    (org-with-wide-buffer
+     (org-update-statistics-cookies t))
     (dolist (e entries) (set-marker (cdr e) nil))))
 
 (defun magit-dash-pr-status-org--edit-file (file fn)
@@ -592,6 +997,7 @@ Then write the result back atomically."
          (target (file-truename file))
          (visiting (or (find-buffer-visiting file) (find-buffer-visiting target)))
          (dir (file-name-directory target))
+         (magit-dash-pr-status-org--current-file file)
          content mode tmp)
     (when (and visiting (buffer-modified-p visiting))
       (user-error "Buffer %s has unsaved changes; save or revert before syncing PR status"
@@ -623,17 +1029,21 @@ Then write the result back atomically."
     file))
 
 ;;;###autoload
-(defun magit-dash-pr-status-sync-file (prs &optional file authoritative)
+(defun magit-dash-pr-status-sync-file (prs &optional file authoritative close-pred scope)
   "Non-destructively sync the PR status Org FILE with PRS.
 PRS are PR plists carrying a `:tracking' plist (see
 `magit-dash-pr-attach-tracking').  FILE defaults to
 `magit-dash-pr-status-file'.  AUTHORITATIVE non-nil means PRS is the
-complete set for FILE, even when empty, so vanished tasks close.  Signals
-an error when a buffer visiting FILE has unsaved changes.  Return FILE."
+complete set for FILE, even when empty, so vanished tasks close.
+CLOSE-PRED, when a function, restricts which vanished tasks close and
+preserves out-of-scope Summary rows.  SCOPE carries origin scope metadata.
+Signals an error when a buffer visiting FILE has unsaved changes.
+Return FILE."
   (let* ((file (expand-file-name (or file magit-dash-pr-status-file))))
     (magit-dash-pr-status-org--edit-file
      file
-     (lambda () (magit-dash-pr-status-org--sync-buffer prs authoritative)))
+     (lambda () (magit-dash-pr-status-org--sync-buffer
+                 prs authoritative close-pred scope)))
     (magit-dash-pr-status-org--start-preflights file)
     file))
 
@@ -649,12 +1059,42 @@ an error when a buffer visiting FILE has unsaved changes.  Return FILE."
                               magit-dash-pr-status-org--failures reason))
     (message "magit-dash: PR status collection failed: %s" reason)))
 
-(defun magit-dash-pr-status-org--route (prs file repos)
+(defun magit-dash-pr-status-org--scope-close-pred (scope)
+  "Return the vanished-task predicate for SCOPE, or nil for full close."
+  (pcase (plist-get scope :type)
+    ('me (lambda (_repo _pr) (not (equal (org-entry-get nil "SCOPE") "reviews"))))
+    ('me-reviews (lambda (_repo _pr) (equal (org-entry-get nil "SCOPE") "reviews")))
+    ('author (let ((author (plist-get scope :value)))
+               (lambda (_repo _pr) (equal (org-entry-get nil "AUTHOR") author))))
+    ('repo (let ((target (plist-get scope :value)))
+             (lambda (repo _pr) (equal repo target))))
+    ('org (let ((prefix (concat (plist-get scope :value) "/")))
+            (lambda (repo _pr) (string-prefix-p prefix repo))))
+    ('repo-set (let ((repos (plist-get scope :repos)))
+                 (lambda (repo _pr) (member repo repos))))
+    ('dashboard #'ignore)
+    (_ nil)))
+
+(defun magit-dash-pr-status-org--scope-repos (scope)
+  "Return explicit repository list implied by SCOPE, or nil."
+  (pcase (plist-get scope :type)
+    ('repo (list (plist-get scope :value)))
+    ('repo-set (plist-get scope :repos))
+    ('org (let ((prefix (concat (plist-get scope :value) "/")))
+            (delq nil
+                  (mapcar (lambda (e)
+                            (when (string-prefix-p prefix (car e)) (car e)))
+                          magit-dash-pr-status-repo-files))))
+    (_ nil)))
+
+(defun magit-dash-pr-status-org--route (prs file repos &optional scope)
   "Return an alist (FILE . PRS) of where PRS belong, in file order.
 FILE, when non-nil, takes every PR.  Otherwise each PR goes to
 `magit-dash-pr-status-file-for' its repository, and existing per-repo
 files with no PRs are listed empty so their tasks can close.  REPOS
-restricts the result to the files those repositories route to."
+restricts the result to the files those repositories route to.  SCOPE
+further restricts empty-file candidates so scoped syncs skip unrelated
+per-repo files."
   (let (groups)
     (dolist (pr prs)
       (let* ((f (expand-file-name
@@ -663,13 +1103,32 @@ restricts the result to the files those repositories route to."
         (if cell
             (setcdr cell (append (cdr cell) (list pr)))
           (setq groups (append groups (list (list f pr)))))))
-    (unless file
-      (let ((global (expand-file-name magit-dash-pr-status-file)))
-        (dolist (f (cons global (mapcar (lambda (e) (expand-file-name (cdr e)))
-                                        magit-dash-pr-status-repo-files)))
+    (unless (or file (eq (plist-get scope :type) 'dashboard))
+      (let* ((global (expand-file-name magit-dash-pr-status-file))
+             (candidates
+              (pcase (plist-get scope :type)
+                ('repo (list (expand-file-name
+                              (magit-dash-pr-status-file-for
+                               (plist-get scope :value)))))
+                ('repo-set (delete-dups
+                            (mapcar (lambda (r)
+                                      (expand-file-name
+                                       (magit-dash-pr-status-file-for r)))
+                                    (plist-get scope :repos))))
+                ('org (cons global
+                            (mapcar (lambda (r)
+                                      (expand-file-name
+                                       (magit-dash-pr-status-file-for r)))
+                                    (magit-dash-pr-status-org--scope-repos scope))))
+                (_ (cons global (mapcar (lambda (e)
+                                          (expand-file-name
+                                           (magit-dash-pr-status-file-for (car e))))
+                                        magit-dash-pr-status-repo-files))))))
+        (dolist (f candidates)
           (when (and (not (assoc f groups))
                      (or (file-exists-p f)
                          (and (equal f global)
+                              (null scope)
                               (null magit-dash-pr-status-repo-files))))
             (setq groups (append groups (list (list f))))))))
     (if (and repos (not file))
@@ -679,35 +1138,47 @@ restricts the result to the files those repositories route to."
           (seq-filter (lambda (g) (member (car g) wanted)) groups))
       groups)))
 
-(defun magit-dash-pr-status-org--apply-sync (collected &optional file callback repos)
+(defun magit-dash-pr-status-org--apply-sync (collected &optional file callback repos scope close-pred)
   "Apply COLLECTED PR state to the routed files, commit tracking, call CALLBACK.
 FILE overrides routing; REPOS limits the sync to the files those
-repositories route to.  CALLBACK is called as (CALLBACK FILES STATUS)
-where FILES is the one file synced, or a list of them."
+repositories route to.  SCOPE and CLOSE-PRED control partial-sync
+maintenance.  CALLBACK is called as (CALLBACK FILES STATUS) where FILES
+is the one file synced, or a list of them."
   (setq magit-dash-pr-status-org--failures 0)
   (let* ((prs (mapcar #'magit-dash-pr-attach-tracking collected))
-         (complete (magit-dash-pr-status-org--close-allowed-p prs))
-         (groups (magit-dash-pr-status-org--route prs file repos))
+         (complete (or (and (plist-get scope :type)
+                            (not (eq (plist-get scope :type) 'dashboard))
+                            (not (eq close-pred #'ignore))
+                            (< (length prs)
+                               (or (bound-and-true-p magit-dash-pr-status-max-prs)
+                                   100)))
+                       (magit-dash-pr-status-org--close-allowed-p prs)))
+         (close-pred (or close-pred (magit-dash-pr-status-org--scope-close-pred scope)))
+         (effective-repos (or repos (unless (eq (plist-get scope :type) 'org)
+                                      (magit-dash-pr-status-org--scope-repos scope))))
+         (groups (magit-dash-pr-status-org--route prs file effective-repos scope))
          synced errors)
     (if (and (null prs)
+             (or (null scope) (eq (plist-get scope :type) 'me))
              magit-dash-pr-status-org--fingerprint
              (> magit-dash-pr-status-org--last-count 0))
         (progn
           (message "magit-dash: PR collection returned nothing after a non-empty sync; status files left untouched")
           (when callback (funcall callback nil 'empty-after-nonempty)))
       (pcase-dolist (`(,f . ,group) groups)
-        (let ((fp (magit-dash-pr-tracking-fingerprint group)))
-          (unless (equal fp (gethash f magit-dash-pr-status-org--file-fingerprints))
+        (let ((fp (list (magit-dash-pr-tracking-fingerprint group) scope)))
+          (unless (and (file-exists-p f)
+                       (equal fp (gethash f magit-dash-pr-status-org--file-fingerprints)))
             (condition-case err
                 (progn
-                  (magit-dash-pr-status-sync-file group f complete)
+                  (magit-dash-pr-status-sync-file group f complete close-pred scope)
                   (magit-dash-pr-commit-tracking group)
                   (puthash f fp magit-dash-pr-status-org--file-fingerprints)
                   (push f synced))
               (error
                (push err errors)
                (magit-dash-pr-status-org--note-failure (error-message-string err)))))))
-      (unless errors
+      (unless (or errors scope)
         (setq magit-dash-pr-status-org--fingerprint
               (magit-dash-pr-tracking-fingerprint prs)
               magit-dash-pr-status-org--last-count (length prs)))
@@ -722,39 +1193,260 @@ where FILES is the one file synced, or a list of them."
         (message "magit-dash: PR status unchanged (%d PRs); files untouched" (length prs))
         (when callback (funcall callback nil 'unchanged)))))))
 
+;;;; Dashboard Entry Conversion & Scope Helpers
+
+(defun magit-dash-pr-status-org--pr-from-dashboard-entry (id &optional status)
+  "Convert PR dashboard entry ID and optional STATUS plist into a PR plist."
+  (let* ((repo (plist-get id :repo))
+         (number (plist-get id :number))
+         (raw (plist-get id :pr))
+         (branch (or (plist-get id :head-ref) (map-elt raw 'headRefName)))
+         (base (map-elt raw 'baseRefName))
+         (state (or (map-elt raw 'state) "OPEN"))
+         (draft (eq t (map-elt raw 'isDraft)))
+         (merge-state (or (plist-get id :merge-state-status)
+                          (map-elt raw 'mergeStateStatus)))
+         (review-dec (let ((d (map-elt raw 'reviewDecision)))
+                       (and d (not (equal d "")) d)))
+         (status (or status
+                     (and (fboundp 'magit-dash-pr-dashboard--status)
+                          (magit-dash-pr-dashboard--status repo number))))
+         (required (or (plist-get status :required)
+                       (magit-dash-pr-status--required-approvals repo)))
+         (approvals (or (plist-get status :approvals)
+                        (if (equal review-dec "APPROVED") required 0)))
+         (changes (or (plist-get status :changes-requested)
+                      (if (equal review-dec "CHANGES_REQUESTED") 1 0)))
+         (threads-open (or (plist-get status :threads-open) 0))
+         (failing (or (plist-get status :failing)
+                      (let ((rollup (map-elt raw 'statusCheckRollup)))
+                        (when (and (or (listp rollup) (vectorp rollup))
+                                   (not (and (consp rollup) (consp (car rollup))
+                                             (symbolp (caar rollup))
+                                             (or (assq 'state rollup)
+                                                 (assq :state rollup)))))
+                          (magit-dash-pr-status--failing
+                           (magit-dash-gh-latest-checks rollup))))))
+         (ci (or (plist-get status :ci)
+                 (magit-dash-pr--parse-status-rollup (map-elt raw 'statusCheckRollup))))
+         (raw-rrs (or (map-nested-elt raw '(reviewRequests nodes))
+                      (let ((rrs (map-elt raw 'reviewRequests)))
+                        (if (vectorp rrs) (append rrs nil) rrs))))
+         (requested (or (plist-get status :requested)
+                        (delq nil
+                              (mapcar (lambda (rr)
+                                        (let ((r (or (map-elt rr 'requestedReviewer) rr)))
+                                          (or (map-elt r 'login) (map-elt r 'name))))
+                                      raw-rrs))))
+         (pr (list :number number
+                   :repo repo
+                   :author (map-elt (map-elt raw 'author) 'login)
+                   :title (map-elt raw 'title)
+                   :url (map-elt raw 'url)
+                   :branch branch
+                   :base base
+                   :state state
+                   :draft draft
+                   :review-decision review-dec
+                   :merge-state merge-state
+                   :approvals approvals
+                   :changes-requested changes
+                   :requested requested
+                   :ci ci
+                   :failing failing
+                   :threads-open threads-open
+                   :threads-outdated (or (plist-get status :threads-outdated) 0)
+                   :thread-last-authors (plist-get status :thread-last-authors)
+                   :reviews-submitted (plist-get status :reviews-submitted)
+                   :ticket (magit-dash-pr-status--ticket branch)
+                   :truncated (plist-get status :truncated)
+                   :required required)))
+    (plist-put pr :bucket
+               (or (plist-get status :bucket)
+                   (magit-dash-pr-status--bucket pr required)))))
+
+(defun magit-dash-pr-status-org--dashboard-view-spec (buf &optional subset-p)
+  "Return (:scope SCOPE :close-pred PRED) for PR dashboard buffer BUF.
+SUBSET-P non-nil indicates a user-narrowed subset (marks or point)."
+  (with-current-buffer buf
+    (let* ((filters (bound-and-true-p magit-dash-pr-dashboard--filters))
+           (clauses (and (bound-and-true-p dashux-mode)
+                         (bound-and-true-p dashux--current)
+                         (dashux-state-clauses dashux--current)))
+           (all-count (length (or (bound-and-true-p magit-dash-pr-dashboard--all-entries)
+                                  tabulated-list-entries)))
+           (limit (or (bound-and-true-p magit-dash-pr-dashboard--limit)
+                      (bound-and-true-p magit-dash-pr-fetch-limit)
+                      100))
+           (filtered-p (or subset-p
+                           clauses
+                           (bound-and-true-p magit-dash-pr-dashboard--hide-failing)
+                           (plist-get filters :ci)
+                           (plist-get filters :review)
+                           (plist-get filters :stack)
+                           (plist-get filters :pending-reviews)
+                           (plist-get filters :conflicts)
+                           (equal (plist-get filters :state) "closed")
+                           (>= all-count limit)))
+           (scope (if filtered-p
+                      '(:type dashboard)
+                    (cond
+                     ((plist-get filters :repos)
+                      (list :type 'repo-set :repos (plist-get filters :repos)))
+                     ((plist-get filters :repo)
+                      (list :type 'repo :value (plist-get filters :repo)))
+                     ((plist-get filters :org)
+                      (list :type 'org :value (plist-get filters :org)))
+                     ((and (plist-get filters :review-requested)
+                           (not (member (plist-get filters :review-requested)
+                                        '("any" "none" ""))))
+                      (list :type 'me-reviews
+                            :value (plist-get filters :review-requested)))
+                     ((plist-get filters :author)
+                      (let ((a (plist-get filters :author)))
+                        (if (equal a "@me")
+                            '(:type me)
+                          (list :type 'author :value a))))
+                     (t '(:type dashboard))))))
+      (list :scope scope
+            :close-pred (if filtered-p
+                            #'ignore
+                          (magit-dash-pr-status-org--scope-close-pred scope))))))
+
+(defun magit-dash-pr-status-org--dashboard-collect (buf entries sync file callback &optional subset-p)
+  "Sync dashboard ENTRIES from BUF into Org files.
+Fetches missing row statuses asynchronously unless SYNC is synchronous.
+SUBSET-P non-nil indicates a user-narrowed subset (marks or point)."
+  (let* ((spec (magit-dash-pr-status-org--dashboard-view-spec buf subset-p))
+         (scope (plist-get spec :scope))
+         (close-pred (plist-get spec :close-pred))
+         (finish (lambda ()
+                   (let ((prs (with-current-buffer buf
+                                (magit-dash-pr-status--annotate-stacks
+                                 (mapcar #'magit-dash-pr-status-org--pr-from-dashboard-entry
+                                         entries)))))
+                     (magit-dash-pr-status-org--apply-sync
+                      prs file callback nil scope close-pred))))
+         (missing (when (or (eq sync 'async) (and (not sync) (not noninteractive)))
+                    (with-current-buffer buf
+                      (seq-filter
+                       (lambda (id)
+                         (let ((repo (plist-get id :repo))
+                               (num (plist-get id :number)))
+                           (and (stringp repo) (integerp num)
+                                (not (magit-dash-pr-dashboard--meaningful-status-p
+                                      (magit-dash-pr-dashboard--status repo num))))))
+                       entries)))))
+    (if (not missing)
+        (funcall finish)
+      (let ((dir (with-current-buffer buf
+                   (or (ignore-errors (magit-dash-gh--repo-dir))
+                       default-directory))))
+        (setq magit-dash-pr-status-org--syncing t)
+        (message "magit-dash: fetching status for %d PR(s) in view..." (length missing))
+        (magit-dash-pr--run-limited
+         (append
+          (mapcar
+           (lambda (id)
+             (let ((repo (plist-get id :repo))
+                   (num (plist-get id :number))
+                   (pr-raw (plist-get id :pr)))
+               (lambda (done)
+                 (magit-dash-pr-status-fetch-one
+                  repo num dir
+                  (lambda (status)
+                    (unwind-protect
+                        (when (buffer-live-p buf)
+                          (with-current-buffer buf
+                            (when (magit-dash-pr-dashboard--store-status
+                                   repo num status pr-raw)
+                              (magit-dash-pr-dashboard--rebuild-keys
+                               (list (magit-dash-pr-dashboard--norm-key repo num))))))
+                      (funcall done)))
+                  (lambda (_err) (funcall done))))))
+           missing)
+          (list
+           (lambda (done)
+             (setq magit-dash-pr-status-org--syncing nil)
+             (unwind-protect
+                 (when (buffer-live-p buf)
+                   (funcall finish))
+               (funcall done)))))
+         (or (bound-and-true-p magit-dash-pr-refresh-max-processes) 4))))))
+
+(defun magit-dash-pr-status-org--sync-dashboard (entries &optional sync file callback subset-p)
+  "Sync ENTRIES from the current PR dashboard buffer to Org."
+  (let* ((buf (current-buffer))
+         (spec (magit-dash-pr-status-org--dashboard-view-spec buf subset-p))
+         (scope (plist-get spec :scope))
+         (close-pred (plist-get spec :close-pred)))
+    (cond
+     ((and (null entries) (eq (plist-get scope :type) 'dashboard))
+      (message "magit-dash: no visible PRs in current view")
+      (when callback (funcall callback nil 'empty-view)))
+     ((null entries)
+      (magit-dash-pr-status-org--apply-sync nil file callback nil scope close-pred))
+     ((and (or (eq sync 'async) (and (not sync) (not noninteractive)))
+           magit-dash-pr-status-org--syncing)
+      (message "magit-dash: PR status sync already in progress"))
+     (t
+      (magit-dash-pr-status-org--dashboard-collect buf entries sync file callback subset-p)))))
+
 ;;;###autoload
-(defun magit-dash-pr-status-sync (&optional sync file callback repos)
+(defun magit-dash-pr-status-sync (&optional sync file callback repos scope)
   "Collect PR state and sync the Org files PRs are routed to.
+When called interactively from a `magit-dash-pr-dashboard-mode' buffer,
+only entries visible in the current view are exported, updated, and
+maintained.  When called interactively from any other buffer, prompts for
+which PRs to sync via `magit-dash-pr--read-scope'.
 Routing follows `magit-dash-pr-status-repo-files' and falls back to
 `magit-dash-pr-status-file'.  FILE overrides routing for this run.
 REPOS, a list of owner/name slugs, limits the sync to the files those
-repositories route to (every PR routed to such a file is still synced).
+repositories route to.  SCOPE, when non-nil, collects only PRs matching
+that bounded scope plist (or `dashboard' for the current PR dashboard).
 When SYNC is `async', runs asynchronously.
 When SYNC is otherwise non-nil (or non-interactive/batch by default),
 runs synchronously.  In interactive sessions with SYNC nil, runs
 asynchronously in the background without blocking Emacs.
 CALLBACK, when supplied, is called as (CALLBACK FILE-OR-FILES STATUS)."
-  (interactive "P")
-  (if (and (not (eq sync 'async))
-           (or sync noninteractive))
-      (condition-case err
-          (let ((collected (magit-dash-pr-status-collect-all)))
-            (magit-dash-pr-status-org--apply-sync collected file callback repos))
-        (error
-         (magit-dash-pr-status-org--note-failure (error-message-string err))
-         (when callback (funcall callback nil err))))
-    (if magit-dash-pr-status-org--syncing
-        (message "magit-dash: PR status sync already in progress")
-      (setq magit-dash-pr-status-org--syncing t)
-      (message "magit-dash: collecting PR status in background...")
-      (magit-dash-pr-status-collect-all-async
-       (lambda (collected)
-         (setq magit-dash-pr-status-org--syncing nil)
-         (magit-dash-pr-status-org--apply-sync collected file callback repos))
-       (lambda (err)
-         (setq magit-dash-pr-status-org--syncing nil)
-         (magit-dash-pr-status-org--note-failure err)
-         (when callback (funcall callback nil err)))))))
+  (interactive
+   (list current-prefix-arg nil nil nil
+         (if (derived-mode-p 'magit-dash-pr-dashboard-mode)
+             'dashboard
+           (magit-dash-pr--read-scope))))
+  (cond
+   ((and (eq scope 'dashboard) (derived-mode-p 'magit-dash-pr-dashboard-mode))
+    (magit-dash-pr-status-org--sync-dashboard
+     (mapcar #'car tabulated-list-entries) sync file callback))
+   (t
+    (when (eq scope 'dashboard)
+      (setq scope nil))
+    (if (and (not (eq sync 'async))
+             (or sync noninteractive))
+        (condition-case err
+            (let ((collected (if scope
+                                 (magit-dash-pr-status-collect-scope scope)
+                               (magit-dash-pr-status-collect-all))))
+              (magit-dash-pr-status-org--apply-sync
+               collected file callback repos scope))
+          (error
+           (magit-dash-pr-status-org--note-failure (error-message-string err))
+           (when callback (funcall callback nil err))))
+      (if magit-dash-pr-status-org--syncing
+          (message "magit-dash: PR status sync already in progress")
+        (setq magit-dash-pr-status-org--syncing t)
+        (message "magit-dash: collecting PR status in background...")
+        (let ((on-ok (lambda (collected)
+                       (setq magit-dash-pr-status-org--syncing nil)
+                       (magit-dash-pr-status-org--apply-sync
+                        collected file callback repos scope)))
+              (on-err (lambda (err)
+                        (setq magit-dash-pr-status-org--syncing nil)
+                        (magit-dash-pr-status-org--note-failure err)
+                        (when callback (funcall callback nil err)))))
+          (if scope
+              (magit-dash-pr-status-collect-scope-async scope on-ok on-err)
+            (magit-dash-pr-status-collect-all-async on-ok on-err))))))))
 
 ;;;; Dashboard commands
 
@@ -805,16 +1497,30 @@ ONLY-POINT non-nil narrows the result to the row at point."
 
 ;;;###autoload
 (defun magit-dash-pr-status-sync-here (&optional only-point)
-  "Sync the PR status files of the repositories in this dashboard view.
-Works from the repository list and the PR dashboard.  The scope is the
-marked rows if any, else every row of this buffer; with prefix argument
-ONLY-POINT, just the row at point.  See `magit-dash-pr-status-sync' for
-how a scope selects files."
+  "Sync the PR status for the current dashboard view or selection.
+In `magit-dash-pr-dashboard-mode', syncs the marked PRs (or the row at
+point when ONLY-POINT is non-nil), else all visible rows in the view.
+In `magit-dash-mode', syncs PRs belonging to the marked/visible
+repositories (or the repository at point with ONLY-POINT)."
   (interactive "P")
-  (let ((slugs (magit-dash-pr-status--context-slugs only-point)))
-    (unless slugs
-      (user-error "No repositories with a GitHub slug in this view"))
-    (magit-dash-pr-status-sync nil nil nil slugs)))
+  (if (derived-mode-p 'magit-dash-pr-dashboard-mode)
+      (let* ((at-point (tabulated-list-get-id))
+             (marked (unless only-point
+                       (magit-dash-pr-dashboard--marked-or-at-point-entries)))
+             (entries (cond (only-point (and at-point (list at-point)))
+                            (marked marked)
+                            (t (mapcar #'car tabulated-list-entries)))))
+        (unless entries
+          (user-error "No pull requests in this view"))
+        (magit-dash-pr-status-org--sync-dashboard
+         entries nil nil nil (or only-point marked)))
+    (let ((slugs (magit-dash-pr-status--context-slugs only-point)))
+      (unless slugs
+        (user-error "No repositories with a GitHub slug in this view"))
+      (if (derived-mode-p 'magit-dash-mode)
+          (magit-dash-pr-status-sync nil nil nil slugs
+                                     (list :type 'repo-set :repos slugs))
+        (magit-dash-pr-status-sync nil nil nil slugs)))))
 
 ;;;###autoload
 (defun magit-dash-pr-status-visit-file (&optional slug)
