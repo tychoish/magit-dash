@@ -2901,6 +2901,22 @@ Returns an empty string when nothing is set."
 
 ;;; Point-preserving redraw
 
+(defun magit-dash--print-entry (id cols)
+  "Insert row ID and COLS, stripping face properties from `help-echo' strings."
+  (let ((start (point)))
+    (tabulated-list-print-entry id cols)
+    (let ((end (point))
+          (pos start))
+      (while (< pos end)
+        (let* ((next (next-single-property-change pos 'help-echo nil end))
+               (he (get-text-property pos 'help-echo))
+               (len (and (stringp he) (length he))))
+          (when (and len
+                     (or (text-property-not-all 0 len 'face nil he)
+                         (text-property-not-all 0 len 'font-lock-face nil he)))
+            (put-text-property pos next 'help-echo (substring-no-properties he)))
+          (setq pos next))))))
+
 (defun magit-dash--path-at (pos)
   "Return the repo path of the row at buffer position POS, or nil."
   (save-excursion
@@ -3296,6 +3312,7 @@ Registers command abbreviations and adjusts idle delay."
   "Major mode for the registered repository dashboard."
   (setq tabulated-list-format (magit-dash--build-format magit-dash-repo-list))
   (setq tabulated-list-sort-key nil)
+  (setq-local tabulated-list-printer #'magit-dash--print-entry)
   (tabulated-list-init-header)
   (setq-local default-directory (file-name-as-directory (expand-file-name "~/")))
   (add-hook 'post-command-hook #'magit-dash--update-default-directory nil t)
@@ -5288,14 +5305,18 @@ Prompts for agent config and session choice before creating the shell."
   (call-interactively #'agent-shell-queue-buffer-open))
 
 (defun magit-dash-agent-shell-workflow ()
-  "Invoke workflow selection for the repository at point."
+  "Invoke workflow selection for marked repositories, or the repo at point."
   (interactive)
-  (magit-dash--with-repo (magit-dash--repo-at-point)
-    (cond
-     ((fboundp 'agent-shell-workflow-select)
-      (call-interactively #'agent-shell-workflow-select))
-     ((fboundp 'agent-shell-workflow-dispatch-menu)
-      (call-interactively #'agent-shell-workflow-dispatch-menu)))))
+  (if (and (magit-dash-marked-repos)
+           (fboundp 'agent-shell-workflow-dispatch-group)
+           (fboundp 'agent-shell-workflow-read))
+      (magit-dash-dispatch-workflow)
+    (magit-dash--with-repo (magit-dash--repo-at-point)
+      (cond
+       ((fboundp 'agent-shell-workflow-select)
+        (call-interactively #'agent-shell-workflow-select))
+       ((fboundp 'agent-shell-workflow-dispatch-menu)
+        (call-interactively #'agent-shell-workflow-dispatch-menu))))))
 (defun magit-dash-gh-ci-fetch-at-point ()
   "Fetch CI status for the repository at point and refresh its dashboard row."
   (interactive)

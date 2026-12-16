@@ -2915,6 +2915,19 @@ A conflict (e.g. \"b\" and \"bp\" coexisting) causes transient to raise
       (should (equal (file-name-as-directory called-in-dir)
                      (file-name-as-directory "/tmp/test-repo"))))))
 
+(ert-deftest magit-dash/agent-shell-workflow-dispatches-marked-repos ()
+  "`magit-dash-agent-shell-workflow' dispatches across marked repos when present."
+  (magit-dash-test--with-tag-repos
+    (let (dispatched)
+      (cl-letf (((symbol-function 'magit-dash-marked-repos) (lambda () (list a b)))
+                ((symbol-function 'agent-shell-workflow-read) (lambda (&rest _) 'spec))
+                ((symbol-function 'agent-shell-workflow-spec-id)
+                 (lambda (_) 'group-create-commit-series))
+                ((symbol-function 'agent-shell-workflow-dispatch-group)
+                 (lambda (id paths) (setq dispatched (list id paths)))))
+        (magit-dash-agent-shell-workflow)
+        (should (equal '(group-create-commit-series ("/tmp/a" "/tmp/b")) dispatched))))))
+
 ;;;; Ephemeral tag tests
 
 (ert-deftest magit-dash/all-tags-for-permanent-only ()
@@ -5767,6 +5780,38 @@ The bug was that add-text-properties returns t, not the modified string."
              (plain-cells (cadr (magit-dash--build-entry plain))))
         (dolist (idx '(0 1 2))
           (should-not (get-text-property 0 'help-echo (aref plain-cells idx))))))))
+
+(ert-deftest magit-dash/print-entry-strips-help-echo-faces ()
+  "Printed table rows strip face properties from `help-echo' tooltips."
+  (let* ((repo (magit-dash-repo--make :name "main" :path "/tmp/plain-tooltip"))
+         (magit-dash-repo-list (list repo))
+         (magit-dash-columns
+          '((name . t) (branch . t) (fetched . nil) (ci . nil) (status . nil)
+            (worktree . nil) (sync . nil) (cached . nil)))
+         (magit-dash-gh--cache (make-hash-table :test #'equal)))
+    (cl-letf (((symbol-function 'magit-dash--get-stats-fast)
+               (lambda (_) (list :branch "main" :ahead 0 :behind 0 :dirty nil
+                                 :fetched-at 1.0))))
+      (with-temp-buffer
+        (magit-dash-mode)
+        (setq tabulated-list-entries (list (magit-dash--build-entry repo)))
+        (tabulated-list-print t)
+        (goto-char (point-min))
+        ;; Buffer text preserves its own face properties.
+        (should (memq 'magit-dash-repo-name-face
+                      (ensure-list (get-text-property (point) 'face))))
+        ;; Every `help-echo' tooltip string is free of embedded faces.
+        (let ((pos (point-min))
+              (seen nil))
+          (while (< pos (point-max))
+            (let ((he (get-text-property pos 'help-echo)))
+              (when (stringp he)
+                (push he seen)
+                (should-not (text-property-not-all 0 (length he) 'face nil he))
+                (should-not (text-property-not-all 0 (length he) 'font-lock-face nil he))))
+            (setq pos (next-single-property-change pos 'help-echo nil (point-max))))
+          (should (seq-some (lambda (s) (string= s "Name: main")) seen))
+          (should (seq-some (lambda (s) (string= s "Branch: main")) seen)))))))
 
 ;;;; Opening existing vs default dashboard
 
