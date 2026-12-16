@@ -193,5 +193,33 @@
     (should (equal (buffer-string) "original actionable text"))
     (should-not (bound-and-true-p tabulated-list-format))))
 
+(ert-deftest magit-dash-actionable/update-entry-keeps-actionable-view ()
+  "Updating a row in `magit-dash-actionable-mode' does not switch to full dashux view."
+  (with-temp-buffer
+    (magit-dash-actionable-mode)
+    (should-not (bound-and-true-p dashux-mode))
+    (let* ((repo (magit-dash-repo--make :name "repo-a" :path "/tmp/repo-a"))
+           (other (magit-dash-repo--make :name "repo-b" :path "/tmp/repo-b"))
+           (magit-dash-repo-list (list repo other)))
+      (cl-letf (((symbol-function 'magit-dash--get-stats)
+                 (lambda (r)
+                   (if (equal (magit-dash-repo-path r) "/tmp/repo-a")
+                       '(:ahead 1)
+                     nil)))
+                ((symbol-function 'magit-dash--all-repos)
+                 (lambda () magit-dash-repo-list))
+                ((symbol-function 'magit-dash--view-render)
+                 (lambda (&rest _)
+                   (ert-fail "Should not invoke full dashux view render"))))
+        (magit-dash-actionable--render nil nil)
+        (should (= (length tabulated-list-entries) 1))
+        (magit-dash--update-entry repo)
+        (should (= (length tabulated-list-entries) 1))
+        (let ((dashux-mode t))
+          (magit-dash--update-entry repo)
+          (should (= (length tabulated-list-entries) 1)))
+        (should (equal (magit-dash-repo-path (caar tabulated-list-entries))
+                       "/tmp/repo-a"))))))
+
 (provide 'test-magit-dash-actionable)
 ;;; test-magit-dash-actionable.el ends here

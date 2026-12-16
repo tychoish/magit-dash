@@ -3475,7 +3475,8 @@ until `magit-dash--populate-stats-async' updates them."
 
 (defun magit-dash--update-entry (repo)
   "Rebuild the dashboard row for REPO from the current cache and re-render."
-  (if (bound-and-true-p dashux-mode)
+  (if (and (bound-and-true-p dashux-mode)
+           (not (derived-mode-p 'magit-dash-actionable-mode)))
       (magit-dash--view-render dashux--current)
     (let ((path (magit-dash-repo-path repo)))
     (setq tabulated-list-entries

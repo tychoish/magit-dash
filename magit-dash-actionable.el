@@ -310,6 +310,8 @@ Updated timestamp column and omitting Type, Sync, and Why columns."
                 (updated . t) (ci . t) (status . t)
                 (worktree . nil) (sync . nil) (why . nil)
                 (cached . nil) (upstream . nil)))
+  (when (bound-and-true-p dashux-mode)
+    (dashux-mode -1))
   (setq tabulated-list-format (magit-dash--build-format nil))
   (tabulated-list-init-header))
 
