@@ -1812,18 +1812,16 @@ without real git repos or a live dashboard buffer."
      :type 'user-error)))
 
 (ert-deftest magit-dash/register-auto-sync-command-deprecation-warning ()
-  ":auto-sync-command emits a one-time `display-warning'."
-  (let ((magit-dash-repo-list nil)
-        (warned nil))
-    (cl-letf (((symbol-function 'display-warning)
-               (lambda (&rest _) (setq warned t))))
-      (magit-dash-register :name "r" :path "/tmp/r" :auto-sync-command "make sync"))
-    (should warned)))
+  ":auto-sync-command logs a deprecation warning through logx."
+  (let ((magit-dash-repo-list nil))
+    (magit-dash-test-capturing-warnings warned
+      (magit-dash-register :name "r" :path "/tmp/r" :auto-sync-command "make sync")
+      (should warned))))
 
 (ert-deftest magit-dash/register-auto-sync-command-aliases-to-sync-operation ()
   ":auto-sync-command translates to :hooks (:sync (:operation VALUE))."
   (let ((magit-dash-repo-list nil))
-    (cl-letf (((symbol-function 'display-warning) #'ignore))
+    (let ((logx-event-hook nil))
       (magit-dash-register :name "r" :path "/tmp/r" :auto-sync-command "make sync"))
     (should (equal "make sync"
                     (magit-dash--repo-operation (car magit-dash-repo-list) :sync)))))
@@ -1831,7 +1829,7 @@ without real git repos or a live dashboard buffer."
 (ert-deftest magit-dash/register-auto-sync-command-merges-with-explicit-hooks ()
   "Explicit :hooks and the :auto-sync-command alias merge rather than clobber."
   (let ((magit-dash-repo-list nil))
-    (cl-letf (((symbol-function 'display-warning) #'ignore))
+    (let ((logx-event-hook nil))
       (magit-dash-register :name "r" :path "/tmp/r"
                             :auto-sync-command "make sync"
                             :hooks '(:sync (:pre (notify)))))

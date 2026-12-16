@@ -130,12 +130,8 @@
                                         :pr '(:required-approvals 0)))))
       (should (= 0 (magit-dash-pr-status--required-approvals "o/r"))))))
 
-(defmacro magit-dash-pr-status-test/capturing-warnings (var &rest body)
-  (declare (indent 1))
-  `(let ((,var nil))
-     (cl-letf (((symbol-function 'display-warning)
-                (lambda (&rest args) (push args ,var))))
-       ,@body)))
+(defalias 'magit-dash-pr-status-test/capturing-warnings
+  'magit-dash-test-capturing-warnings)
 
 (ert-deftest magit-dash-pr-status/check-options-warns-on-unknown-key ()
   (magit-dash-pr-status-test/capturing-warnings warned

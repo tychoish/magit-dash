@@ -773,16 +773,15 @@
       (should-error (magit-dash-chain--fetch-prs "o/r" "/tmp") :type 'user-error))))
 
 (ert-deftest magit-dash-chain/fetch-prs-warns-when-closed-list-is-truncated ()
-  (let ((magit-dash-chain-pr-limit 2) warned)
-    (cl-letf (((symbol-function 'magit-dash-gh--call-process)
-               (magit-dash-chain-test--gh-rows
-                (list "closed"
-                      (magit-dash-chain-test--row 1 "a" "main" "CLOSED")
-                      (magit-dash-chain-test--row 2 "b" "a" "CLOSED"))))
-              ((symbol-function 'display-warning)
-               (lambda (_type msg &rest _) (setq warned msg))))
-      (should (= 2 (length (magit-dash-chain--fetch-prs "o/r" "/tmp"))))
-      (should (string-match-p "closed PRs" warned)))))
+  (let ((magit-dash-chain-pr-limit 2))
+    (magit-dash-test-capturing-warnings warned
+      (cl-letf (((symbol-function 'magit-dash-gh--call-process)
+                 (magit-dash-chain-test--gh-rows
+                  (list "closed"
+                        (magit-dash-chain-test--row 1 "a" "main" "CLOSED")
+                        (magit-dash-chain-test--row 2 "b" "a" "CLOSED")))))
+        (should (= 2 (length (magit-dash-chain--fetch-prs "o/r" "/tmp"))))
+        (should (string-match-p "closed PRs" (car warned)))))))
 
 (ert-deftest magit-dash-chain/fetch-prs-reports-gh-failure ()
   (cl-letf (((symbol-function 'magit-dash-gh--call-process)

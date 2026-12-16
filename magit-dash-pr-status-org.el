@@ -27,6 +27,7 @@
 (require 'subr-x)
 (require 'magit-dash-pr)
 (require 'magit-dash-pr-status)
+(require 'logx)
 (require 'orgx nil t)
 
 (defvar org-directory)
@@ -643,11 +644,9 @@ an error when a buffer visiting FILE has unsaved changes.  Return FILE."
   (cl-incf magit-dash-pr-status-org--failures)
   (if (>= magit-dash-pr-status-org--failures
           magit-dash-pr-status-failure-warn-threshold)
-      (display-warning
-       'magit-dash
-       (format "pr-status-sync: %d consecutive collection failures: %s"
-               magit-dash-pr-status-org--failures reason)
-       :warning)
+      (logx-warn :cat 'magit-dash
+                 :msg (format "pr-status-sync: %d consecutive collection failures: %s"
+                              magit-dash-pr-status-org--failures reason))
     (message "magit-dash: PR status collection failed: %s" reason)))
 
 (defun magit-dash-pr-status-org--route (prs file repos)

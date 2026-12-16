@@ -384,12 +384,10 @@ Last refreshed: [2026-11-06 Fri 12:00]
 (ert-deftest md-test/failure-warning-escalation ()
   (md-test/with-file f nil
     (let ((magit-dash-pr-status-file f)
-          (magit-dash-pr-status-org--failures 0)
-          (warnings nil))
-      (cl-letf (((symbol-function 'magit-dash-pr-status-collect-all)
-                 (lambda (&rest _) (error "504 Gateway Timeout")))
-                ((symbol-function 'display-warning)
-                 (lambda (type msg &rest _) (push (list type msg) warnings))))
+          (magit-dash-pr-status-org--failures 0))
+      (magit-dash-test-capturing-warnings warnings
+       (cl-letf (((symbol-function 'magit-dash-pr-status-collect-all)
+                 (lambda (&rest _) (error "504 Gateway Timeout"))))
         (magit-dash-pr-status-sync t f)
         (should (= magit-dash-pr-status-org--failures 1))
         (should-not warnings)
@@ -399,7 +397,7 @@ Last refreshed: [2026-11-06 Fri 12:00]
         (magit-dash-pr-status-sync t f)
         (should (= magit-dash-pr-status-org--failures 3))
         (should warnings)
-        (should (string-match-p "3 consecutive collection failures" (cadr (car warnings))))))))
+        (should (string-match-p "3 consecutive collection failures" (car warnings))))))))
 
 (ert-deftest md-test/timer-lifecycle ()
   (let ((magit-dash-pr-status-org--timer nil)

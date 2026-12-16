@@ -21,6 +21,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'transient)
 
 (require 'annotated-completing-read)
@@ -518,10 +519,9 @@ Also emits a warning for any accounts that fail to authenticate."
                (push (cons (magit-dash-repo-name repo) 'ok) results))
            (error
             (let ((msg (error-message-string err)))
-              (display-warning 'magit-dash
-                               (format "Failed to authenticate account '%s' for repo '%s': %s"
-                                       account (magit-dash-repo-name repo) msg)
-                               :warning)
+              (logx-warn :cat 'magit-dash
+                         :msg (format "Failed to authenticate account '%s' for repo '%s': %s"
+                                      account (magit-dash-repo-name repo) msg))
               (push (cons (magit-dash-repo-name repo) msg) results))))))
      target-repos)
     (nreverse results)))

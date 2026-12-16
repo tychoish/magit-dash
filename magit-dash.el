@@ -3,7 +3,7 @@
 ;; Author: sam kleinman
 ;; Maintainer: tychoish
 ;; Version: 0.1
-;; Package-Requires: ((emacs "29.1") (magit "4.0") (projectile "2.0") (transient "0.4") (annotated-completing-read "0.1") (dashux "0.1") (sprite "0.1") (gen "0.1") (mcpkit "0.1") (hitl "0.1"))
+;; Package-Requires: ((emacs "29.1") (magit "4.0") (projectile "2.0") (transient "0.4") (annotated-completing-read "0.1") (dashux "0.1") (sprite "0.1") (gen "0.1") (mcpkit "0.1") (hitl "0.1") (logx "0.1"))
 ;; Keywords: vc, tools, magit, github
 ;; URL: https://github.com/tychoish/dot-emacs
 
@@ -31,6 +31,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'dashux)
 (require 'tabulated-list)
 (require 'project)
@@ -766,11 +767,9 @@ Keyword arguments:
   (unless (and name path)
     (user-error "Magit-dash: must specify name (%s) and path (%s)" name path))
   (when auto-sync-command
-    (display-warning
-     'magit-dash
-     (format ":auto-sync-command is deprecated for %s; use :hooks (:sync (:operation %S)) instead"
-             name auto-sync-command)
-     :warning)
+    (logx-warn :cat 'magit-dash
+               :msg (format ":auto-sync-command is deprecated for %s; use :hooks (:sync (:operation %S)) instead"
+                            name auto-sync-command))
     (setq hooks (magit-dash--merge-hooks hooks (list :sync (list :operation auto-sync-command)))))
   (magit-dash--validate-hooks hooks t)
   (when remote-sync

@@ -26,6 +26,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'tabulated-list)
 (require 'transient)
 (require 'savehist)
@@ -114,15 +115,14 @@ reported; consumers fall back to their defaults for the latter."
   (seq-do (lambda (pair)
             (let ((k (car pair)))
               (unless (memq k magit-dash-pr-known-options)
-                (display-warning 'magit-dash
-                                 (format "Unknown :pr option %S for %s" k name)))))
+                (logx-warn :cat 'magit-dash
+                           :msg (format "Unknown :pr option %S for %s" k name)))))
           (seq-partition opts 2))
   (when (and (plist-member opts :required-approvals)
              (not (natnump (plist-get opts :required-approvals))))
-    (display-warning
-     'magit-dash
-     (format ":pr :required-approvals for %s must be a natural number; using the default"
-             name))))
+    (logx-warn :cat 'magit-dash
+               :msg (format ":pr :required-approvals for %s must be a natural number; using the default"
+                            name))))
 
 (defun magit-dash-pr-repo-option (slug key default &optional dir)
   "Return option KEY from the `:pr' plist of the repo registered as SLUG.

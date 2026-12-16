@@ -45,6 +45,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'hitl-plan)
 (require 'hitl-plan-collect)
 (require 'magit-dash-collect)
@@ -325,7 +326,7 @@ otherwise, as the list may then be missing PRs."
                          slug limit state)))
         (if (equal state "open")
             (user-error "%s" msg)
-          (display-warning 'magit-dash-chain msg))))
+          (logx-warn :cat 'magit-dash-chain :msg msg))))
     (seq-map (lambda (row) (magit-dash-chain--pr-plist row slug))
              (seq-remove (lambda (row) (plist-get row :isCrossRepository)) rows))))
 

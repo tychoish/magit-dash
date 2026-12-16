@@ -45,5 +45,17 @@
   (magit-dash-test--git dir "commit" "-q" "-m" name)
   (magit-dash-test--git dir "rev-parse" "HEAD"))
 
+;; Warnings route through logx, not `display-warning'.
+
+(defmacro magit-dash-test-capturing-warnings (var &rest body)
+  "Run BODY with VAR bound to the messages of logx warnings it emits."
+  (declare (indent 1))
+  `(let* ((,var nil)
+          (logx-event-hook
+           (list (lambda (event)
+                   (when (eq (plist-get event :lvl) 'warn)
+                     (push (plist-get event :msg) ,var))))))
+     ,@body))
+
 (provide 'test-helper)
 ;;; test-helper.el ends here
