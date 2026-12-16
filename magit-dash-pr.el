@@ -1476,16 +1476,20 @@ shown.  The help text spells out both numbers."
       ("this-repo"
        (list :type 'repo :value
              (or context
-                 (annotated-completing-read (seq-map #'list repos)
-                                            :prompt "Repository: " :require-match t))))
+                 (if repos
+                     (annotated-completing-read (seq-map #'list repos)
+                                                :prompt "Repository: " :require-match t)
+                   (read-string "Repository (OWNER/NAME): ")))))
       ("this-org"
        (list :type 'org :value
              (or (car (split-string (or context "") "/" t))
-                 (annotated-completing-read
-                  (thread-last repos
-                    (seq-map (lambda (repo) (car (split-string repo "/"))))
-                    seq-uniq (seq-map #'list))
-                  :prompt "Owner: " :require-match t))))
+                 (if repos
+                     (annotated-completing-read
+                      (thread-last repos
+                        (seq-map (lambda (repo) (car (split-string repo "/"))))
+                        seq-uniq (seq-map #'list))
+                      :prompt "Owner: " :require-match t)
+                   (read-string "Owner: ")))))
       ("repo-set"
        (let* ((tags (when (boundp 'magit-dash-repo-list)
                       (thread-last magit-dash-repo-list
@@ -1509,9 +1513,12 @@ shown.  The help text spells out both numbers."
                        (seq-map #'magit-dash-repo-upstream-repo)
                        (seq-filter #'identity)))
                 (preset preset)
-                (t (annotated-completing-read (seq-map #'list repos)
-                                              :prompt "Repositories: " :require-match t
-                                              :multiple t)))))
+                (repos (annotated-completing-read (seq-map #'list repos)
+                                                  :prompt "Repositories: " :require-match t
+                                                  :multiple t))
+                (t (split-string
+                    (read-string "Repositories (OWNER/NAME, comma-separated): ")
+                    "[, \t]+" t)))))
          (let ((scope (list :type 'repo-set :name choice :repos selected)))
            (magit-dash-pr--scope-filters scope)
            scope)))
