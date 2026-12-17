@@ -750,7 +750,17 @@ when any repository, or none, lacks a configured account."
                             (map-pairs groups))))
       (if (or (null accounted)
               (seq-find (lambda (repo) (not (magit-dash-repo-gh-account repo))) repos))
-          (cons (list :label nil :dir (or dir default-directory)) targets)
+          ;; The default-account query must run from a checkout with no
+          ;; configured account: `default-directory' may be a repository
+          ;; of another account, whose token would then be used instead.
+          (cons (list :label nil
+                      :dir (or (thread-last repos
+                                            (seq-remove #'magit-dash-repo-gh-account)
+                                            (seq-map #'magit-dash-repo-path)
+                                            (seq-find #'file-directory-p))
+                               dir
+                               default-directory))
+                targets)
         targets))))
 
 (defun magit-dash-pr-status--all-query ()
@@ -1045,6 +1055,17 @@ process is killed.  Return a function that cancels the collection: it
 stops every process and timer and no callback is called afterwards."
   (magit-dash-pr-status-collect-scope-async
    '(:type me) on-success on-error dir on-partial on-progress))
+
+(defun magit-dash-pr-status-collect-for-sprite ()
+  "Collect the author's open PRs across all accounts; return a data plist.
+Meant to run in a worker sprite (see `magit-dash-collect-run'), so it
+never signals: the result is (:prs PRS :notes NOTES) or (:error MESSAGE)."
+  (let ((notes nil))
+    (condition-case err
+        (let ((prs (magit-dash-pr-status-collect-all
+                    nil (lambda (found) (setq notes found)))))
+          (list :prs prs :notes notes))
+      (error (list :error (error-message-string err))))))
 
 (defun magit-dash-pr-status-run (slug dir)
   "Collect PRs for repository SLUG from DIR; return a data plist.

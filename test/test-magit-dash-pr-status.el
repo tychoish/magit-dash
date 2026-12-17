@@ -1458,5 +1458,26 @@ n=$(cat %s 2>/dev/null || echo 0); n=$((n+1)); echo $n > %s
        "/tmp")
       (should (equal got nil)))))
 
+
+(ert-deftest magit-dash-pr-status/default-target-runs-from-an-account-free-checkout ()
+  "The default-account query must not borrow another account's checkout."
+  (let* ((work (make-temp-file "md-targets-" t))
+         (plain (make-temp-file "md-plain-" t))
+         (magit-dash-repo-list
+          (list (magit-dash-repo--make :name "work" :path work :gh-account "work-acct")
+                (magit-dash-repo--make :name "plain" :path plain)))
+         (targets (unwind-protect
+                      (magit-dash-pr-status--targets work)
+                    nil)))
+    (unwind-protect
+        (progn
+          (should (= 2 (length targets)))
+          (should (equal plain (plist-get (car targets) :dir)))
+          (should (null (plist-get (car targets) :label)))
+          (should (equal "work-acct@github.com" (plist-get (cadr targets) :label)))
+          (should (equal work (plist-get (cadr targets) :dir))))
+      (delete-directory work t)
+      (delete-directory plain t))))
+
 (provide 'test-magit-dash-pr-status)
 ;;; test-magit-dash-pr-status.el ends here
