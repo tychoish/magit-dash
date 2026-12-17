@@ -64,6 +64,7 @@ The clone has main with base.txt, pushed to origin."
             (magit-dash-chain-plan-directory nil)
             (magit-dash-chain-worktree-directory (expand-file-name "wts" ,root))
             (magit-dash-chain-conflict-strategy 'halt)
+            (magit-dash-chain-run-in-background nil)
             (hitl-plan--store (make-hash-table :test #'equal))
             (hitl-plan-agent-may-apply nil)
             (magit-dash-chain-test--prs nil)
