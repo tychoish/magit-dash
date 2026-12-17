@@ -12,6 +12,7 @@
 
 (require 'magit-dash)
 (require 'magit-dash-pr-status)
+(require 'magit-dash-collect)
 (require 'tabulated-list)
 (require 'transient)
 (require 'seq)
@@ -20,6 +21,7 @@
 (autoload 'magit-dash-pr-status-sync "magit-dash-pr-status-org" nil t)
 (autoload 'magit-dash-pr-status-visit-file "magit-dash-pr-status-org" nil t)
 (defvar magit-dash--inhibit-dashux)
+(declare-function magit-dash--populate-stats-async "magit-dash")
 
 (defvar magit-dash-actionable--why-cache (make-hash-table :test #'equal)
   "Cache mapping repository paths to their why/attention summary strings.")
@@ -28,8 +30,10 @@
   "Cache mapping repository paths to associated PR plists needing attention.")
 
 (defun magit-dash-actionable--repo-entries (repo)
-  "Return action rows for REPO based on its cached or collected stats."
-  (let* ((stats (magit-dash--get-stats repo))
+  "Return action rows for REPO based on its cached stats.
+Never runs git: uncached stats are filled in by `magit-dash-actionable-refresh'
+in the background, which then re-renders."
+  (let* ((stats (magit-dash--get-stats-fast repo))
          (path (magit-dash-repo-path repo))
          (ci (when (fboundp 'magit-dash-gh--cache-get)
                (magit-dash-gh--cache-get path :ci-status)))
@@ -115,9 +119,17 @@ marker tells the reader that bucket may be incomplete."
 (defvar-local magit-dash-actionable--cancel nil
   "Function that cancels the in-flight PR collection of the latest refresh.")
 
+(defvar-local magit-dash-actionable--last-prs nil
+  "PRs of the latest render, reused when local stats arrive afterwards.")
+
+(defvar-local magit-dash-actionable--last-problems nil
+  "Header note of the latest render, reused when local stats arrive afterwards.")
+
 (defun magit-dash-actionable--render (prs-raw problems)
   "Render the actionable view from PRS-RAW, noting PROBLEMS in the header.
 PROBLEMS is nil or a string describing PR collection failures or progress."
+  (setq magit-dash-actionable--last-prs prs-raw
+        magit-dash-actionable--last-problems problems)
   (clrhash magit-dash-actionable--why-cache)
   (clrhash magit-dash-actionable--pr-cache)
   (let* ((all-repos magit-dash-repo-list)
@@ -179,6 +191,33 @@ PROBLEMS is nil or a string describing PR collection failures or progress."
     (with-current-buffer buffer
       (magit-dash-actionable--render prs-raw problems))))
 
+(defun magit-dash-actionable--stats-ready (buffer id)
+  "Re-render BUFFER with its last PRs once local stats finish, if ID is current."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when (and (derived-mode-p 'magit-dash-actionable-mode)
+                 (= id magit-dash-actionable--refresh-id))
+        (magit-dash-actionable--render magit-dash-actionable--last-prs
+                                       magit-dash-actionable--last-problems)))))
+
+(defun magit-dash-actionable--collect-in-sprite (buffer id)
+  "Collect PRs for all accounts in the worker sprite; render into BUFFER.
+Results for a refresh other than ID are dropped.  Return a cancel function."
+  (magit-dash-collect-run
+   'magit-dash-pr-status-collect-for-sprite nil 'magit-dash-pr-status
+   (lambda (result)
+     (if (plist-get result :error)
+         (magit-dash-actionable--async-render
+          buffer id nil (format "unavailable: %s" (plist-get result :error)))
+       (magit-dash-actionable--async-render
+        buffer id (plist-get result :prs)
+        (and (plist-get result :notes) (string-join (plist-get result :notes) "; ")))))
+   (lambda (err)
+     (magit-dash-actionable--async-render
+      buffer id nil (format "unavailable: %s" err))))
+  ;; Stale results are dropped by ID, so cancelling needs no handle.
+  #'ignore)
+
 (defun magit-dash-actionable-refresh ()
   "Refresh the actionable view, filtering to repos and PRs needing attention.
 Local results render immediately; PR status is collected asynchronously,
@@ -205,24 +244,30 @@ of other buffers."
       (when magit-dash-actionable--cancel
         (funcall magit-dash-actionable--cancel))
       (magit-dash-actionable--render nil "loading…")
+      (magit-dash--populate-stats-async
+       magit-dash-repo-list
+       (lambda () (magit-dash-actionable--stats-ready buffer id))
+       t buffer)
       (setq magit-dash-actionable--cancel
-            (magit-dash-pr-status-collect-all-async
-             (lambda (prs)
-               (magit-dash-actionable--async-render
-                buffer id prs (and partial (string-join partial "; "))))
-             (lambda (err)
-               (magit-dash-actionable--async-render
-                buffer id nil (format "unavailable: %s" err)))
-             nil
-             (lambda (errs)
-               (setq partial errs))
-             (lambda (prs notes pending)
-               (magit-dash-actionable--async-render
-                buffer id prs
-                (string-join (cons (format "loading %d more account%s…"
-                                           pending (if (= pending 1) "" "s"))
-                                   notes)
-                             "; "))))))))
+            (if magit-dash-collect-sprite
+                (magit-dash-actionable--collect-in-sprite buffer id)
+              (magit-dash-pr-status-collect-all-async
+               (lambda (prs)
+                 (magit-dash-actionable--async-render
+                  buffer id prs (and partial (string-join partial "; "))))
+               (lambda (err)
+                 (magit-dash-actionable--async-render
+                  buffer id nil (format "unavailable: %s" err)))
+               nil
+               (lambda (errs)
+                 (setq partial errs))
+               (lambda (prs notes pending)
+                 (magit-dash-actionable--async-render
+                  buffer id prs
+                  (string-join (cons (format "loading %d more account%s…"
+                                             pending (if (= pending 1) "" "s"))
+                                     notes)
+                               "; ")))))))))
 
 (defun magit-dash-actionable--current-pr ()
   "Return the PR plist for the item at point, or nil."
