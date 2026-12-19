@@ -468,6 +468,9 @@ Supports the same format specifiers as
 (defvar-local magit-dash--refresh-cancel-handle nil
   "Cancellation handle function for active `gen-run-async' refresh runners.")
 
+(defvar-local magit-dash--refresh-active nil
+  "Non-nil while the dashboard refresh is awaiting results.")
+
 (defvar-local magit-dash--dim-overlay nil
   "Overlay used to gray out the dashboard buffer during refresh.")
 
@@ -504,6 +507,7 @@ It reverts the list when the refresh is cancelled.")
         (when (and magit-dash--dim-overlay (overlay-buffer magit-dash--dim-overlay))
           (delete-overlay magit-dash--dim-overlay))
         (setq magit-dash--dim-overlay nil)
+        (setq magit-dash--refresh-active nil)
         (setq magit-dash--stale-entries nil)))))
 
 (defun magit-dash--revert-stale-buffer (&optional buffer)
@@ -538,8 +542,9 @@ It reverts the list when the refresh is cancelled.")
 (defun magit-dash--refresh-running-p ()
   "Return non-nil when the current buffer has a refresh in flight."
   (and (functionp magit-dash--refresh-cancel-handle)
-       magit-dash--dim-overlay
-       (overlay-buffer magit-dash--dim-overlay)))
+       (or magit-dash--refresh-active
+           (and magit-dash--dim-overlay
+                (overlay-buffer magit-dash--dim-overlay)))))
 
 (defun magit-dash-keyboard-quit ()
   "Quit, but only cancel a running refresh after two presses and a confirmation.
@@ -3522,13 +3527,14 @@ until `magit-dash--populate-stats-async' updates them."
          (magit-dash--update-entry repo))))
    (magit-dash--live-dash-buffers)))
 
-(defun magit-dash--populate-stats-async (repos &optional on-done quiet buffer)
+(defun magit-dash--populate-stats-async (repos &optional on-done quiet buffer force)
   "Asynchronously collect stats for stale or uncached repos in REPOS.
 Uses `gen-run-async' with bounded concurrency and cooperative timer yields.
 Emits a status message with repo counts; updates rows as each finishes.
 When ON-DONE is non-nil, call it when all stats collections finish.
 When QUIET is non-nil, suppresses echo area messages.  Target BUFFER defaults
 to the current buffer.
+When FORCE is non-nil, recollect even when HEAD has not changed.
 Returns a cancellation handle."
   (let* ((buffer (or buffer (current-buffer)))
          (guards magit-dash--refresh-guards)
@@ -3539,9 +3545,10 @@ Returns a cancellation handle."
               (and (not (eq (magit-dash-repo-submodule repo) 'missing))
                    (let* ((path (magit-dash-repo-path repo))
                           (cached (magit-dash-gh--cache-get path :stats)))
-                     (not (and cached
-                               (equal (magit-dash--head-hash path)
-                                      (plist-get cached :head-hash)))))))
+                     (or force
+                         (not (and cached
+                                   (equal (magit-dash--head-hash path)
+                                          (plist-get cached :head-hash))))))))
             repos)))
          (total (length repos))
          (stale (length needs-update))
@@ -3752,7 +3759,7 @@ Target BUFFER defaults to the current buffer.  Returns a cancellation handle."
        :on-done on-done))))
 
 (defun magit-dash-refresh ()
-  "Refresh the dashboard, clearing all per-repo caches and re-fetching.
+  "Refresh the dashboard, retaining cached fields until replacements arrive.
 Discovers worktrees synchronously and submodules asynchronously.
 Renders the table immediately with cached state, then cancels any pending
 refresh jobs before launching throttled stats, CI, and fetch/sync pipelines
@@ -3788,8 +3795,7 @@ of other buffers."
           (setq tabulated-list-entries (seq-map #'magit-dash--build-entry repos))
           (magit-dash--print)
           (let* ((dash-buf (current-buffer))
-                 (_ (when tabulated-list-entries
-                      (magit-dash--dim-buffer dash-buf)))
+                 (_ (setq magit-dash--refresh-active t))
                  (refresh-handle (magit-dash--refresh-repos
                                   repos nil nil
                                   (lambda ()
@@ -3837,7 +3843,6 @@ Target BUFFER defaults to the current dashboard."
          (magit-dash--refresh-guards (make-hash-table :test #'equal))
          (stats-done nil)
          (ci-done nil)
-         (backup nil)
          (check-done (lambda ()
                        (when (and stats-done ci-done)
                          (when on-done (funcall on-done))))))
@@ -3846,9 +3851,7 @@ Target BUFFER defaults to the current dashboard."
        (let* ((path (magit-dash-repo-path repo))
               (exp-path (expand-file-name path)))
          (seq-do (lambda (key)
-                   (when-let* ((old (magit-dash-gh--cache-get path key)))
-                     (push (list path key old) backup))
-                   (magit-dash-gh--cache-remove path key))
+                   (magit-dash-gh--cache-request path key))
                  '(:stats :pr-counts :ci-status))
          (setf (map-elt magit-dash--refresh-guards path)
                (magit-dash-gh--cache-request path :refresh))
@@ -3862,7 +3865,7 @@ Target BUFFER defaults to the current dashboard."
                              (lambda ()
                                (setq stats-done t)
                                (funcall check-done))
-                             quiet buf)
+                             quiet buf t)
                           (wrong-number-of-arguments
                            (magit-dash--populate-stats-async repos))))
           (ci-handle (when (and buf (buffer-live-p buf))
@@ -3878,16 +3881,7 @@ Target BUFFER defaults to the current dashboard."
       (lambda (&optional action)
         (when (functionp stats-handle) (funcall stats-handle action))
         (when (functionp ci-handle) (funcall ci-handle action))
-        (when (functionp sync-handle) (funcall sync-handle action))
-        ;; A cancelled refresh must not leave rows blank: put back whatever
-        ;; the refresh cleared and no result replaced.
-        (when (eq action :cancel)
-          (seq-do (lambda (item)
-                    (pcase-let ((`(,path ,key ,old) item))
-                      (unless (magit-dash-gh--cache-get path key)
-                        (magit-dash-gh--cache-set path key old))))
-                  backup)
-          (setq backup nil))))))
+        (when (functionp sync-handle) (funcall sync-handle action))))))
 
 ;;;###autoload
 (defun magit-dash-refresh-repo (&optional target force quiet)

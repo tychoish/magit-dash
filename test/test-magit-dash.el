@@ -2248,8 +2248,8 @@ they are not consulted even when their own auto-* flags are set."
         (magit-dash-keyboard-quit)
         (should cancelled)))))
 
-(ert-deftest magit-dash/refresh-cancel-restores-cleared-cache ()
-  "Cancelling a refresh puts back the stats it cleared, so rows keep details."
+(ert-deftest magit-dash/refresh-cancel-preserves-cached-stats ()
+  "Stats remain available before and after cancelling a refresh."
   (let* ((path "/tmp/cancel-restore")
          (repo (magit-dash-repo--make :name "r" :path path))
          (magit-dash-gh--cache (make-hash-table :test #'equal))
@@ -2260,7 +2260,7 @@ they are not consulted even when their own auto-* flags are set."
               ((symbol-function 'magit-dash-gh-ci-fetch-batch) (lambda (&rest _) #'ignore))
               ((symbol-function 'magit-dash--refresh-fetch-or-sync-async) (lambda (&rest _) #'ignore)))
       (let ((handle (magit-dash--refresh-repos (list repo) nil t)))
-        (should-not (magit-dash-gh--cache-get path :stats))
+        (should (equal stats (magit-dash-gh--cache-get path :stats)))
         (funcall handle :cancel)
         (should (equal stats (magit-dash-gh--cache-get path :stats)))))))
 
@@ -4455,8 +4455,8 @@ The bug was that add-text-properties returns t, not the modified string."
       (should done)
       (should queried))))
 
-(ert-deftest magit-dash/refresh-repo-clears-cache-and-populates-stats ()
-  "Refresh-repo clears cache only for the target repo and repopulates stats."
+(ert-deftest magit-dash/refresh-repo-preserves-cache-and-populates-stats ()
+  "Refresh-repo retains cached fields and recollects only the target repo."
   (let* ((r1 (magit-dash-repo--make :name "r1" :path "/tmp/r1"))
          (r2 (magit-dash-repo--make :name "r2" :path "/tmp/r2"))
          (magit-dash-repo-list (list r1 r2))
@@ -4476,10 +4476,9 @@ The bug was that add-text-properties returns t, not the modified string."
               ((symbol-function 'magit-dash--refresh-fetch-or-sync-async)
                (lambda (&rest _) nil)))
       (magit-dash-refresh-repo r1)
-      ;; r1 cache cleared and attempt timestamps removed
-      (should (null (magit-dash-gh--cache-get "/tmp/r1" :stats)))
-      (should (null (magit-dash-gh--cache-get "/tmp/r1" :pr-counts)))
-      (should (null (magit-dash-gh--cache-get "/tmp/r1" :ci-status)))
+      (should (equal '(:branch "main") (magit-dash-gh--cache-get "/tmp/r1" :stats)))
+      (should (equal '(:open 2) (magit-dash-gh--cache-get "/tmp/r1" :pr-counts)))
+      (should (equal '(:status "success") (magit-dash-gh--cache-get "/tmp/r1" :ci-status)))
       (should (null (gethash (expand-file-name "/tmp/r1") magit-dash--repo-last-fetch-attempts)))
       (should (null (gethash (expand-file-name "/tmp/r1") magit-dash--repo-last-sync-attempts)))
       ;; r2 completely untouched
