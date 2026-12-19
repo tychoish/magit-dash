@@ -40,6 +40,7 @@ One of `strip', `md', or nil.")
 (declare-function magit-dash-dispatch "magit-dash-status")
 (declare-function magit-dash-pr-dashboard--setup-code-review-keys "magit-dash-pr")
 (declare-function magit-dash-diffrx-mode "magit-dash-diffrx")
+(autoload 'magit-dash-diffrx-review-dwim "magit-dash-diffrx" nil t)
 
 (defcustom magit-dash-global-enable-diffrx t
   "When non-nil, enable `magit-dash-diffrx-mode' once `diff-review' loads."
@@ -103,6 +104,13 @@ Named prefix maps retain their which-key group marker.  Do nothing when
 
 (defun magit-dash-global--setup-magit ()
   "Configure Magit keybindings and hooks for `magit-dash'."
+  (require 'magit-diff)
+  (unless (ignore-errors
+            (transient-get-suffix 'magit-diff 'magit-dash-diffrx-review-dwim))
+    (let ((key (if (ignore-errors (transient-get-suffix 'magit-diff "v")) "V" "v")))
+      (unless (ignore-errors (transient-get-suffix 'magit-diff key))
+        (transient-append-suffix 'magit-diff "d"
+          (list key "Review commit/range" 'magit-dash-diffrx-review-dwim)))))
   (when (boundp 'magit-mode-map)
     (keymap-set magit-mode-map "C-c C-d" #'magit-dash-open-other-window)
     (keymap-set magit-mode-map "." #'magit-dash-dispatch))
@@ -111,6 +119,10 @@ Named prefix maps retain their which-key group marker.  Do nothing when
 
 (defun magit-dash-global--teardown-magit ()
   "Remove Magit keybindings and hooks for `magit-dash'."
+  (when (and (featurep 'magit-diff)
+             (ignore-errors
+               (transient-get-suffix 'magit-diff 'magit-dash-diffrx-review-dwim)))
+    (transient-remove-suffix 'magit-diff 'magit-dash-diffrx-review-dwim))
   (when (boundp 'magit-mode-map)
     (keymap-unset magit-mode-map "C-c C-d" t)
     (keymap-unset magit-mode-map "." t))

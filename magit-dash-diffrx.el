@@ -29,6 +29,7 @@
 (require 'color)
 (require 'eieio)
 (require 'transient)
+(require 'magit-diff)
 (require 'magit-dash-review)
 
 ;; Optional external variables and functions (`diff-review' and `code-review'
@@ -75,7 +76,7 @@
 (declare-function diff-review-delete-comment "diff-review" ())
 (declare-function diff-review-next-comment "diff-review" ())
 (declare-function diff-review-previous-comment "diff-review" ())
-(declare-function diff-review-find-file "diff-review" (file &optional root base head))
+(autoload 'diff-review-find-file "diff-review" nil t)
 (declare-function diff-review--review-buffer "diff-review" ())
 (declare-function diff-review--file-buffers "diff-review" ())
 (declare-function diff-review--file-comments "diff-review" (path))
@@ -106,6 +107,8 @@
 (declare-function magit-file-section-p "magit-diff" (section))
 (declare-function magit-status-setup-buffer "magit-status" (&optional directory))
 (declare-function magit-dash-pr "magit-dash-pr" ())
+(declare-function magit-dash--repo-at-point "magit-dash" ())
+(declare-function magit-dash-repo-path "magit-dash" (repo))
 (declare-function magit-dash-review-analysis-refresh "magit-dash-review-analysis" (&optional file))
 (declare-function magit-dash-review-analysis-mode "magit-dash-review-analysis" (&optional arg))
 (declare-function annotated-completing-read "annotated-completing-read" (collection &rest args))
@@ -537,6 +540,55 @@ Calls ORIG with ROOT, OLD, and NEW when `magit-dash-review-directory' is nil."
       (kill-local-variable 'magit-dash-diffrx--saved-raw-state)))))
 
 ;;; Navigation & Session Management
+
+;;;###autoload
+(defun magit-dash-diffrx-review-dwim (&optional revision)
+  "Review REVISION or the commit/range selected in Magit with diff-review.
+A single revision reviews that commit against its first parent.  Ranges
+follow Magit's two-dot and three-dot semantics.  Without commit context,
+prompt for a commit or range; a prefix argument always prompts.
+Resolved revisions identify a persistent review in the review directory,
+so reopening the same comparison preserves its comments and viewed files."
+  (interactive (list (and current-prefix-arg t)))
+  (let* ((default-directory
+          (or (and (derived-mode-p 'magit-dash-mode)
+                   (magit-dash-repo-path (magit-dash--repo-at-point)))
+              (magit-toplevel)
+              (user-error "No Git repository here")))
+         (context (unless revision (magit-diff--dwim)))
+         (revision (or (and (stringp revision) revision)
+                       (pcase context
+                         (`(commit . ,commit) commit)
+                         ((pred stringp) context))
+                       (magit-read-range "Review commit or range" "HEAD")))
+         (range-p (and (stringp revision) (string-match-p "\\.\\." revision)))
+         (range (and range-p (magit-split-range revision)))
+         (head (and (stringp revision)
+                    (magit-rev-parse-safe "--verify" "--end-of-options"
+                                          (concat (if range-p (cdr range) revision)
+                                                  "^{commit}"))))
+         (base (and head
+                    (if range-p
+                        (and (car range)
+                             (magit-rev-parse-safe "--verify" "--end-of-options"
+                                                   (concat (car range) "^{commit}")))
+                      (or (magit-rev-parse-safe "--verify" (concat head "^"))
+                          (magit-git-string "hash-object" "-t" "tree" "/dev/null"))))))
+    (unless (and base head)
+      (user-error "Invalid review commit or range: %s" revision))
+    (let* ((root (magit-toplevel))
+           (file (expand-file-name (format "commits-%s-%s.json" base head)
+                                   (magit-dash-review-dir root))))
+      (unless (file-exists-p file)
+        (let ((data (make-hash-table :test #'equal)))
+          (setf (map-elt data "format") "diff-review/1"
+                (map-elt data "root") root
+                (map-elt data "base") base
+                (map-elt data "head") head
+                (map-elt data "viewed") (make-hash-table :test #'equal)
+                (map-elt data "comments") [])
+          (magit-dash-review-json-write-file file data :missing)))
+      (diff-review-find-file file))))
 
 (defun magit-dash-diffrx--current-root ()
   "Return the git repository root for the current diff-review context."
