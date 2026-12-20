@@ -82,9 +82,9 @@ Each value is a plist containing data like :stats, :pr-counts, etc.")
 (defun magit-dash-gh--cache-request (path key)
   "Register and return a new request token for PATH and KEY."
   (let* ((owner (when magit-dash--buffer-requests (current-buffer)))
+         (table (or magit-dash--buffer-requests magit-dash-gh--cache-requests))
          (token (cons owner nil)))
-    (setf (map-elt (or magit-dash--buffer-requests magit-dash-gh--cache-requests)
-                   (cons path key)) token)
+    (setf (map-elt table (cons path key)) token)
     token))
 
 (defun magit-dash-gh--cache-set-if-current (path key value token)

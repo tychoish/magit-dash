@@ -371,7 +371,8 @@ more than `magit-dash-pr-status-max-prs' PRs.  Touches no cache."
         (when (and more (or (not (stringp after))
                             (>= (length nodes) magit-dash-pr-status-max-prs)))
           (user-error "GitHub returned more PRs than the query limit"))))
-    (setf (map-elt (map-nested-elt first-response '(data search)) 'nodes) nodes)
+    (let ((search (map-nested-elt first-response '(data search))))
+      (setf (map-elt search 'nodes) nodes))
     first-response))
 
 (defun magit-dash-pr-status--fetch-search-async (q dir on-success on-error &optional job)
@@ -397,7 +398,8 @@ JOB is passed to `magit-dash-pr-status--fetch-page-async'."
                      (funcall on-error "GitHub returned more PRs than the query limit")
                    (if more
                        (funcall fetch-next next-after)
-                     (setf (map-elt (map-nested-elt first-response '(data search)) 'nodes) nodes)
+                     (let ((search (map-nested-elt first-response '(data search))))
+                       (setf (map-elt search 'nodes) nodes))
                      (funcall on-success first-response)))))
              on-error nil nil job)))
     (funcall fetch-next nil)))
