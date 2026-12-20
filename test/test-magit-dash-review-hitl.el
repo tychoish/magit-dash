@@ -253,5 +253,51 @@
           (with-current-buffer buf (set-buffer-modified-p nil))
           (kill-buffer buf))))))
 
+(ert-deftest magit-dash-review-hitl/verdict-decision-saves-answer ()
+  (magit-dash-review-hitl-test/with-temp-dir
+    (let* ((review-file (expand-file-name "review/pr-decision.json" default-directory))
+           (data (make-hash-table :test #'equal)))
+      (setf (map-elt data "format") "diff-review/1"
+            (map-elt data "comments") [])
+      (magit-dash-review--write-json-file review-file data)
+      (let* ((plan (hitl-plan-create
+                    :domain 'code-review :ops '(apply-verdict)
+                    :targets (list (list :id "verdict" :review-file review-file
+                                         :worktree default-directory))))
+             (decision (car (hitl-plan-steps plan))))
+        (should (eq (hitl-plan-execution plan) 'steps))
+        (hitl-plan-execute plan)
+        (should-not (hitl-plan-step-message decision))
+        (should (eq (hitl-plan-step-status decision) 'waiting))
+        (should-not (map-elt (magit-dash-review--read-json-file review-file) "verdict"))
+        (hitl-plan-resolve-step plan (hitl-plan-step-id decision) "changes")
+        (hitl-plan-execute plan)
+        (should (eq (hitl-plan-status plan) 'complete))
+        (should (equal
+                 (map-elt (map-elt (magit-dash-review--read-json-file review-file)
+                                   "verdict") "state")
+                 "changes"))))))
+
+(ert-deftest magit-dash-review-hitl/verdict-decisions-preserve-creation-contract ()
+  (magit-dash-review-hitl-test/with-temp-dir
+    (let* ((hitl-plan-directory (expand-file-name "plans" default-directory))
+           (review-file (expand-file-name "review/pr-contract.json" default-directory))
+           (target (list :id "contract" :review-file review-file
+                         :worktree default-directory)))
+      (let ((hitl-plan-restricted t))
+        (let* ((plan (hitl-plan-create :domain 'code-review :save nil
+                                       :metadata '(:origin mcp)
+                                       :targets (list target) :ops '(apply-verdict)))
+               (decision (car (hitl-plan-steps plan))))
+          (should (eq (hitl-plan-op-name (hitl-plan-step-op decision)) 'decide))
+          (should-not (file-exists-p (hitl-plan-file (hitl-plan-id plan))))))
+      (let* ((plan (hitl-plan-create :domain 'code-review :save nil
+                                     :targets (list target) :ops '(record-finding)))
+             (step (car (hitl-plan-steps plan))))
+        (hitl-plan-set-step-op plan step 'apply-verdict)
+        (should (eq (hitl-plan-op-name
+                     (hitl-plan-step-op (car (hitl-plan-steps plan)))) 'decide))
+        (should (plist-get (hitl-plan-step-meta step) :verdict-decision))))))
+
 (provide 'test-magit-dash-review-hitl)
 ;;; test-magit-dash-review-hitl.el ends here

@@ -24,6 +24,7 @@
 (require 'map)
 (require 'hitl-plan)
 (require 'hitl-plan-collect)
+(require 'hitl-plan-decide)
 (require 'magit-dash-collect)
 (require 'magit-dash-pr)
 (require 'magit-dash-worktree)
@@ -239,17 +240,34 @@ rather than `failed'.  Genuine deletion errors still signal an error."
   (let* ((target hitl-plan-current-target)
          (path (plist-get target :worktree))
          (pushed-oid (plist-get target :pr-head-oid))
+         (ordered (and hitl-plan-current-plan
+                       (eq (hitl-plan-execution hitl-plan-current-plan) 'steps)))
+         (decision
+          (and ordered
+               (seq-find
+                (lambda (step)
+                  (and (eq (hitl-plan-op-name (hitl-plan-step-op step)) 'decide)
+                       (equal (plist-get (hitl-plan-step-target step) :worktree) path)))
+                (hitl-plan-steps hitl-plan-current-plan))))
          (skip-reason
           (cond
            ((magit-dash-worktree-clean--verify-target target))
            ((magit-dash-worktree-uncommitted-changes-p path)
             "uncommitted changes")
+           ((and decision
+                 (not (and (eq (hitl-plan-step-status decision) 'done)
+                           (eq (hitl-plan-step-response decision) t))))
+            "deletion declined")
            ((when-let* ((risks (magit-dash-worktree-risks path pushed-oid)))
-              (condition-case err
-                  (unless (magit-dash-worktree-confirm-risks path risks)
-                    (format "confirmation declined: %s"
-                            (string-join risks "; ")))
-                (user-error (error-message-string err))))))))
+              (if ordered
+                  (unless (and decision
+                               (equal risks (plist-get (hitl-plan-step-target decision)
+                                                       :risks)))
+                    "deletion risks changed; create a new cleanup plan")
+                (condition-case err
+                    (unless (magit-dash-worktree-confirm-risks path risks)
+                      (format "confirmation declined: %s" (string-join risks "; ")))
+                  (user-error (error-message-string err)))))))))
     (cond
      ((and skip-reason (fboundp 'hitl-plan-skip))
       (hitl-plan-skip skip-reason))
@@ -283,8 +301,33 @@ rather than `failed'.  Genuine deletion errors still signal an error."
   :describe (lambda (&rest _) "remove the worktree (branch kept until pruning)")
   :schema '("none: each target names its own worktree"))
 
+(defun magit-dash-worktree-clean--steps (targets)
+  "Return ordered deletion and risk-decision steps for TARGETS."
+  (seq-mapcat
+   (lambda (target)
+     (append
+      (when (and (plist-get target :risks) (not (plist-get target :dirty)))
+        (list
+         (list :op 'decide
+               :target (list :id (list 'cleanup (plist-get target :worktree))
+                             :worktree (plist-get target :worktree)
+                             :risks (plist-get target :risks)
+                             :prompt (format "Delete %s despite these risks?"
+                                             (plist-get target :worktree))
+                             :options '((nil . "Keep worktree") (t . "Delete worktree"))
+                             :default nil :risky t
+                             :context (string-join (plist-get target :risks) "; ")))))
+      (list (list :op 'delete-worktree :target target))))
+   targets))
+
+(defun magit-dash-worktree-clean-collect (repo-dir)
+  "Scan REPO-DIR and return ordered cleanup steps with risk decisions."
+  (list :steps (magit-dash-worktree-clean--steps
+                (magit-dash-worktree-clean-scan repo-dir))))
+
 (hitl-plan-register-collect 'magit-dash-worktree-clean
-                           :collectors '(magit-dash-worktree-clean-scan))
+                           :collectors '(magit-dash-worktree-clean-scan
+                                         magit-dash-worktree-clean-collect))
 
 (add-hook 'hitl-plan-after-apply-functions #'magit-dash-worktree-clean--after-apply)
 
@@ -300,9 +343,9 @@ Return the plan, or nil (after saying so) when TARGETS is empty."
         nil)
     (let ((plan (hitl-plan-create
                  :domain 'magit-dash-worktree-clean
-                 :targets targets
-                 :ops '(delete-worktree)
+                 :execution 'steps
                  :description (or description "Delete worktrees of merged or closed PRs"))))
+      (hitl-plan-insert-steps plan nil (magit-dash-worktree-clean--steps targets))
       (require 'hitl-plan-ui)
       (hitl-plan-review plan)
       plan)))
@@ -322,7 +365,7 @@ pending step, `m' skips the step at point."
                         default-directory)))
          (plan (hitl-plan-create-collecting
                 :domain 'magit-dash-worktree-clean
-                :collector 'magit-dash-worktree-clean-scan
+                :collector 'magit-dash-worktree-clean-collect
                 :feature 'magit-dash-worktree-clean
                 :args (list repo-dir)
                 :op 'delete-worktree

@@ -731,7 +731,7 @@ Return the plan."
                                       (mapcar (lambda (n) (plist-get n :branch)) bottoms)
                                       nil t)))
           (fetch (y-or-n-p "Run `git fetch origin' first? "))
-          (push (y-or-n-p "Push merged branches at the end (opt-in)? ")))
+          (push 'decide))
      (list stack root fetch push)))
   (when (null (cdr (plist-get stack :nodes)))
     (user-error "Nothing to sync: the stack has %d branch%s"

@@ -48,6 +48,7 @@
 (require 'logx)
 (require 'hitl-plan)
 (require 'hitl-plan-collect)
+(require 'hitl-plan-decide)
 (require 'magit-dash-collect)
 (require 'magit-dash-gh)
 (require 'magit-dash-pr-status)
@@ -1107,7 +1108,20 @@ Never signals: the result is (:ok t) or (:error MESSAGE)."
         (target hitl-plan-current-target))
     (pcase (plist-get target :kind)
       ('update (magit-dash-chain--apply-update plan step target))
-      ('push (magit-dash-chain--apply-push plan step target))
+      ('push
+       (let ((decision
+              (seq-find
+               (lambda (candidate)
+                 (and (eq (hitl-plan-op-name (hitl-plan-step-op candidate)) 'decide)
+                      (eq (plist-get (hitl-plan-step-target candidate) :id)
+                          'push-branches)))
+               (hitl-plan-steps plan))))
+         (if (and (plist-get (hitl-plan-metadata plan) :ask-push)
+                  (not (and decision
+                            (eq (hitl-plan-step-status decision) 'done)
+                            (eq (hitl-plan-step-response decision) t))))
+             (hitl-plan-skip "Branch pushing declined")
+           (magit-dash-chain--apply-push plan step target))))
       ('land (magit-dash-chain--apply-land plan step target))
       (kind (error "Unknown chain step kind: %S" kind)))))
 
@@ -1148,6 +1162,10 @@ the plan, leaving the rest pending.  RESOLVED maps steps to targets."
 
 (defun magit-dash-chain--regenerate (plan)
   "Rediscover PLAN's chain and return fresh targets."
+  (when (plist-get (hitl-plan-metadata plan) :ask-push)
+    (setf (hitl-plan-ops plan)
+          (seq-remove (lambda (op) (eq (hitl-plan-op-name op) 'decide))
+                      (hitl-plan-ops plan))))
   (let* ((metadata (magit-dash-chain--meta plan))
          (_push-only (when (plist-get metadata :source-plan)
                        (user-error "Push-only plan cannot be regenerated")))
@@ -1227,6 +1245,7 @@ A collect target has none."
   :visit-target #'magit-dash-chain--visit-target
   :target-directory #'magit-dash-chain--target-directory
   :regenerate #'magit-dash-chain--regenerate
+  :after-steps-added #'magit-dash-chain--add-push-decision
   :after-reset #'magit-dash-chain--after-reset
   :recover-step #'magit-dash-chain--recover-step
   :driver #'magit-dash-chain--driver
@@ -1308,11 +1327,13 @@ is `mcp' for plans created on behalf of an MCP caller."
                     (magit-dash-chain--targets chain land)))
          (plan (hitl-plan-create
                 :domain 'magit-dash-chain
+                :execution (if (eq push 'decide) 'steps 'bulk)
                 :directory directory
                 :targets targets
                 :ops (list 'chain-step)
                 :description (magit-dash-chain--description chain ascii)
                 :metadata (append (and origin (list :origin origin))
+                                  (when (eq push 'decide) '(:ask-push t))
                                   (magit-dash-chain--async-metadata)
                                   (list :chain (magit-dash-chain--chain-metadata
                                                 chain land ascii push))))))
@@ -1346,6 +1367,34 @@ push steps.  An invalid chain signals an error naming its problems."
           :description (magit-dash-chain--description chain ascii)
           :metadata (append (magit-dash-chain--async-metadata)
                             (list :chain (magit-dash-chain--chain-metadata chain land ascii push))))))
+
+(defun magit-dash-chain--add-push-decision (plan _steps)
+  "Initialize PLAN's push decision after creation, collection or regeneration."
+  (when (and (plist-get (hitl-plan-metadata plan) :ask-push)
+             (not (seq-some
+                   (lambda (step)
+                     (eq (hitl-plan-op-name (hitl-plan-step-op step)) 'decide))
+                   (hitl-plan-steps plan))))
+    (when-let* ((push-step
+                 (seq-find (lambda (step)
+                             (eq (plist-get (hitl-plan-step-target step) :kind) 'push))
+                           (hitl-plan-steps plan))))
+      (let* ((op (hitl-plan--normalize-op 'decide))
+             (next-id (1+ (seq-reduce (lambda (maximum step)
+                                        (max maximum (hitl-plan-step-id step)))
+                                      (hitl-plan-steps plan) 0)))
+             (decision
+              (hitl-plan--make-step
+               next-id
+               '(:id push-branches :prompt "Push merged branches at the end?"
+                 :options ((nil . "Keep merges local") (t . "Push branches"))
+                 :default nil :risky t :context "Pushing updates branches on origin.")
+               op)))
+        (setf (hitl-plan-ops plan) (append (hitl-plan-ops plan) (list op))
+              (hitl-plan-steps plan)
+              (seq-mapcat (lambda (step)
+                            (if (eq step push-step) (list decision step) (list step)))
+                          (hitl-plan-steps plan)))))))
 
 (defun magit-dash-chain--collected (plan _response)
   "Write PLAN's org record once its chain has been collected."
@@ -1562,8 +1611,7 @@ Never rebases; merge conflicts halt the plan (see `magit-dash-chain-resume')."
                    (read-directory-name "Repository: " (magit-dash-chain--toplevel))))
           (root (read-string "Root PR number or branch: " (cdr ctx)))
           (land current-prefix-arg)
-          (push (and (not land)
-                     (y-or-n-p "Push merged branches at the end (opt-in)? "))))
+          (push (and (not land) 'decide)))
      (list dir root nil land push)))
   (let* ((kw-base (keywordp base))
          (kw-land (keywordp land))
@@ -1586,7 +1634,8 @@ Never rebases; merge conflicts halt the plan (see `magit-dash-chain-resume')."
                 :op 'chain-step
                 :label (format "discover and validate the chain under %s" root)
                 :description (format "PR chain %s (collecting)" root)
-                :metadata (append (magit-dash-chain--async-metadata)
+                :metadata (append (when (eq eff-push 'decide) '(:ask-push t))
+                                  (magit-dash-chain--async-metadata)
                                   (list :chain (list :repo-dir repo-dir :root root :base eff-base
                                                      :land (and eff-land t)
                                                      :push (and eff-push t)

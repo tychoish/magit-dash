@@ -42,6 +42,63 @@
 
 ;;;; Discovery
 
+(ert-deftest magit-dash-chain/decision-gates-collected-push ()
+  (let* ((hitl-plan-directory (make-temp-file "chain-decision-" t))
+         (magit-dash-chain-plan-directory hitl-plan-directory)
+         (hitl-plan--store (make-hash-table :test #'equal))
+         (plan (hitl-plan-create
+                :domain 'magit-dash-chain :execution 'steps
+                :metadata '(:ask-push t)
+                :targets '((:kind push :branch "topic")) :ops '(chain-step))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'magit-dash-chain--write-record) #'ignore))
+          (magit-dash-chain--collected plan nil)
+          (let ((decision (car (hitl-plan-steps plan)))
+                (push-step (cadr (hitl-plan-steps plan))))
+            (should (eq (hitl-plan-op-name (hitl-plan-step-op decision)) 'decide))
+            (should (eq (hitl-plan-decide-policy decision) 'must-stop))
+            (hitl-plan-execute plan)
+            (should (eq (hitl-plan-step-status decision) 'waiting))
+            (should (eq (hitl-plan-step-status push-step) 'pending))
+            (hitl-plan-resolve-step plan (hitl-plan-step-id decision) nil)
+            (hitl-plan-execute plan)
+            (should (eq (hitl-plan-step-status push-step) 'skipped))))
+      (delete-directory hitl-plan-directory t))))
+
+(ert-deftest magit-dash-chain/decision-approval-pushes-real-worktrees ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (plan (magit-dash-chain-test--plan repo :push 'decide)))
+      (hitl-plan-execute plan)
+      (let ((decision (seq-find
+                       (lambda (step)
+                         (eq (hitl-plan-op-name (hitl-plan-step-op step)) 'decide))
+                       (hitl-plan-steps plan))))
+        (should (eq (hitl-plan-step-status decision) 'waiting))
+        (should (file-directory-p
+                 (plist-get (hitl-plan-step-target (car (hitl-plan-steps plan)))
+                            :worktree)))
+        (hitl-plan-resolve-step plan (hitl-plan-step-id decision) t)
+        (hitl-plan-execute plan)
+        (should (eq (hitl-plan-status plan) 'complete))
+        (dolist (branch '("feat/a" "feat/b"))
+          (should (equal
+                   (magit-dash-chain-test--git repo "rev-parse" branch)
+                   (car (split-string
+                         (magit-dash-chain-test--git
+                          repo "ls-remote" "origin" (concat "refs/heads/" branch)))))))))))
+
+(ert-deftest magit-dash-chain/create-plan-with-push-decision ()
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (plan (magit-dash-chain-test--plan repo :push 'decide)))
+      (should (eq (hitl-plan-execution plan) 'steps))
+      (should (eq (hitl-plan-op-name
+                   (hitl-plan-step-op (nth 2 (hitl-plan-steps plan)))) 'decide))
+      (hitl-plan-regenerate plan)
+      (should (eq (hitl-plan-op-name
+                   (hitl-plan-step-op (nth 2 (hitl-plan-steps plan)))) 'decide)))))
+
 (ert-deftest magit-dash-chain/directory-falls-back-to-existing-repository ()
   (cl-letf (((symbol-function 'magit-dash-chain--worktree-for-branch) #'ignore))
     (should (equal
@@ -1117,16 +1174,20 @@
           (should (equal '(update update push push)
                          (seq-map (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
                                   (cdr (hitl-plan-steps plan))))))
-        ;; Interactive prompt opts into push only on explicit confirmation
+        ;; Interactive collection defers the push opt-in to a decision step.
         (cl-letf (((symbol-function 'read-directory-name) (lambda (&rest _) repo))
                   ((symbol-function 'read-string) (lambda (&rest _) "1"))
-                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+                  ((symbol-function 'y-or-n-p)
+                   (lambda (&rest _) (ert-fail "Chain planning prompted"))))
           (let ((current-prefix-arg nil)
                 (plan (call-interactively #'magit-dash-chain-plan)))
             (magit-dash-chain-test--settle plan)
-            (should (equal '(update update push push)
+            (should (equal '(update update nil push push)
                            (seq-map (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
-                                    (cdr (hitl-plan-steps plan)))))))
+                                    (cdr (hitl-plan-steps plan)))))
+            (let ((decision (nth 3 (hitl-plan-steps plan))))
+              (should (eq (hitl-plan-op-name (hitl-plan-step-op decision)) 'decide))
+              (should (eq (hitl-plan-decide-policy decision) 'must-stop)))))
         ;; MCP chain_plan without push -> no push steps
         (let* ((res-no-push (magit-dash-mcp-call-tool "chain_plan" (list :repo repo :root "1")))
                (p0 (hitl-plan-get (plist-get res-no-push :plan_id) nil 'magit-dash-chain)))

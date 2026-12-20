@@ -186,6 +186,50 @@
       (should-not (magit-dash-worktree-clean--verify-target
                    (magit-dash-worktree-clean-test--planned repo wt))))))
 
+(ert-deftest magit-dash-worktree-clean/decision-confirmation-removes-real-worktree ()
+  (magit-dash-worktree-clean-test--with-repo (repo wt)
+    (magit-dash-worktree-clean-test--with-merged-pr
+      (magit-dash-worktree-clean-test--with-store
+        (with-temp-file (expand-file-name "keep.secret" wt) (insert "secret"))
+        (let* ((target (magit-dash-worktree-clean-test--planned repo wt))
+               (risks (magit-dash-worktree-risks wt)))
+          (setq target (plist-put target :risks risks))
+          (cl-letf (((symbol-function 'hitl-plan-review) #'ignore)
+                    ((symbol-function 'yes-or-no-p)
+                     (lambda (&rest _) (ert-fail "Cleanup prompted"))))
+            (let* ((plan (magit-dash-worktree-clean-plan-targets (list target)))
+                   (decision (car (hitl-plan-steps plan))))
+              (hitl-plan-execute plan)
+              (should (eq (hitl-plan-step-status decision) 'waiting))
+              (should (file-directory-p wt))
+              (hitl-plan-resolve-step plan (hitl-plan-step-id decision) t)
+              (hitl-plan-execute plan)
+              (should (eq (hitl-plan-status plan) 'complete))
+              (should-not (file-directory-p wt)))))))))
+
+(ert-deftest magit-dash-worktree-clean/decision-rechecks-changed-risks ()
+  (magit-dash-worktree-clean-test--with-repo (repo wt)
+    (magit-dash-worktree-clean-test--with-merged-pr
+      (magit-dash-worktree-clean-test--with-store
+        (with-temp-file (magit-dash-test--git wt "rev-parse" "--git-path" "info/exclude")
+          (insert "*.secret\n"))
+        (with-temp-file (expand-file-name "keep.secret" wt) (insert "secret"))
+        (let ((target (magit-dash-worktree-clean-test--planned repo wt)))
+          (setq target (plist-put target :risks (magit-dash-worktree-risks wt)))
+          (cl-letf (((symbol-function 'hitl-plan-review) #'ignore))
+            (let* ((plan (magit-dash-worktree-clean-plan-targets (list target)))
+                   (decision (car (hitl-plan-steps plan))))
+              (hitl-plan-execute plan)
+              (hitl-plan-resolve-step plan (hitl-plan-step-id decision) t)
+              (with-temp-file (expand-file-name "another.secret" wt) (insert "new"))
+              (hitl-plan-execute plan)
+              (should (file-directory-p wt))
+              (should (eq (hitl-plan-step-status (cadr (hitl-plan-steps plan)))
+                          'skipped))
+              (should (string-match-p
+                       "risks changed"
+                       (hitl-plan-step-message (cadr (hitl-plan-steps plan))))))))))))
+
 (ert-deftest magit-dash-worktree-clean/verify-rejects-recreated-worktree-and-moved-head ()
   (magit-dash-worktree-clean-test--with-repo (repo wt)
     (magit-dash-worktree-clean-test--with-merged-pr

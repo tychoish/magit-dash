@@ -20,6 +20,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'hitl-plan)
+(require 'hitl-plan-decide)
 (require 'magit-dash-review)
 
 ;; External optional declarations
@@ -309,6 +310,37 @@ JSON updates or outbound `send-to-agent' findings in a single batch."
 
 ;;; Domain Registration
 
+(defun magit-dash-review-hitl--add-verdict-decisions (plan steps)
+  "Add a decision before each verdict in STEPS without an explicit state."
+  (when (hitl-plan-in-domain-p plan 'code-review)
+    (let ((next-id (seq-reduce (lambda (maximum step)
+                                 (max maximum (hitl-plan-step-id step)))
+                               (hitl-plan-steps plan) 0)))
+      (dolist (step steps)
+        (when (and (eq (hitl-plan-op-name (hitl-plan-step-op step)) 'apply-verdict)
+                   (not (car (hitl-plan-op-args (hitl-plan-step-op step))))
+                   (not (plist-get (hitl-plan-step-meta step) :verdict-decision)))
+          (let* ((op (hitl-plan--normalize-op 'decide))
+                 (decision
+                  (hitl-plan--make-step
+                   (setq next-id (1+ next-id))
+                   (list :id (list 'verdict (hitl-plan-step-id step))
+                         :prompt "Which review verdict should be recorded?"
+                         :options '(("approved" . "Approve")
+                                    ("changes" . "Request changes")
+                                    ("comment" . "Comment only"))
+                         :default "approved" :risky t
+                         :context (plist-get (hitl-plan-step-target step) :review-file))
+                   op)))
+            (setf (hitl-plan-step-meta step)
+                  (plist-put (hitl-plan-step-meta step) :verdict-decision next-id)
+                  (hitl-plan-execution plan) 'steps
+                  (hitl-plan-ops plan) (append (hitl-plan-ops plan) (list op))
+                  (hitl-plan-steps plan)
+                  (seq-mapcat (lambda (entry)
+                                (if (eq entry step) (list decision entry) (list entry)))
+                              (hitl-plan-steps plan)))))))))
+
 (hitl-plan-register-domain 'code-review
   :label "Code review findings"
   :resolve-target #'magit-dash-review-hitl-resolve-target
@@ -317,8 +349,12 @@ JSON updates or outbound `send-to-agent' findings in a single batch."
   :visit-target #'magit-dash-review-hitl-visit-target
   :build-batch #'magit-dash-review-hitl-build-batch
   :driver #'magit-dash-review-hitl-driver
+  :after-steps-added #'magit-dash-review-hitl--add-verdict-decisions
   :accept-buffer #'magit-dash-review-hitl-accept-buffer-p
   :sanitize-target #'magit-dash-review-hitl-sanitize-target)
+
+(add-hook 'hitl-plan-step-operation-changed-functions
+          #'magit-dash-review-hitl--add-verdict-decisions)
 
 ;;; Operations
 
@@ -369,11 +405,16 @@ STATUS-STR and BODY fill its status and body."
 (defun magit-dash-review-hitl--queue-json-update (review-file update-plist)
   "Queue UPDATE-PLIST for REVIEW-FILE.
 The queue is `magit-dash-review-hitl--batch-json-updates'."
-  (let ((cell (assoc review-file magit-dash-review-hitl--batch-json-updates)))
-    (if cell
-        (push update-plist (cdr cell))
-      (push (cons review-file (list update-plist))
-            magit-dash-review-hitl--batch-json-updates))))
+  (if (and hitl-plan-current-plan
+           (eq (hitl-plan-execution hitl-plan-current-plan) 'steps))
+      (let ((magit-dash-review-hitl--batch-json-updates
+             (list (cons review-file (list update-plist)))))
+        (magit-dash-review-hitl--flush-json-updates))
+    (let ((cell (assoc review-file magit-dash-review-hitl--batch-json-updates)))
+      (if cell
+          (push update-plist (cdr cell))
+        (push (cons review-file (list update-plist))
+              magit-dash-review-hitl--batch-json-updates)))))
 
 (defun magit-dash-review-hitl--apply-send-to-agent ()
   "Operation `:apply' handler for `send-to-agent'."
@@ -381,7 +422,9 @@ The queue is `magit-dash-review-hitl--batch-json-updates'."
          (body (magit-dash-review-hitl--effective-body
                 target hitl-plan-current-step hitl-plan-current-plan))
          (finding (plist-put (copy-sequence target) :body body)))
-    (push finding magit-dash-review-hitl--batch-findings)))
+    (if (eq (hitl-plan-execution hitl-plan-current-plan) 'steps)
+        (magit-dash-review-hitl--dispatch-findings hitl-plan-current-plan (list finding))
+      (push finding magit-dash-review-hitl--batch-findings))))
 
 (defun magit-dash-review-hitl--apply-record-finding (&optional status-override)
   "Operation `:apply' handler for `record-finding' (or `draft-finding')."
@@ -422,7 +465,17 @@ The queue is `magit-dash-review-hitl--batch-json-updates'."
   "Operation `:apply' handler for `apply-verdict'."
   (let* ((target hitl-plan-current-target)
          (rf (plist-get target :review-file))
+         (decision-id (plist-get (hitl-plan-step-meta hitl-plan-current-step)
+                                 :verdict-decision))
+         (decision (and decision-id
+                        (hitl-plan--find-step hitl-plan-current-plan decision-id)))
          (v-ht (make-hash-table :test #'equal)))
+    (when decision
+      (unless (eq (hitl-plan-step-status decision) 'done)
+        (user-error "The verdict decision must be answered first"))
+      (setq state (hitl-plan-step-response decision)))
+    (unless state
+      (user-error "Choose a review verdict in an ordered decision plan"))
     (setf (map-elt v-ht "state") (or state "approved"))
     (setf (map-elt v-ht "by") (or by (plist-get target :author) user-login-name))
     (setf (map-elt v-ht "at") (format-time-string "%FT%T%:z"))
@@ -457,10 +510,6 @@ The queue is `magit-dash-review-hitl--batch-json-updates'."
   :label "Apply review verdict"
   :queueable t
   :order-last t
-  :read-args (lambda ()
-               (list (completing-read "Verdict state: "
-                                      '("approved" "changes" "comment")
-                                      nil t nil nil "approved")))
   :validate #'magit-dash-review-hitl--validate-verdict
   :from-json #'magit-dash-review-hitl--verdict-from-json
   :apply #'magit-dash-review-hitl--apply-verdict

@@ -407,6 +407,18 @@ conflict to an agent first; the result is always verified before continuing,
 and a missing agent falls back to halting. Use hitl =plan_status= (domain
 =magit-dash-chain=) for read-only status.
 
+Interactive chain plans include a saved decision before pushing merged
+branches. The default keeps merges local, and the risky decision stops for
+an answer. Explicit programmatic =:push t= retains its existing behavior.
+In HITL review, =d= chooses an option or policy, =TAB= expands details,
+=B= applies a policy to unfinished decisions, and =k= discards the plan.
+
+Merged-worktree cleanup plans similarly stop at risky deletions. Approval
+applies only to the listed risks: execution rechecks the worktree identity,
+HEAD, PR state, uncommitted changes and current risks. New risks require a
+new plan. Code-review plans adding =apply-verdict= without an explicit
+state create a saved verdict decision; explicit states remain supported.
+
 In the plan review buffer, =R= rediscovers the chain and regenerates its
 steps, =r= retries failed steps, and =C= resets every step after confirmation.
 Press =f= on a failed step to dispatch an agent-shell repair task in its
