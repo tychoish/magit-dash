@@ -675,7 +675,12 @@
     (should (gethash "chain_resume" tools)))
   (magit-dash-chain-test--with-env (root)
     (let ((repo (magit-dash-chain-test--setup-chain root)))
-      (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug) (lambda (&rest _) "o/r")))
+      (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug) (lambda (&rest _) "o/r"))
+                ((symbol-function 'magit-dash-collect-run-background)
+                 (lambda (fn args _feature on-done on-error)
+                   (condition-case err
+                       (funcall on-done (apply fn args))
+                     (error (funcall on-error (error-message-string err)))))))
         (let* ((res (magit-dash-mcp-call-tool "chain_plan" (list :repo repo :root "1")))
                (plan (hitl-plan-get (plist-get res :plan_id) nil 'magit-dash-chain)))
           (should (eq t (plist-get res :valid)))
@@ -687,11 +692,27 @@
                          (plist-get (magit-dash-mcp-call-tool
                                      "chain_resume" (list :plan_id (hitl-plan-id plan)))
                                     :status)))
+          ;; approved sync plan: refuses instead of silently blocking
           (let ((hitl-plan-agent-may-apply t))
-            (should (equal "complete"
-                           (plist-get (magit-dash-mcp-call-tool
-                                       "chain_resume" (list :plan_id (hitl-plan-id plan)))
-                                      :status)))))
+            (should-error
+             (magit-dash-mcp-call-tool
+              "chain_resume" (list :plan_id (hitl-plan-id plan)))
+             :type 'error)))
+        ;; approved async plan: returns running without blocking
+        (let ((magit-dash-chain-run-in-background t)
+              (hitl-plan-agent-may-apply t)
+              (bg-called nil))
+          (let* ((res (magit-dash-mcp-call-tool "chain_plan" (list :repo repo :root "1")))
+                 (plan (hitl-plan-get (plist-get res :plan_id) nil 'magit-dash-chain)))
+            (cl-letf (((symbol-function 'magit-dash-collect-run-background)
+                       (lambda (fn args _feature _on-done _on-err)
+                         (should (eq fn #'magit-dash-chain--check-unchanged-data))
+                         (should (listp (car args)))
+                         (setq bg-called t))))
+              (let ((res (magit-dash-mcp-call-tool
+                          "chain_resume" (list :plan_id (hitl-plan-id plan)))))
+                (should bg-called)
+                (should (equal "running" (plist-get res :status)))))))
         ;; invalid chains create no plan
         (setq magit-dash-chain-test--prs (list (magit-dash-chain-test--pr 1 "feat/zzz" "main")))
         (let ((res (magit-dash-mcp-call-tool "chain_plan" (list :repo repo :root "1"))))
@@ -1189,40 +1210,45 @@
               (should (eq (hitl-plan-op-name (hitl-plan-step-op decision)) 'decide))
               (should (eq (hitl-plan-decide-policy decision) 'must-stop)))))
         ;; MCP chain_plan without push -> no push steps
-        (let* ((res-no-push (magit-dash-mcp-call-tool "chain_plan" (list :repo repo :root "1")))
-               (p0 (hitl-plan-get (plist-get res-no-push :plan_id) nil 'magit-dash-chain)))
-          (should (equal '(update update)
-                         (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
-                                 (hitl-plan-steps p0))))
-          ;; Post-merge magit-dash-chain-push-plan refuses before updates complete
-          (should-error (magit-dash-chain-push-plan p0) :type 'user-error)
-          ;; Complete the merge plan, then build a push plan
-          (hitl-plan-execute p0)
-          (should (eq 'complete (hitl-plan-status p0)))
-          (let ((push-plan (magit-dash-chain-push-plan p0)))
-            (should (equal '(push push)
+        (cl-letf (((symbol-function 'magit-dash-collect-run-background)
+                   (lambda (fn args _feature on-done on-error)
+                     (condition-case err
+                         (funcall on-done (apply fn args))
+                       (error (funcall on-error (error-message-string err)))))))
+          (let* ((res-no-push (magit-dash-mcp-call-tool "chain_plan" (list :repo repo :root "1")))
+                 (p0 (hitl-plan-get (plist-get res-no-push :plan_id) nil 'magit-dash-chain)))
+            (should (equal '(update update)
                            (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
-                                   (hitl-plan-steps push-plan))))
-            (should (hitl-plan-origin-mcp-p push-plan))
-            ;; Needs approval for MCP origin, then pushes cleanly when approved
-            (let ((hitl-plan-agent-may-apply t))
-              (hitl-plan-execute push-plan)
-              (should (eq 'complete (hitl-plan-status push-plan)))
-              (should (equal (magit-dash-chain-test--git repo "rev-parse" "feat/b")
-                             (car (split-string
-                                   (magit-dash-chain-test--git
-                                    repo "ls-remote" "origin" "refs/heads/feat/b"))))))))
-        ;; MCP chain_plan with :push t creates update...push plan
-        (let* ((res-push (magit-dash-mcp-call-tool
-                          "chain_plan" (list :repo repo :root "1" :push t)))
-               (p1 (hitl-plan-get (plist-get res-push :plan_id) nil 'magit-dash-chain)))
-          (should (equal '(update update push push)
-                         (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
-                                 (hitl-plan-steps p1))))
-          ;; Regenerate preserves :push t
-          (should (equal '(update update push push)
-                         (mapcar (lambda (tg) (plist-get tg :kind))
-                                 (magit-dash-chain--regenerate p1)))))))))
+                                   (hitl-plan-steps p0))))
+            ;; Post-merge magit-dash-chain-push-plan refuses before updates complete
+            (should-error (magit-dash-chain-push-plan p0) :type 'user-error)
+            ;; Complete the merge plan, then build a push plan
+            (hitl-plan-execute p0)
+            (should (eq 'complete (hitl-plan-status p0)))
+            (let ((push-plan (magit-dash-chain-push-plan p0)))
+              (should (equal '(push push)
+                             (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                                     (hitl-plan-steps push-plan))))
+              (should (hitl-plan-origin-mcp-p push-plan))
+              ;; Needs approval for MCP origin, then pushes cleanly when approved
+              (let ((hitl-plan-agent-may-apply t))
+                (hitl-plan-execute push-plan)
+                (should (eq 'complete (hitl-plan-status push-plan)))
+                (should (equal (magit-dash-chain-test--git repo "rev-parse" "feat/b")
+                               (car (split-string
+                                     (magit-dash-chain-test--git
+                                      repo "ls-remote" "origin" "refs/heads/feat/b"))))))))
+          ;; MCP chain_plan with :push t creates update...push plan
+          (let* ((res-push (magit-dash-mcp-call-tool
+                            "chain_plan" (list :repo repo :root "1" :push t)))
+                 (p1 (hitl-plan-get (plist-get res-push :plan_id) nil 'magit-dash-chain)))
+            (should (equal '(update update push push)
+                           (mapcar (lambda (s) (plist-get (hitl-plan-step-target s) :kind))
+                                   (hitl-plan-steps p1))))
+            ;; Regenerate preserves :push t
+            (should (equal '(update update push push)
+                           (mapcar (lambda (tg) (plist-get tg :kind))
+                                   (magit-dash-chain--regenerate p1))))))))))
 
 (ert-deftest magit-dash-chain/structured-conflicts-and-classification ()
   "Conflict classifier maps generated, schema, and source paths properly."

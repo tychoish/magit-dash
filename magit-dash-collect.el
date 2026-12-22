@@ -69,9 +69,9 @@ Call ON-DONE with the result or ON-ERROR with a message.  Without
 
 (defun magit-dash-collect--detached-result (output)
   "Return the (:ok VALUE) or (:error MESSAGE) plist printed in OUTPUT, or nil."
-  (when (string-match (concat "^" (regexp-quote magit-dash-collect--marker) "\\(.*\\)$")
+  (when (string-match (concat "^" (regexp-quote magit-dash-collect--marker))
                       output)
-    (ignore-errors (car (read-from-string (match-string 1 output))))))
+    (ignore-errors (car (read-from-string output (match-end 0))))))
 
 (defun magit-dash-collect-run-detached (fn args feature on-done on-error)
   "Run FN with ARGS, after requiring FEATURE, in a throwaway child Emacs.

@@ -34,13 +34,41 @@
     (should (gethash "stack_show" tools))
     (should (gethash "stack_sync" tools))))
 
+(defmacro magit-dash-mcp-test--with-inline-bg (&rest body)
+  "Run BODY with `magit-dash-collect-run-background' executing synchronously.
+Lets unit tests using `cl-letf' mocks on git/gh/pr helpers exercise
+background MCP tool workers in-process."
+  (declare (indent 0))
+  `(cl-letf (((symbol-function 'magit-dash-collect-run-background)
+              (lambda (fn args _feature on-done on-error)
+                (condition-case err
+                    (funcall on-done (apply fn args))
+                  (error (funcall on-error (error-message-string err)))))))
+     ,@body))
+
+(ert-deftest magit-dash-mcp/all-tools-are-async ()
+  "All 14 registered `magit-dash' MCP tools declare `:async t'."
+  (let* ((svc (mcpkit-get-service 'magit-dash))
+         (tools (and svc (mcpkit-service-tools svc)))
+         (expected '("manage_worktrees" "create_worktree_for_pr"
+                     "clean_merged_worktrees" "prune_branches"
+                     "magit_dash_pr_status" "magit_dash_pr_threads"
+                     "magit_dash_pr_ci_failures" "chain_plan" "chain_resume"
+                     "stack_show" "stack_sync"
+                     "branch_update" "branch_resolve" "branch_verify")))
+    (dolist (name expected)
+      (let ((tool (gethash name tools)))
+        (should tool)
+        (should (mcpkit-tool-async tool))))))
+
 (ert-deftest magit-dash-mcp/manage-worktrees-actions ()
   "Test `manage_worktrees' tool for list, create, delete, and review actions."
   (let ((tmp-repo (make-temp-file "md-mcp-repo-" t))
         (tmp-wt (make-temp-file "md-mcp-wt-" t))
         (deleted-wt nil))
     (unwind-protect
-        (cl-letf (((symbol-function 'magit-dash-gh--git-worktrees)
+        (magit-dash-mcp-test--with-inline-bg
+          (cl-letf (((symbol-function 'magit-dash-gh--git-worktrees)
                    (lambda (_dir)
                      (list `((path . ,tmp-repo) (branch . "main") (head . "111"))
                            `((path . ,tmp-wt) (branch . "feat-x") (head . "222")))))
@@ -100,7 +128,7 @@
             (should (equal (plist-get res :action) "review"))
             (should (= (plist-get res :renamed) 1))
             (should (= (plist-get res :deleted) 2))
-            (should (= (plist-get res :matching) 3))))
+            (should (= (plist-get res :matching) 3)))))
       (delete-directory tmp-repo t)
       (delete-directory tmp-wt t))))
 
@@ -109,7 +137,8 @@
   (let ((tmp-repo (make-temp-file "md-mcp-pr-" t))
         (created-nums nil))
     (unwind-protect
-        (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug)
+        (magit-dash-mcp-test--with-inline-bg
+          (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug)
                    (lambda (_repo _dir) "org/repo"))
                   ((symbol-function 'magit-dash-pr--create-worktree-for-entry)
                    (lambda (entry &optional _switch-p)
@@ -157,7 +186,7 @@
                           (list :repo tmp-repo :all_open t))))
                 (should (= (plist-get res :created) 1))
                 (should (= (plist-get res :existing) 1))
-                (should (equal created-nums '(20)))))))
+                (should (equal created-nums '(20))))))))
       (delete-directory tmp-repo t))))
 
 (ert-deftest magit-dash-mcp/clean-merged-worktrees-and-prune-branches ()
@@ -165,7 +194,8 @@
   (let ((tmp-repo (make-temp-file "md-mcp-prune-" t))
         (cleaned-entries nil))
     (unwind-protect
-        (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug)
+        (magit-dash-mcp-test--with-inline-bg
+          (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug)
                    (lambda (_repo _dir) "org/repo"))
                   ((symbol-function 'magit-dash-pr--clean-worktree-for-entry)
                    (lambda (entry _prompt-p)
@@ -202,7 +232,7 @@
                       (list :repo tmp-repo))))
             (should (eq (plist-get res :dry_run) :false))
             (should (= (plist-get res :deleted_count) 2))
-            (should (= (plist-get res :worktrees_cleaned) 2))))
+            (should (= (plist-get res :worktrees_cleaned) 2)))))
       (delete-directory tmp-repo t))))
 
 
@@ -223,12 +253,13 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
     (unwind-protect
         (let ((magit-dash-pr-status-required-approvals 2)
               (magit-dash-repo-list repo-list))
-          (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug)
+          (cl-letf (((symbol-function 'magit-dash-mcp--resolve-repo-slug-local)
                      (lambda (_repo _dir) "org/repo"))
-                    ((symbol-function 'magit-dash-pr-status--fetch)
-                     (lambda (_slug _dir) (magit-dash-mcp-test--status-response)))
-                    ((symbol-function 'magit-dash-pr-status--fetch-search)
-                     (lambda (_q _dir) (magit-dash-mcp-test--status-response))))
+                    ((symbol-function 'magit-dash-mcp--resolve-repo-slug)
+                     (lambda (_repo _dir) "org/repo"))
+                    ((symbol-function 'magit-dash-pr-status--fetch-search-async)
+                     (lambda (_q _dir on-success _on-error &optional _job)
+                       (funcall on-success (magit-dash-mcp-test--status-response)))))
             (magit-dash-mcp-call-tool
              "magit_dash_pr_status" (append (if all nil (list :repo tmp-repo)) extra))))
       (delete-directory tmp-repo t))))
@@ -328,9 +359,10 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
                           (author (login . "reviewer2"))
                           (body . "Already addressed.")
                           (createdAt . "2026-11-09T08:00:00Z"))])))]))))))))
-    (cl-letf (((symbol-function 'magit-dash-gh--call-process)
-               (lambda (_args _dir)
-                 (cons 0 (json-serialize mock-graphql :false-object :json-false :null-object nil)))))
+    (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+               (lambda (_args _dir on-success &optional _on-error _attempt _cancelled-p _handle)
+                 (funcall on-success
+                          (json-serialize mock-graphql :false-object :json-false :null-object nil)))))
       ;; Test basic fetch and structure
       (let* ((res (magit-dash-mcp-call-tool
                    "magit_dash_pr_threads"
@@ -367,8 +399,9 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
   (let ((res (magit-dash-mcp-call-tool "magit_dash_pr_threads" (list :repo "owner/repo" :number 0))))
     (should (plist-get res :error)))
   ;; Network error returns (:error ...)
-  (cl-letf (((symbol-function 'magit-dash-gh--call-process)
-             (lambda (_args _dir) (cons 1 "GraphQL request failed"))))
+  (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+             (lambda (_args _dir _on-success on-error &optional _attempt _cancelled-p _handle)
+               (funcall on-error "GraphQL request failed" 1))))
     (let ((res (magit-dash-mcp-call-tool "magit_dash_pr_threads"
                                          (list :repo "owner/repo" :number 42))))
       (should (plist-get res :error))
@@ -391,14 +424,15 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
         (mock-log (mapconcat (lambda (i) (format "Log line %d: error occurred" i))
                              (number-sequence 1 300)
                              "\n")))
-    (cl-letf (((symbol-function 'magit-dash-gh--call-process)
-               (lambda (args _dir)
+    (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+               (lambda (args _dir on-success on-error &optional _attempt _cancelled-p _handle)
                  (cond
                   ((member "statusCheckRollup,headRefName" args)
-                   (cons 0 (json-serialize mock-pr-view :false-object :json-false :null-object nil)))
+                   (funcall on-success
+                            (json-serialize mock-pr-view :false-object :json-false :null-object nil)))
                   ((member "--log-failed" args)
-                   (cons 0 mock-log))
-                  (t (cons 1 "unexpected call"))))))
+                   (funcall on-success mock-log))
+                  (t (funcall on-error "unexpected call" 1))))))
       (let* ((res (magit-dash-mcp-call-tool
                    "magit_dash_pr_ci_failures"
                    (list :repo "owner/repo" :number 50 :tail_lines 50)))
@@ -426,8 +460,9 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
   (let ((res (magit-dash-mcp-call-tool "magit_dash_pr_ci_failures" (list :number 10))))
     (should (plist-get res :error)))
   ;; Network failure
-  (cl-letf (((symbol-function 'magit-dash-gh--call-process)
-             (lambda (_args _dir) (cons 1 "gh pr view not found"))))
+  (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+             (lambda (_args _dir _on-success on-error &optional _attempt _cancelled-p _handle)
+               (funcall on-error "gh pr view not found" 1))))
     (let ((res (magit-dash-mcp-call-tool "magit_dash_pr_ci_failures"
                                          (list :repo "owner/repo" :number 10))))
       (should (plist-get res :error)))))
@@ -554,7 +589,8 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
       (magit-dash-mcp-test--git repo "worktree" "add" "-q" "-b" "fix-typo" user-wt)
       (magit-dash-mcp-test--git repo "worktree" "add" "-q" "-b" "unrelated" other-wt)
       (make-directory plain-dir t)
-      (cl-letf (((symbol-function 'magit-dash-pr--fetch-repo-prs)
+      (magit-dash-mcp-test--with-inline-bg
+        (cl-letf (((symbol-function 'magit-dash-pr--fetch-repo-prs)
                  (lambda (_slug state &optional _dir)
                    (if (equal state "open")
                        (list (car prs))
@@ -639,7 +675,7 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
                       (list :repo repo :pr_number 99))))
             (should (= 1 (plist-get res :created)))
             (should (= 0 (plist-get res :existing)))
-            (should (equal '(99) created))))))))
+            (should (equal '(99) created)))))))))
 
 (ert-deftest magit-dash-mcp/list-and-clean-scan-parity ()
   "MCP list and cleanup scan agree on PR matching, missing PRs, and dirty flags."
@@ -669,7 +705,8 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
       (let ((store-dir (make-temp-file "md-mcp-clean-store-" t)))
         (unwind-protect
             (let ((magit-dash-worktree-clean-plan-directory store-dir))
-              (cl-letf (((symbol-function 'magit-dash-pr--fetch-repo-prs)
+              (magit-dash-mcp-test--with-inline-bg
+                (cl-letf (((symbol-function 'magit-dash-pr--fetch-repo-prs)
                          (lambda (_slug _state &optional _dir) prs))
                         ((symbol-function 'magit-dash-mcp--resolve-repo-slug)
                          (lambda (&rest _) "owner/repo"))
@@ -747,7 +784,7 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
                                              (magit-dash-pr--path-equal-p
                                               (plist-get (hitl-plan-step-target s) :worktree)
                                               wt-closed))
-                                           steps)))))))))
+                                           steps))))))))))
           (delete-directory store-dir t))))))
 
 (ert-deftest magit-dash-mcp/list-without-pr-fetch ()
@@ -773,3 +810,64 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
           (should (eq :null (plist-get item :pr_number)))
           (should (eq :null (plist-get item :pr_state)))
           (should (eq t (plist-get item :dirty))))))))
+
+(ert-deftest magit-dash-mcp/async-handlers-do-not-block ()
+  "Async MCP handlers return immediately while underlying work is pending."
+  (let* ((svc (mcpkit-get-service 'magit-dash))
+         (tools (mcpkit-service-tools svc)))
+    ;; 1. magit_dash_pr_threads
+    (let (pending-ok res)
+      (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+                 (lambda (_args _dir on-success &optional _on-error _a _c _h)
+                   (setq pending-ok on-success))))
+        (funcall (mcpkit-tool-handler (gethash "magit_dash_pr_threads" tools))
+                 '(:repo "owner/repo" :number 1)
+                 (lambda (e r) (setq res (list e r))))
+        (should pending-ok)
+        (should-not res)
+        (funcall pending-ok "{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{\"nodes\":[]}}}}}")
+        (should (equal '(nil (:repo "owner/repo" :number 1 :untrusted t :count 0 :threads []))
+                       res))))
+    ;; 2. magit_dash_pr_ci_failures
+    (let (pending-ok res)
+      (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+                 (lambda (_args _dir on-success &optional _on-error _a _c _h)
+                   (setq pending-ok on-success))))
+        (funcall (mcpkit-tool-handler (gethash "magit_dash_pr_ci_failures" tools))
+                 '(:repo "owner/repo" :number 2)
+                 (lambda (e r) (setq res (list e r))))
+        (should pending-ok)
+        (should-not res)
+        (funcall pending-ok "{\"statusCheckRollup\":[],\"headRefName\":\"b\"}")
+        (should (equal '(nil (:repo "owner/repo" :number 2 :untrusted t :run_id :null :failing_checks [] :log_tail "" :log_lines 0))
+                       res))))
+    ;; 3. magit_dash_pr_status
+    (let (pending-ok res)
+      (cl-letf (((symbol-function 'magit-dash-pr-status-collect-all-async)
+                 (lambda (on-success &optional _on-error _dir _on-partial _on-progress)
+                   (setq pending-ok on-success))))
+        (funcall (mcpkit-tool-handler (gethash "magit_dash_pr_status" tools))
+                 nil
+                 (lambda (e r) (setq res (list e r))))
+        (should pending-ok)
+        (should-not res)
+        (funcall pending-ok nil)
+        (should (null (car res)))
+        (should (= 0 (plist-get (cadr res) :count)))))
+    ;; 4. manage_worktrees dispatches through background runner
+    (let ((tmp-repo (make-temp-file "md-mcp-bg-" t))
+          pending-done res)
+      (unwind-protect
+          (cl-letf (((symbol-function 'magit-dash-collect-run-background)
+                     (lambda (fn _args feat on-done _on-err)
+                       (should (eq fn #'magit-dash-mcp--worker-manage-worktrees))
+                       (should (eq feat 'magit-dash-mcp))
+                       (setq pending-done on-done))))
+            (funcall (mcpkit-tool-handler (gethash "manage_worktrees" tools))
+                     (list :repo tmp-repo :action "list")
+                     (lambda (e r) (setq res (list e r))))
+            (should pending-done)
+            (should-not res)
+            (funcall pending-done '(:action "list" :worktrees []))
+            (should (equal '(nil (:action "list" :worktrees [])) res)))
+        (delete-directory tmp-repo t)))))

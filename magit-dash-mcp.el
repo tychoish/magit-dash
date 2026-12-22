@@ -10,18 +10,25 @@
 
 ;;; Commentary:
 
-;; Provides `mcpkit' tools for higher-level `magit-dash' PR, worktree,
-;; and branch pruning operations:
+;; Provides asynchronous, non-blocking `mcpkit' tools for higher-level
+;; `magit-dash' PR, worktree, and branch pruning operations:
 ;;   - `manage_worktrees'
 ;;   - `create_worktree_for_pr'
 ;;   - `clean_merged_worktrees'
 ;;   - `prune_branches'
 ;;   - `magit_dash_pr_status'
+;;   - `magit_dash_pr_threads'
+;;   - `magit_dash_pr_ci_failures'
 ;;   - `chain_plan' and `chain_resume' (PR chain merge plans, see `magit-dash-chain')
 ;;   - `stack_show' and `stack_sync' (local branch stacks, see `magit-dash-stack')
 ;;   - `branch_update', `branch_resolve' and `branch_verify' (bring one topic
 ;;     worktree up to date with its base, see `magit-dash-update')
-
+;;
+;; All tools register with `:async t'.  GitHub read queries use
+;; `magit-dash-gh--run-process' directly; git/gh CLI operations run off the
+;; main Emacs via `magit-dash-collect-run-background' (worker sprite when
+;; configured, otherwise a detached `emacs --batch -Q' child process).
+;;
 ;; `manage_worktrees' actions: list, create, delete, move, review.
 ;; Worktrees follow the `.wt' convention: `<repo>/.wt/<name>' (see
 ;; `magit-dash-pr-worktree-path-format'); PR worktrees are `.wt/pr-<n>'.
@@ -42,13 +49,23 @@
 (require 'magit-dash-chain)
 (require 'magit-dash-stack)
 (require 'magit-dash-update)
+(require 'magit-dash-collect)
 
 (declare-function magit-dash-repo-name "magit-dash")
 (declare-function magit-dash-repo-path "magit-dash")
 (declare-function magit-dash-repo-repo "magit-dash")
 (declare-function magit-dash-repo-worktree "magit-dash")
 (declare-function magit-dash-pr--discover-worktrees "magit-dash-pr")
+(declare-function magit-dash-pr-fetch-threads-graphql-async "magit-dash-pr")
+(declare-function magit-dash-gh-ci-pr-failures-async "magit-dash-gh-ci")
+(declare-function magit-dash-pr-status-collect-all-async "magit-dash-pr-status")
+(declare-function magit-dash-pr-status-collect-scope-async "magit-dash-pr-status")
+(declare-function magit-dash-chain-plan-data "magit-dash-chain")
+(declare-function magit-dash-chain-plan-from-data "magit-dash-chain")
+(declare-function magit-dash-chain-resume-json "magit-dash-chain")
 (defvar magit-dash-repo-list)
+(defvar magit-dash-pr-status-author)
+(defvar magit-dash-chain-verify-command)
 
 ;;;; Service definition
 
@@ -64,29 +81,51 @@
   (interactive)
   (mcpkit-start-service 'magit-dash :on-collision 'namespace))
 
-(defun magit-dash-mcp-call-tool (tool-name &optional args)
-  "Invoke registered tool TOOL-NAME synchronously with ARGS plist."
+(defun magit-dash-mcp-call-tool (tool-name &optional args timeout)
+  "Invoke registered tool TOOL-NAME with ARGS plist and wait for its result.
+TIMEOUT defaults to 30 seconds for asynchronous tools."
   (let* ((svc (mcpkit-get-service 'magit-dash))
          (tools (and svc (mcpkit-service-tools svc)))
          (tool (and tools (gethash tool-name tools))))
     (unless tool
       (error "Unknown magit-dash-mcp tool: %s" tool-name))
-    (let (result err-msg)
+    (let ((called nil)
+          (result nil)
+          (err-msg nil)
+          (deadline (+ (float-time) (or timeout 30))))
       (funcall (mcpkit-tool-handler tool)
                args
                (lambda (err res)
+                 (setq called t)
                  (if err
                      (setq err-msg err)
                    (setq result res))))
+      (while (and (not called) (< (float-time) deadline))
+        (accept-process-output nil 0.01))
+      (unless called
+        (error "Tool %s timed out after %ss" tool-name (or timeout 30)))
       (when err-msg
         (error "%s" err-msg))
       result)))
 
-;;;; Repository and PR resolution helpers
+;;;; Repository, PR, and background execution helpers
 
-(defun magit-dash-mcp--resolve-repo-dir (repo)
-  "Resolve REPO to an absolute path.
-REPO is a local path, an `owner/name' slug, or a registered repo name."
+(defun magit-dash-mcp--run-background (fn args on-done done)
+  "Run named worker FN with readable ARGS off the main Emacs.
+Calls ON-DONE with the worker result on success, or invokes DONE with
+an error string on failure."
+  (magit-dash-collect-run-background
+   fn args 'magit-dash-mcp
+   (lambda (res)
+     (condition-case err
+         (funcall on-done res)
+       (error (funcall done (error-message-string err) nil))))
+   (lambda (msg)
+     (funcall done msg nil))))
+
+(defun magit-dash-mcp--resolve-repo-dir-local (repo)
+  "Resolve REPO to a local directory using only in-memory state.
+Does not invoke `git' or `gh'; may return a linked worktree path."
   (unless (and (stringp repo) (not (string-empty-p (string-trim repo))))
     (error "Repository argument `repo' is required"))
   (let* ((trimmed (string-trim repo))
@@ -106,28 +145,111 @@ REPO is a local path, an `owner/name' slug, or a registered repo name."
            (t nil))))
     (unless (and local-dir (file-directory-p local-dir))
       (error "Cannot resolve local repository directory for %s" repo))
+    (expand-file-name local-dir)))
+
+(defun magit-dash-mcp--resolve-repo-slug-local (repo repo-dir)
+  "Resolve GitHub `owner/name' slug from REPO or REPO-DIR in memory only.
+Returns nil when `git' would be needed to inspect the remote."
+  (let ((trimmed (and (stringp repo) (string-trim repo))))
+    (cond
+     ((and trimmed
+           (string-match-p "\\`[^/]+/[^/]+\\'" trimmed)
+           (not (file-directory-p (expand-file-name trimmed))))
+      trimmed)
+     ((and repo-dir (boundp 'magit-dash-repo-list))
+      (when-let* ((target (directory-file-name (expand-file-name repo-dir)))
+                  (r (seq-find (lambda (it)
+                                 (and (not (magit-dash-repo-worktree it))
+                                      (equal (directory-file-name
+                                              (expand-file-name (magit-dash-repo-path it)))
+                                             target)))
+                               magit-dash-repo-list)))
+        (or (magit-dash-repo-repo r)
+            (when (and (stringp (magit-dash-repo-name r))
+                       (string-match-p "/" (magit-dash-repo-name r)))
+              (magit-dash-repo-name r))))))))
+
+(defun magit-dash-mcp--resolve-repo-dir (repo)
+  "Resolve REPO to an absolute main repository directory.
+REPO is a local path, an `owner/name' slug, or a registered repo name."
+  (let ((local-dir (magit-dash-mcp--resolve-repo-dir-local repo)))
     (if (fboundp 'magit-dash-worktree-main-dir)
         (magit-dash-worktree-main-dir local-dir)
-      (expand-file-name local-dir))))
+      local-dir)))
 
 (defun magit-dash-mcp--resolve-repo-slug (repo repo-dir)
   "Resolve GitHub `owner/name' slug from REPO or REPO-DIR."
-  (if (and (stringp repo)
-           (string-match-p "\\`[^/]+/[^/]+\\'" (string-trim repo))
-           (not (file-directory-p (expand-file-name repo))))
-      (string-trim repo)
-    (let ((default-directory repo-dir))
-      (or (let ((info (ignore-errors (magit-dash-gh--repo-info))))
+  (or (magit-dash-mcp--resolve-repo-slug-local repo repo-dir)
+      (when repo-dir
+        (let ((default-directory repo-dir))
+          (let ((info (ignore-errors (magit-dash-gh--repo-info))))
             (when (and (plist-get info :owner) (plist-get info :repo))
-              (format "%s/%s" (plist-get info :owner) (plist-get info :repo))))
-          (when-let* ((r (seq-find (lambda (it)
-                                     (and (not (magit-dash-repo-worktree it))
-                                          (equal (directory-file-name (expand-file-name (magit-dash-repo-path it)))
-                                                 (directory-file-name (expand-file-name repo-dir)))))
-                                   (and (boundp 'magit-dash-repo-list) magit-dash-repo-list))))
-            (or (magit-dash-repo-repo r)
-                (when (string-match-p "/" (magit-dash-repo-name r))
-                  (magit-dash-repo-name r))))))))
+              (format "%s/%s" (plist-get info :owner) (plist-get info :repo))))))))
+
+(defun magit-dash-mcp--worker-resolve-slug (repo repo-dir)
+  "Worker: resolve (MAIN-DIR . SLUG) for REPO and REPO-DIR."
+  (let* ((main-dir (when repo-dir (magit-dash-mcp--resolve-repo-dir repo-dir)))
+         (slug (magit-dash-mcp--resolve-repo-slug repo main-dir)))
+    (cons main-dir slug)))
+
+(defun magit-dash-mcp--with-repo-slug-async (repo on-ready on-error &optional require-dir)
+  "Resolve REPO to (REPO-DIR . SLUG) without blocking the main thread.
+Uses in-memory state first; only falls back to background `git' resolution
+when the slug cannot be determined from REPO or `magit-dash-repo-list'.
+Calls ON-READY with (REPO-DIR . SLUG) or ON-ERROR with a message."
+  (condition-case err
+      (let* ((repo-dir (if require-dir
+                           (magit-dash-mcp--resolve-repo-dir-local repo)
+                         (ignore-errors (magit-dash-mcp--resolve-repo-dir-local repo))))
+             (slug (magit-dash-mcp--resolve-repo-slug-local repo repo-dir)))
+        (cond
+         (slug
+          (funcall on-ready (cons repo-dir slug)))
+         (repo-dir
+          (magit-dash-collect-run-background
+           #'magit-dash-mcp--worker-resolve-slug
+           (list repo repo-dir)
+           'magit-dash-mcp
+           (lambda (pair)
+             (if (or (cdr pair) (not require-dir))
+                 (funcall on-ready pair)
+               (funcall on-error (format "Cannot resolve repository slug for %s" repo))))
+           on-error))
+         (t
+          (funcall on-error (format "Cannot resolve repository slug for %s" repo)))))
+    (error (funcall on-error (error-message-string err)))))
+
+(defun magit-dash-mcp--pr-context-async (repo number on-ready on-error)
+  "Validate REPO and PR NUMBER asynchronously; call ON-READY with (DIR . SLUG)."
+  (cond
+   ((not (and repo (stringp repo) (not (string-empty-p (string-trim repo)))))
+    (funcall on-error "Repository argument `repo' is required"))
+   ((not (and (numberp number) (> number 0)))
+    (funcall on-error "PR `number' must be a positive integer"))
+   (t
+    (magit-dash-mcp--with-repo-slug-async
+     repo
+     (lambda (pair)
+       (if (cdr pair)
+           (funcall on-ready pair)
+         (funcall on-error (format "Cannot resolve repository slug for %s" repo))))
+     on-error))))
+
+(defun magit-dash-mcp--repo-dispatch-spec (repo)
+  "Validate REPO and return readable plist (:repo-dir DIR :slug SLUG)."
+  (let* ((repo-dir (magit-dash-mcp--resolve-repo-dir-local repo))
+         (slug (magit-dash-mcp--resolve-repo-slug-local repo repo-dir)))
+    (list :repo-dir repo-dir :slug slug)))
+
+(defun magit-dash-mcp--worker-canonical-repo (spec)
+  "Return (REPO-DIR . SLUG) from dispatch plist SPEC inside a worker."
+  (let* ((raw-dir (plist-get spec :repo-dir))
+         (repo-dir (magit-dash-mcp--resolve-repo-dir raw-dir))
+         (slug (or (plist-get spec :slug)
+                   (magit-dash-mcp--resolve-repo-slug raw-dir repo-dir)
+                   (plist-get spec :repo)
+                   repo-dir)))
+    (cons repo-dir slug)))
 
 ;;;; Tool 1: manage_worktrees
 
@@ -145,40 +267,10 @@ or \"pr-42\" map to the configured layout (`<root>/.wt/<name>')."
     (or (magit-dash-pr--path-equal-p path repo-dir)
         (and main (magit-dash-pr--path-equal-p path main)))))
 
-(mcpkit-register-tool "manage_worktrees" 'magit-dash
-  :description "List, create, delete, move, or review git worktrees for a repository.
-Worktrees live under `<repo>/.wt/<name>' by convention (PR worktrees are
-`.wt/pr-<n>').  create: new branch (required `branch'; `worktree_path'
-defaults to .wt/<branch without prefix/>, `base_ref' to the default
-branch).  delete: `worktree_path' may be a short name like \"pr-42\".
-move: `worktree_path' (existing) to `new_path', `new_name' (.wt/<name>)
-or `pr_number' (.wt/pr-<n>)."
-  :input-schema
-  '(:type "object"
-    :properties (:repo (:type "string"
-                        :description "Local repository path, owner/repo slug, or registered repo name.")
-                 :action (:type "string"
-                          :enum ["list" "create" "delete" "move" "review"]
-                          :description "Worktree action: list (default), create, delete, move, or review.")
-                 :branch (:type "string"
-                          :description "Branch name (required for action=create).")
-                 :worktree_path (:type "string"
-                                 :description "Worktree path or short name under .wt (optional for create; required for delete and move).")
-                 :new_path (:type "string"
-                            :description "Destination path for action=move.")
-                 :new_name (:type "string"
-                            :description "Destination short name for action=move (becomes <root>/.wt/<name>).")
-                 :pr_number (:type "integer"
-                             :description "For action=move, move to <root>/.wt/pr-<n>.")
-                 :base_ref (:type "string"
-                            :description "Base ref when creating a new branch worktree (optional).")
-                 :with_prs (:type "boolean"
-                            :description "For action=list: look up PR number/state through GitHub (default true).  False skips the network round trip and leaves the PR fields null."))
-    :required ["repo"])
-  (let* ((repo (plist-get args :repo))
-         (action (or (plist-get args :action) "list"))
-         (repo-dir (magit-dash-mcp--resolve-repo-dir repo))
-         (repo-slug (or (magit-dash-mcp--resolve-repo-slug repo repo-dir) repo)))
+(defun magit-dash-mcp--worker-manage-worktrees (args)
+  "Worker implementing `manage_worktrees' with ARGS plist."
+  (pcase-let* ((`(,repo-dir . ,repo-slug) (magit-dash-mcp--worker-canonical-repo args))
+               (action (or (plist-get args :action) "list")))
     (pcase action
       ("list"
        (let* ((with-prs (or (not (plist-member args :with_prs))
@@ -283,30 +375,55 @@ or `pr_number' (.wt/pr-<n>)."
       (_
        (error "Unsupported manage_worktrees action: %s" action)))))
 
-;;;; Tool 2: create_worktree_for_pr
-
-(mcpkit-register-tool "create_worktree_for_pr" 'magit-dash
-  :description "Create git worktree(s) for a specific PR, a list of PRs, or all open PRs in a repository."
+(mcpkit-register-tool "manage_worktrees" 'magit-dash
+  :description "List, create, delete, move, or review git worktrees for a repository.
+Worktrees live under `<repo>/.wt/<name>' by convention (PR worktrees are
+`.wt/pr-<n>').  create: new branch (required `branch'; `worktree_path'
+defaults to .wt/<branch without prefix/>, `base_ref' to the default
+branch).  delete: `worktree_path' may be a short name like \"pr-42\".
+move: `worktree_path' (existing) to `new_path', `new_name' (.wt/<name>)
+or `pr_number' (.wt/pr-<n>)."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
                         :description "Local repository path, owner/repo slug, or registered repo name.")
+                 :action (:type "string"
+                          :enum ["list" "create" "delete" "move" "review"]
+                          :description "Worktree action: list (default), create, delete, move, or review.")
+                 :branch (:type "string"
+                          :description "Branch name (required for action=create).")
+                 :worktree_path (:type "string"
+                                 :description "Worktree path or short name under .wt (optional for create; required for delete and move).")
+                 :new_path (:type "string"
+                            :description "Destination path for action=move.")
+                 :new_name (:type "string"
+                            :description "Destination short name for action=move (becomes <root>/.wt/<name>).")
                  :pr_number (:type "integer"
-                             :description "Single pull request number to create a worktree for.")
-                 :pr_numbers (:type "array"
-                              :items (:type "integer")
-                              :description "Multiple pull request numbers to create worktrees for.")
-                 :all_open (:type "boolean"
-                            :description "When true (or when no PR numbers are given), create worktrees for all open PRs."))
+                             :description "For action=move, move to <root>/.wt/pr-<n>.")
+                 :base_ref (:type "string"
+                            :description "Base ref when creating a new branch worktree (optional).")
+                 :with_prs (:type "boolean"
+                            :description "For action=list: look up PR number/state through GitHub (default true).  False skips the network round trip and leaves the PR fields null."))
     :required ["repo"])
   (let* ((repo (plist-get args :repo))
-         (repo-dir (magit-dash-mcp--resolve-repo-dir repo))
-         (repo-slug (or (magit-dash-mcp--resolve-repo-slug repo repo-dir) repo))
-         (pr-number (plist-get args :pr_number))
-         (pr-numbers (append (when pr-number (list pr-number))
-                             (seq-into (plist-get args :pr_numbers) 'list)))
-         (all-open (or (eq (plist-get args :all_open) t)
-                       (null pr-numbers))))
+         (spec (append args (magit-dash-mcp--repo-dispatch-spec repo))))
+    (magit-dash-mcp--run-background
+     #'magit-dash-mcp--worker-manage-worktrees
+     (list spec)
+     (lambda (res) (funcall done nil res))
+     done)))
+
+;;;; Tool 2: create_worktree_for_pr
+
+(defun magit-dash-mcp--worker-create-worktree-for-pr (args)
+  "Worker implementing `create_worktree_for_pr' with ARGS plist."
+  (pcase-let* ((`(,repo-dir . ,repo-slug) (magit-dash-mcp--worker-canonical-repo args))
+               (pr-number (plist-get args :pr_number))
+               (pr-numbers (append (when pr-number (list pr-number))
+                                   (seq-into (plist-get args :pr_numbers) 'list)))
+               (all-open (or (eq (plist-get args :all_open) t)
+                             (null pr-numbers))))
     (if (not all-open)
         (let ((created-paths nil)
               (failed 0))
@@ -384,22 +501,35 @@ or `pr_number' (.wt/pr-<n>)."
               :failed failed
               :worktrees (vconcat (nreverse worktree-results)))))))
 
-;;;; Tool 3: clean_merged_worktrees
-
-(mcpkit-register-tool "clean_merged_worktrees" 'magit-dash
-  :description "Clean up local git worktrees whose associated pull requests have been merged or closed."
+(mcpkit-register-tool "create_worktree_for_pr" 'magit-dash
+  :description "Create git worktree(s) for a specific PR, a list of PRs, or all open PRs in a repository."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
                         :description "Local repository path, owner/repo slug, or registered repo name.")
+                 :pr_number (:type "integer"
+                             :description "Single pull request number to create a worktree for.")
                  :pr_numbers (:type "array"
                               :items (:type "integer")
-                              :description "Optional specific PR numbers to clean worktrees for."))
+                              :description "Multiple pull request numbers to create worktrees for.")
+                 :all_open (:type "boolean"
+                            :description "When true (or when no PR numbers are given), create worktrees for all open PRs."))
     :required ["repo"])
   (let* ((repo (plist-get args :repo))
-         (repo-dir (magit-dash-mcp--resolve-repo-dir repo))
-         (repo-slug (or (magit-dash-mcp--resolve-repo-slug repo repo-dir) repo))
-         (pr-numbers (seq-into (plist-get args :pr_numbers) 'list)))
+         (spec (append args (magit-dash-mcp--repo-dispatch-spec repo))))
+    (magit-dash-mcp--run-background
+     #'magit-dash-mcp--worker-create-worktree-for-pr
+     (list spec)
+     (lambda (res) (funcall done nil res))
+     done)))
+
+;;;; Tool 3: clean_merged_worktrees
+
+(defun magit-dash-mcp--worker-clean-merged-worktrees (args)
+  "Worker implementing `clean_merged_worktrees' with ARGS plist."
+  (pcase-let* ((`(,repo-dir . ,repo-slug) (magit-dash-mcp--worker-canonical-repo args))
+               (pr-numbers (seq-into (plist-get args :pr_numbers) 'list)))
     (if pr-numbers
         (let ((deleted 0)
               (skipped 0))
@@ -420,10 +550,55 @@ or `pr_number' (.wt/pr-<n>)."
               :deleted (or (plist-get res :deleted) 0)
               :skipped (or (plist-get res :skipped) 0))))))
 
+(mcpkit-register-tool "clean_merged_worktrees" 'magit-dash
+  :description "Clean up local git worktrees whose associated pull requests have been merged or closed."
+  :async t
+  :input-schema
+  '(:type "object"
+    :properties (:repo (:type "string"
+                        :description "Local repository path, owner/repo slug, or registered repo name.")
+                 :pr_numbers (:type "array"
+                              :items (:type "integer")
+                              :description "Optional specific PR numbers to clean worktrees for."))
+    :required ["repo"])
+  (let* ((repo (plist-get args :repo))
+         (spec (append args (magit-dash-mcp--repo-dispatch-spec repo))))
+    (magit-dash-mcp--run-background
+     #'magit-dash-mcp--worker-clean-merged-worktrees
+     (list spec)
+     (lambda (res) (funcall done nil res))
+     done)))
+
 ;;;; Tool 4: prune_branches
+
+(defun magit-dash-mcp--worker-prune-branches (args)
+  "Worker implementing `prune_branches' with ARGS plist."
+  (pcase-let* ((`(,repo-dir . ,_repo-slug) (magit-dash-mcp--worker-canonical-repo args))
+               (dry-run (eq (plist-get args :dry_run) t))
+               (clean-wts (if (plist-member args :clean_worktrees_first)
+                              (not (memq (plist-get args :clean_worktrees_first)
+                                         '(nil :false :json-false)))
+                            t))
+               (wt-res (when (and clean-wts (not dry-run))
+                         (magit-dash-pr-clean-merged-worktrees repo-dir nil)))
+               (default-directory repo-dir)
+               (def-branch (ignore-errors (magit-dash-gh--default-branch)))
+               (candidates (magit-dash-gh--prune-scan))
+               (branch-names (seq-map #'car candidates))
+               (del-res (when (and branch-names (not dry-run))
+                          (magit-dash-gh--prune-delete-branches branch-names repo-dir nil))))
+    (list :repo_dir repo-dir
+          :default_branch (or def-branch "main")
+          :dry_run (if dry-run t :false)
+          :candidate_branches (vconcat branch-names)
+          :deleted_count (if dry-run 0 (or (plist-get del-res :deleted) 0))
+          :skipped_count (if dry-run 0 (or (plist-get del-res :skipped) 0))
+          :skipped_details (vconcat (and (not dry-run) (plist-get del-res :details)))
+          :worktrees_cleaned (if wt-res (or (plist-get wt-res :deleted) 0) 0))))
 
 (mcpkit-register-tool "prune_branches" 'magit-dash
   :description "Scan and prune local branches whose PRs are merged/closed or merged into the default branch, optionally cleaning merged worktrees first."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -434,27 +609,12 @@ or `pr_number' (.wt/pr-<n>)."
                                          :description "When true (default), clean merged worktrees before pruning branches."))
     :required ["repo"])
   (let* ((repo (plist-get args :repo))
-         (repo-dir (magit-dash-mcp--resolve-repo-dir repo))
-         (dry-run (eq (plist-get args :dry_run) t))
-         (clean-wts (if (plist-member args :clean_worktrees_first)
-                        (not (memq (plist-get args :clean_worktrees_first) '(nil :false :json-false)))
-                      t))
-         (wt-res (when (and clean-wts (not dry-run))
-                   (magit-dash-pr-clean-merged-worktrees repo-dir nil)))
-         (default-directory repo-dir)
-         (def-branch (ignore-errors (magit-dash-gh--default-branch)))
-         (candidates (magit-dash-gh--prune-scan))
-         (branch-names (seq-map #'car candidates))
-         (del-res (when (and branch-names (not dry-run))
-                    (magit-dash-gh--prune-delete-branches branch-names repo-dir nil))))
-    (list :repo_dir repo-dir
-          :default_branch (or def-branch "main")
-          :dry_run (if dry-run t :false)
-          :candidate_branches (vconcat branch-names)
-          :deleted_count (if dry-run 0 (or (plist-get del-res :deleted) 0))
-          :skipped_count (if dry-run 0 (or (plist-get del-res :skipped) 0))
-          :skipped_details (vconcat (and (not dry-run) (plist-get del-res :details)))
-          :worktrees_cleaned (if wt-res (or (plist-get wt-res :deleted) 0) 0))))
+         (spec (append args (magit-dash-mcp--repo-dispatch-spec repo))))
+    (magit-dash-mcp--run-background
+     #'magit-dash-mcp--worker-prune-branches
+     (list spec)
+     (lambda (res) (funcall done nil res))
+     done)))
 
 ;;;; Tool 5: magit_dash_pr_status
 
@@ -501,6 +661,7 @@ or `pr_number' (.wt/pr-<n>)."
 
 (mcpkit-register-tool "magit_dash_pr_status" 'magit-dash
   :description "Return the author's open PRs classified into next-step buckets, with tracking deltas since the previous call. Without `repo', covers all repositories. Returns data only; writes no files. Read-only by default: the tracking cache is advanced (consuming deltas) only when `commit' is true."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -509,43 +670,47 @@ or `pr_number' (.wt/pr-<n>)."
                          :description "When true, record this snapshot so the next call reports deltas against it. Default false: inspection does not mutate tracking state."))
     :required [])
   (let* ((repo (plist-get args :repo))
+         (commit (eq (plist-get args :commit) t))
          (all (or (null repo) (and (stringp repo) (string-empty-p (string-trim repo)))))
-         (repo-dir (and (not all) (magit-dash-mcp--resolve-repo-dir repo)))
-         (repo-slug (and (not all)
-                         (or (magit-dash-mcp--resolve-repo-slug repo repo-dir) repo)))
-         (prs (if all
-                  (magit-dash-pr-status-collect-all)
-                (magit-dash-pr-status-collect repo-slug repo-dir)))
-         (tracked (mapcar #'magit-dash-pr-attach-tracking prs)))
-    (when (eq (plist-get args :commit) t)
-      (magit-dash-pr-commit-tracking prs))
-    (list :repo (or repo-slug :null)
-          :count (length tracked)
-          :fingerprint (magit-dash-pr-tracking-fingerprint prs)
-          :prs (vconcat (mapcar #'magit-dash-mcp--pr-json tracked)))))
-
-(defun magit-dash-mcp--pr-context (repo number)
-  "Validate REPO and PR NUMBER; return (REPO-DIR . SLUG).
-REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
-  (unless (and repo (stringp repo) (not (string-empty-p (string-trim repo))))
-    (error "Repository argument `repo' is required"))
-  (unless (and (numberp number) (> number 0))
-    (error "PR `number' must be a positive integer"))
-  (let* ((repo-dir (ignore-errors (magit-dash-mcp--resolve-repo-dir repo)))
-         (slug (or (ignore-errors (magit-dash-mcp--resolve-repo-slug repo repo-dir))
-                   (if (string-match-p "\\`[^/]+/[^/]+\\'" (string-trim repo))
-                       (string-trim repo)
-                     (error "Cannot resolve repository slug for %s" repo)))))
-    (cons repo-dir slug)))
-
-(defmacro magit-dash-mcp--guard (&rest body)
-  "Execute BODY, catching errors and returning (:error MESSAGE) plist."
-  `(condition-case err
-       (progn ,@body)
-     (error (list :error (error-message-string err)))))
+         (finish (lambda (repo-slug prs)
+                   (condition-case err
+                       (let* ((norm (if repo-slug
+                                        (seq-map (lambda (pr)
+                                                   (if (plist-get pr :repo)
+                                                       pr
+                                                     (plist-put (copy-sequence pr) :repo repo-slug)))
+                                                 prs)
+                                      prs))
+                              (tracked (mapcar #'magit-dash-pr-attach-tracking norm)))
+                         (when commit
+                           (magit-dash-pr-commit-tracking norm))
+                         (funcall done nil
+                                  (list :repo (or repo-slug :null)
+                                        :count (length tracked)
+                                        :fingerprint (magit-dash-pr-tracking-fingerprint norm)
+                                        :prs (vconcat (mapcar #'magit-dash-mcp--pr-json tracked)))))
+                     (error (funcall done (error-message-string err) nil)))))
+         (on-err (lambda (msg) (funcall done msg nil))))
+    (if all
+        (magit-dash-pr-status-collect-all-async
+         (lambda (prs) (funcall finish nil prs))
+         on-err)
+      (magit-dash-mcp--with-repo-slug-async
+       repo
+       (lambda (pair)
+         (let ((repo-dir (car pair))
+               (repo-slug (or (cdr pair) repo)))
+           (magit-dash-pr-status-collect-scope-async
+            (list :type 'repo :value repo-slug :author magit-dash-pr-status-author)
+            (lambda (prs) (funcall finish repo-slug prs))
+            on-err
+            repo-dir)))
+       on-err
+       t))))
 
 (mcpkit-register-tool "magit_dash_pr_threads" 'magit-dash
   :description "Fetch unresolved review threads for a pull request (author, path, body, outdated status). Text returned from GitHub is marked untrusted. Thread count is capped at `limit' (max 50, default 20) and comment text is bounded."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -557,23 +722,32 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
                 :max_chars (:type "integer"
                             :description "Maximum characters per comment body (default 1000)."))
     :required ["repo" "number"])
-  (magit-dash-mcp--guard
-    (let* ((repo (plist-get args :repo))
-           (number (plist-get args :number))
-           (ctx (magit-dash-mcp--pr-context repo number))
-           (repo-dir (car ctx))
-           (slug (cdr ctx))
-           (limit (plist-get args :limit))
-           (max-chars (plist-get args :max_chars))
-           (threads (magit-dash-pr-fetch-threads-graphql slug number limit max-chars repo-dir)))
-      (list :repo slug
-            :number number
-            :untrusted t
-            :count (length threads)
-            :threads (vconcat threads)))))
+  (let ((repo (plist-get args :repo))
+        (number (plist-get args :number))
+        (limit (plist-get args :limit))
+        (max-chars (plist-get args :max_chars))
+        (fail (lambda (msg) (funcall done nil (list :error msg)))))
+    (magit-dash-mcp--pr-context-async
+     repo number
+     (lambda (ctx)
+       (let ((repo-dir (car ctx))
+             (slug (cdr ctx)))
+         (magit-dash-pr-fetch-threads-graphql-async
+          slug number
+          (lambda (threads)
+            (funcall done nil
+                     (list :repo slug
+                           :number number
+                           :untrusted t
+                           :count (length threads)
+                           :threads (vconcat threads))))
+          fail
+          limit max-chars repo-dir)))
+     fail)))
 
 (mcpkit-register-tool "magit_dash_pr_ci_failures" 'magit-dash
   :description "Fetch failing checks and a bounded failed-step log tail for a pull request. Text returned from GitHub is marked untrusted. Log tail is capped at `tail_lines' (max 200, default 100)."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -583,19 +757,33 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
                 :tail_lines (:type "integer"
                              :description "Maximum lines of failed log tail (default 100, max 200)."))
     :required ["repo" "number"])
-  (magit-dash-mcp--guard
-    (let* ((repo (plist-get args :repo))
-           (number (plist-get args :number))
-           (ctx (magit-dash-mcp--pr-context repo number))
-           (repo-dir (car ctx))
-           (slug (cdr ctx))
-           (tail-lines (plist-get args :tail_lines)))
-      (magit-dash-gh-ci-pr-failures slug number tail-lines repo-dir))))
+  (let ((repo (plist-get args :repo))
+        (number (plist-get args :number))
+        (tail-lines (plist-get args :tail_lines))
+        (fail (lambda (msg) (funcall done nil (list :error msg)))))
+    (magit-dash-mcp--pr-context-async
+     repo number
+     (lambda (ctx)
+       (magit-dash-gh-ci-pr-failures-async
+        (cdr ctx) number
+        (lambda (res) (funcall done nil res))
+        fail
+        tail-lines (car ctx)))
+     fail)))
 
 ;;;; Tools 6-7: chain_plan, chain_resume
 
+(defun magit-dash-mcp--worker-chain-plan-data (spec)
+  "Worker: discover, validate, and render a PR chain without creating a plan."
+  (pcase-let* ((`(,repo-dir . ,slug) (magit-dash-mcp--worker-canonical-repo spec))
+               (base (plist-get spec :base)))
+    (magit-dash-chain-plan-data
+     repo-dir slug (plist-get spec :root)
+     (and (stringp base) (not (string-empty-p base)) base))))
+
 (mcpkit-register-tool "chain_plan" 'magit-dash
   :description "Discover and validate a chain or tree of dependent PRs (PR base -> head edges) under a root PR or branch, render it, and create a hitl-plan (domain magit-dash-chain) that merges parent/base branches into each child with --no-ff merge commits in topological order. Never rebases. Nothing is executed and nothing is pushed by default; with push=true the plan adds opt-in push steps at the end after all merges complete, with batch=true the merge phase uses one batch-update step, and with land=true the plan contains push/merge-PR steps (both need plan approval). No plan is created when validation fails. Execute with hitl plan_execute (needs approval) and poll hitl plan_status (summary mode)."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -612,24 +800,27 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
                         :description "Use a single batch-update step for the merge phase (default false)."))
     :required ["repo" "root"])
   (let* ((repo (plist-get args :repo))
-         (repo-dir (magit-dash-mcp--resolve-repo-dir repo))
-         (slug (magit-dash-mcp--resolve-repo-slug repo repo-dir))
-         (base (plist-get args :base)))
-    (magit-dash-chain-plan-json repo-dir slug (plist-get args :root)
-                                (and (stringp base) (not (string-empty-p base)) base)
-                                (eq (plist-get args :land) t)
-                                'mcp
-                                (eq (plist-get args :push) t)
-                                (eq (plist-get args :batch) t))))
+         (spec (append args (magit-dash-mcp--repo-dispatch-spec repo)))
+         (land (eq (plist-get args :land) t))
+         (push-p (eq (plist-get args :push) t))
+         (batch (eq (plist-get args :batch) t)))
+    (magit-dash-mcp--run-background
+     #'magit-dash-mcp--worker-chain-plan-data
+     (list spec)
+     (lambda (data)
+       (funcall done nil
+                (magit-dash-chain-plan-from-data data land 'mcp push-p batch)))
+     done)))
 
 (mcpkit-register-tool "chain_resume" 'magit-dash
-  :description "Resume a chain plan after a halt (typically a merge conflict): retries failed/blocked steps, finishing an in-progress merge once its conflicts are resolved, then continues with the remaining steps asynchronously and returns status running immediately. Prefer hitl plan_execute to drive execution and hitl plan_status (summary mode) to monitor."
+  :description "Resume a chain plan after a halt (typically a merge conflict): retries failed/blocked steps, finishing an in-progress merge once its conflicts are resolved, then continues with the remaining steps asynchronously and returns status running immediately. Prefer hitl plan_execute to drive execution and hitl plan_status (summary mode) to monitor. Refuses to run when async execution is unavailable instead of blocking."
+  :async t
   :task-support 'optional
   :input-schema
   '(:type "object"
     :properties (:plan_id (:type "string" :description "Chain plan id."))
     :required ["plan_id"])
-  (magit-dash-chain-resume-json (plist-get args :plan_id)))
+  (funcall done nil (magit-dash-chain-resume-json (plist-get args :plan_id))))
 
 ;;;; Tools 8-9: stack_show, stack_sync
 
@@ -691,8 +882,44 @@ commit count and drift; the base line is shown once."
           :lines_added (apply #'+ (mapcar (lambda (c) (or (plist-get c :added) 0)) commits))
           :lines_removed (apply #'+ (mapcar (lambda (c) (or (plist-get c :removed) 0)) commits)))))
 
+(defun magit-dash-mcp--worker-stack-show (spec)
+  "Worker implementing `stack_show' with dispatch plist SPEC."
+  (pcase-let* ((`(,repo-dir . ,_slug) (magit-dash-mcp--worker-canonical-repo spec))
+               (prefix (plist-get spec :prefix))
+               (base (let ((b (plist-get spec :base)))
+                       (and (stringp b) (not (string-empty-p b)) b)))
+               (stack (magit-dash-mcp--stack-discover repo-dir prefix base)))
+    (list :base (plist-get stack :base)
+          :prefix prefix
+          :nodes (vconcat (mapcar #'magit-dash-mcp--stack-node-json (plist-get stack :nodes)))
+          :problems (vconcat (plist-get stack :problems))
+          :tree (magit-dash-mcp--stack-tree stack)
+          :dot (magit-dash-stack-dot stack)
+          :mermaid (magit-dash-stack-mermaid stack))))
+
+(defun magit-dash-mcp--worker-stack-sync-data (spec)
+  "Worker discovering and validating a branch stack without creating a plan."
+  (pcase-let* ((`(,repo-dir . ,_slug) (magit-dash-mcp--worker-canonical-repo spec))
+               (prefix (plist-get spec :prefix))
+               (base (let ((b (plist-get spec :base)))
+                       (and (stringp b) (not (string-empty-p b)) b)))
+               (root (let ((r (plist-get spec :root)))
+                       (and (stringp r) (not (string-empty-p r)) r)))
+               (stack (magit-dash-mcp--stack-discover repo-dir prefix base))
+               (chain (and (cdr (plist-get stack :nodes))
+                           (magit-dash-chain-validate (magit-dash-stack-to-chain stack root))))
+               (errors (if chain
+                           (plist-get chain :errors)
+                         (list "Nothing to sync: the stack has fewer than two branches"))))
+    (list :chain chain
+          :errors errors
+          :warnings (and chain (plist-get chain :warnings))
+          :problems (plist-get stack :problems)
+          :tree (magit-dash-mcp--stack-tree stack))))
+
 (mcpkit-register-tool "stack_show" 'magit-dash
   :description "Show a stack of dependent local branches matching a glob prefix (for example \"feature/*\"): each branch's parent, worktree, drift (commits of its parent it lacks), commit counts and line totals, plus an ASCII tree and dot and mermaid graphs. Read-only: writes no files and no git config."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -702,18 +929,19 @@ commit count and drift; the base line is shown once."
                 :base (:type "string"
                        :description "Optional base branch (default main or master; origin/main equals main)."))
     :required ["repo" "prefix"])
-  (cl-destructuring-bind (repo-dir prefix base) (magit-dash-mcp--stack-args args)
-    (let ((stack (magit-dash-mcp--stack-discover repo-dir prefix base)))
-      (list :base (plist-get stack :base)
-            :prefix prefix
-            :nodes (vconcat (mapcar #'magit-dash-mcp--stack-node-json (plist-get stack :nodes)))
-            :problems (vconcat (plist-get stack :problems))
-            :tree (magit-dash-mcp--stack-tree stack)
-            :dot (magit-dash-stack-dot stack)
-            :mermaid (magit-dash-stack-mermaid stack)))))
+  (let ((prefix (plist-get args :prefix)))
+    (unless (and (stringp prefix) (not (string-empty-p (string-trim prefix))))
+      (error "Argument `prefix' is required"))
+    (let ((spec (append args (magit-dash-mcp--repo-dispatch-spec (plist-get args :repo)))))
+      (magit-dash-mcp--run-background
+       #'magit-dash-mcp--worker-stack-show
+       (list spec)
+       (lambda (res) (funcall done nil res))
+       done))))
 
 (mcpkit-register-tool "stack_sync" 'magit-dash
   :description "Create a chain plan (domain magit-dash-chain, origin mcp) that merges each parent branch of a local branch stack forward into its children with --no-ff merge commits. Nothing is executed and nothing is pushed by default (with push=true, opt-in push steps run at the end after all merges complete) or rebased; the plan needs user approval, then run it with hitl plan_execute and resume after a conflict with chain_resume. Returns the plan id and record file. No plan is created when validation fails."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -727,50 +955,70 @@ commit count and drift; the base line is shown once."
                 :push (:type "boolean"
                        :description "Opt-in: push merged branches at the end after all merges complete (default false)."))
     :required ["repo" "prefix"])
-  (cl-destructuring-bind (repo-dir prefix base) (magit-dash-mcp--stack-args args)
-    (let* ((root (plist-get args :root))
-           (root (and (stringp root) (not (string-empty-p root)) root))
-           (stack (magit-dash-mcp--stack-discover repo-dir prefix base))
-           (chain (and (cdr (plist-get stack :nodes))
-                       (magit-dash-chain-validate (magit-dash-stack-to-chain stack root))))
-           (errors (if chain
-                       (plist-get chain :errors)
-                     (list "Nothing to sync: the stack has fewer than two branches")))
-           (plan (and (null errors)
-                      (magit-dash-chain-create-plan
-                       chain :origin 'mcp :push (eq (plist-get args :push) t)))))
-      (list :valid (if errors :false t)
-            :errors (vconcat errors)
-            :warnings (vconcat (and chain (plist-get chain :warnings)))
-            :problems (vconcat (plist-get stack :problems))
-            :tree (magit-dash-mcp--stack-tree stack)
-            :plan_id (if plan (hitl-plan-id plan) :null)
-            :record_file (if plan (magit-dash-chain-record-file plan) :null)
-            :steps (if plan
-                       (vconcat (mapcar (lambda (s) (magit-dash-chain--step-label (hitl-plan-step-target s)))
-                                        (hitl-plan-steps plan)))
-                     [])))))
+  (let ((prefix (plist-get args :prefix))
+        (push-p (eq (plist-get args :push) t)))
+    (unless (and (stringp prefix) (not (string-empty-p (string-trim prefix))))
+      (error "Argument `prefix' is required"))
+    (let ((spec (append args (magit-dash-mcp--repo-dispatch-spec (plist-get args :repo)))))
+      (magit-dash-mcp--run-background
+       #'magit-dash-mcp--worker-stack-sync-data
+       (list spec)
+       (lambda (data)
+         (let* ((errors (plist-get data :errors))
+                (chain (plist-get data :chain))
+                (plan (and (null errors)
+                           (magit-dash-chain-create-plan
+                            chain :origin 'mcp :push push-p))))
+           (funcall done nil
+                    (list :valid (if errors :false t)
+                          :errors (vconcat errors)
+                          :warnings (vconcat (plist-get data :warnings))
+                          :problems (vconcat (plist-get data :problems))
+                          :tree (plist-get data :tree)
+                          :plan_id (if plan (hitl-plan-id plan) :null)
+                          :record_file (if plan (magit-dash-chain-record-file plan) :null)
+                          :steps (if plan
+                                     (vconcat (mapcar (lambda (s)
+                                                        (magit-dash-chain--step-label
+                                                         (hitl-plan-step-target s)))
+                                                      (hitl-plan-steps plan)))
+                                   [])))))
+       done))))
 
 ;;;; Tools 10-12: branch_update, branch_resolve, branch_verify
+
+(defun magit-dash-mcp--worktree-dir-local (args &optional key)
+  "Validate worktree args in memory and return a readable dispatch plist."
+  (let ((wt (plist-get args (or key :worktree)))
+        (repo (plist-get args :repo)))
+    (unless (and (stringp wt) (not (string-empty-p (string-trim wt))))
+      (error "Argument `%s' is required" (substring (symbol-name (or key :worktree)) 1)))
+    (if (or (file-name-absolute-p wt) (string-prefix-p "~" wt))
+        (let ((dir (expand-file-name wt)))
+          (unless (file-directory-p dir)
+            (error "Worktree does not exist: %s" dir))
+          (list :wt wt :repo-dir nil))
+      (unless (and (stringp repo) (not (string-empty-p (string-trim repo))))
+        (error "A short worktree name needs `repo'"))
+      (list :wt wt :repo-dir (magit-dash-mcp--resolve-repo-dir-local repo)))))
+
+(defun magit-dash-mcp--worktree-dir-from-spec (spec)
+  "Resolve worktree dispatch plist SPEC to an absolute existing directory."
+  (let* ((wt (plist-get spec :wt))
+         (raw-repo (plist-get spec :repo-dir))
+         (dir (if (or (file-name-absolute-p wt) (string-prefix-p "~" wt))
+                  (expand-file-name wt)
+                (magit-dash-mcp--resolve-worktree-path
+                 (magit-dash-mcp--resolve-repo-dir raw-repo) wt))))
+    (unless (file-directory-p dir)
+      (error "Worktree does not exist: %s" dir))
+    dir))
 
 (defun magit-dash-mcp--worktree-dir (args &optional key)
   "Return the absolute worktree directory named by ARGS under KEY.
 KEY defaults to :worktree.  An absolute (or ~) path is used as is; a short
 name such as \"pr-42\" needs `repo' and maps to `<root>/.wt/<name>'."
-  (let ((wt (plist-get args (or key :worktree)))
-        (repo (plist-get args :repo)))
-    (unless (and (stringp wt) (not (string-empty-p (string-trim wt))))
-      (error "Argument `%s' is required" (substring (symbol-name (or key :worktree)) 1)))
-    (let ((dir (if (or (file-name-absolute-p wt) (string-prefix-p "~" wt))
-                   (expand-file-name wt)
-                 (progn
-                   (unless (and (stringp repo) (not (string-empty-p (string-trim repo))))
-                     (error "A short worktree name needs `repo'"))
-                   (magit-dash-mcp--resolve-worktree-path
-                    (magit-dash-mcp--resolve-repo-dir repo) wt)))))
-      (unless (file-directory-p dir)
-        (error "Worktree does not exist: %s" dir))
-      dir)))
+  (magit-dash-mcp--worktree-dir-from-spec (magit-dash-mcp--worktree-dir-local args key)))
 
 (defun magit-dash-mcp--update-json (res)
   "Return the `branch_update' result plist RES as JSON-ready data."
@@ -801,8 +1049,23 @@ name such as \"pr-42\" needs `repo' and maps to `<root>/.wt/<name>'."
                                        (t (or v :null)))))))
       out)))
 
+(defun magit-dash-mcp--worker-branch-update (spec)
+  "Worker implementing `branch_update' with dispatch plist SPEC."
+  (let* ((magit-dash-worktree-unattended t)
+         (wt-specs (plist-get spec :wt-specs))
+         (many (plist-get spec :many))
+         (dirs (mapcar #'magit-dash-mcp--worktree-dir-from-spec wt-specs))
+         (opts (plist-get spec :opts)))
+    (if many
+        (list :worktrees
+              (vconcat (mapcar #'magit-dash-mcp--update-json
+                               (apply #'magit-dash-update-branches dirs opts))))
+      (let ((res (apply #'magit-dash-update-branch (car dirs) opts)))
+        (magit-dash-mcp--update-json (append (list :worktree (car dirs)) res))))))
+
 (mcpkit-register-tool "branch_update" 'magit-dash
   :description "Merge origin/<base> into a topic worktree in one call (never rebases, never pushes): fetches only the base branch, merges with --no-ff, and returns outcome merged | up-to-date | resumed | conflict. On conflict the worktree is left in its merge state and the conflicted files come back with kind, hunk count and (include_hunks) the ours/theirs text, ready for branch_resolve. Calling again after resolving finishes the merge. merge=false only reports ahead/behind. abort=true aborts the merge in progress (refusing when resolved or staged changes exist unless stash=true or force=true). Pass `worktrees' to update several worktrees with one fetch per repository. Refuses detached HEAD, main/master and tracked changes. Push by hand only when the user asks."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:worktree (:type "string"
@@ -828,12 +1091,13 @@ name such as \"pr-42\" needs `repo' and maps to `<root>/.wt/<name>'."
                  :max_chars (:type "integer"
                              :description "Total hunk text returned (default 6000); later hunks are marked truncated."))
     :required [])
-  (let* ((magit-dash-worktree-unattended t)
-         (many (plist-get args :worktrees))
-         (dirs (if many
-                   (mapcar (lambda (w) (magit-dash-mcp--worktree-dir (list :worktree w :repo (plist-get args :repo))))
-                           (seq-into many 'list))
-                 (list (magit-dash-mcp--worktree-dir args))))
+  (let* ((many (plist-get args :worktrees))
+         (wt-specs (if many
+                       (mapcar (lambda (w)
+                                 (magit-dash-mcp--worktree-dir-local
+                                  (list :worktree w :repo (plist-get args :repo))))
+                               (seq-into many 'list))
+                     (list (magit-dash-mcp--worktree-dir-local args))))
          (flag (lambda (key default)
                  (if (plist-member args key)
                      (not (memq (plist-get args key) '(nil :false :json-false)))
@@ -847,15 +1111,29 @@ name such as \"pr-42\" needs `repo' and maps to `<root>/.wt/<name>'."
                      :force (funcall flag :force nil)
                      :include-hunks (funcall flag :include_hunks t)
                      :max-chars (plist-get args :max_chars))))
-    (if many
-        (list :worktrees
-              (vconcat (mapcar #'magit-dash-mcp--update-json
-                               (apply #'magit-dash-update-branches dirs opts))))
-      (let ((res (apply #'magit-dash-update-branch (car dirs) opts)))
-        (magit-dash-mcp--update-json (append (list :worktree (car dirs)) res))))))
+    (magit-dash-mcp--run-background
+     #'magit-dash-mcp--worker-branch-update
+     (list (list :wt-specs wt-specs :many (and many t) :opts opts))
+     (lambda (res) (funcall done nil res))
+     done)))
+
+(defun magit-dash-mcp--worker-branch-resolve (spec)
+  "Worker implementing `branch_resolve' with dispatch plist SPEC."
+  (let* ((dir (magit-dash-mcp--worktree-dir-from-spec (plist-get spec :wt-spec)))
+         (specs (plist-get spec :specs))
+         (stage (plist-get spec :stage))
+         (res (magit-dash-update-resolve dir specs stage)))
+    (list :worktree dir
+          :files (vconcat (mapcar (lambda (r)
+                                    (if (plist-get r :error)
+                                        r
+                                      (plist-put (copy-sequence r) :staged
+                                                 (if (plist-get r :staged) t :false))))
+                                  res)))))
 
 (mcpkit-register-tool "branch_resolve" 'magit-dash
   :description "Resolve conflict hunks of a worktree mid-merge in one call, for many files at once. Each file takes ours, theirs, both, both_theirs_first, base (diff3) or text (with `text'), for every hunk or per hunk by index (from branch_update). Only files git lists as unmerged are touched; edits are byte-exact (CRLF safe). Fully resolved files are staged in a single git add unless stage=false. Hunks you do not choose stay in place. Finish with branch_verify (commit=true)."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:worktree (:type "string"
@@ -879,7 +1157,7 @@ name such as \"pr-42\" needs `repo' and maps to `<root>/.wt/<name>'."
                                  :required ["file"]))
                  :stage (:type "boolean" :description "Stage fully resolved files (default true)."))
     :required ["worktree" "files"])
-  (let* ((dir (magit-dash-mcp--worktree-dir args))
+  (let* ((wt-spec (magit-dash-mcp--worktree-dir-local args))
          (specs (mapcar
                  (lambda (f)
                    (list :file (plist-get f :file)
@@ -892,18 +1170,35 @@ name such as \"pr-42\" needs `repo' and maps to `<root>/.wt/<name>'."
                  (seq-into (plist-get args :files) 'list)))
          (stage (if (plist-member args :stage)
                     (not (memq (plist-get args :stage) '(nil :false :json-false)))
-                  t))
-         (res (magit-dash-update-resolve dir specs stage)))
+                  t)))
+    (magit-dash-mcp--run-background
+     #'magit-dash-mcp--worker-branch-resolve
+     (list (list :wt-spec wt-spec :specs specs :stage stage))
+     (lambda (res) (funcall done nil res))
+     done)))
+
+(defun magit-dash-mcp--worker-branch-verify (spec)
+  "Worker implementing `branch_verify' with dispatch plist SPEC."
+  (let* ((dir (magit-dash-mcp--worktree-dir-from-spec (plist-get spec :wt-spec)))
+         (magit-dash-chain-verify-command (plist-get spec :verify-command))
+         (res (magit-dash-update-verify
+               dir
+               :tests (plist-get spec :tests)
+               :commit (plist-get spec :commit)
+               :message (plist-get spec :message)
+               :base (plist-get spec :base))))
     (list :worktree dir
-          :files (vconcat (mapcar (lambda (r)
-                                    (if (plist-get r :error)
-                                        r
-                                      (plist-put (copy-sequence r) :staged
-                                                 (if (plist-get r :staged) t :false))))
-                                  res)))))
+          :ok (if (plist-get res :ok) t :false)
+          :failures (vconcat (plist-get res :failures))
+          :markers (vconcat (plist-get res :markers))
+          :needs_review (vconcat (plist-get res :needs_review))
+          :packages (vconcat (plist-get res :packages))
+          :committed (if (plist-get res :committed) t :false)
+          :sha (or (plist-get res :sha) :null))))
 
 (mcpkit-register-tool "branch_verify" 'magit-dash
   :description "Verify a worktree after a merge and optionally commit, in one call: fails on leftover conflict markers, then for Go modules vets only the packages the base changed (plus gofmt -l on changed files; tests=true also runs go test), then runs magit-dash-chain-verify-command when configured. With commit=true and no failures it stages tracked changes and commits: the merge in progress with git's own message, or tracked changes with `message'. Returns ok, failures, markers, needs_review (unmerged paths without markers, e.g. modify/delete: confirm before trusting the commit), packages and the new sha. Never pushes."
+  :async t
   :input-schema
   '(:type "object"
     :properties (:worktree (:type "string"
@@ -914,19 +1209,18 @@ name such as \"pr-42\" needs `repo' and maps to `<root>/.wt/<name>'."
                  :message (:type "string" :description "Commit message when there is no merge in progress.")
                  :base (:type "string" :description "Base branch, only for the fallback diff range."))
     :required ["worktree"])
-  (let* ((dir (magit-dash-mcp--worktree-dir args))
-         (flag (lambda (key) (eq (plist-get args key) t)))
-         (res (magit-dash-update-verify
-               dir :tests (funcall flag :tests) :commit (funcall flag :commit)
-               :message (plist-get args :message) :base (plist-get args :base))))
-    (list :worktree dir
-          :ok (if (plist-get res :ok) t :false)
-          :failures (vconcat (plist-get res :failures))
-          :markers (vconcat (plist-get res :markers))
-          :needs_review (vconcat (plist-get res :needs_review))
-          :packages (vconcat (plist-get res :packages))
-          :committed (if (plist-get res :committed) t :false)
-          :sha (or (plist-get res :sha) :null))))
+  (let* ((wt-spec (magit-dash-mcp--worktree-dir-local args))
+         (spec (list :wt-spec wt-spec
+                     :tests (eq (plist-get args :tests) t)
+                     :commit (eq (plist-get args :commit) t)
+                     :message (plist-get args :message)
+                     :base (plist-get args :base)
+                     :verify-command (bound-and-true-p magit-dash-chain-verify-command))))
+    (magit-dash-mcp--run-background
+     #'magit-dash-mcp--worker-branch-verify
+     (list spec)
+     (lambda (res) (funcall done nil res))
+     done)))
 
 ;;;###autoload
 (defun magit-dash-mcp-provider ()

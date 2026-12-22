@@ -1727,27 +1727,44 @@ push-only plan without `update' steps, return the `push' branches."
                                  steps))))
     (seq-remove (lambda (b) (member b landed)) branches)))
 
+(defun magit-dash-chain--check-unchanged-payload (plan)
+  "Return readable plist describing PLAN for background unchanged check."
+  (let ((meta (magit-dash-chain--meta plan)))
+    (list :plan-id (hitl-plan-id plan)
+          :slug (plist-get (plist-get meta :chain-data) :slug)
+          :repo-dir (plist-get meta :repo-dir)
+          :root (plist-get meta :root)
+          :base (plist-get meta :base)
+          :planned (magit-dash-chain--planned-branches plan))))
+
+(defun magit-dash-chain--check-unchanged-data (data)
+  "Signal a `user-error' when the chain described by DATA changed.
+DATA is the readable plist from `magit-dash-chain--check-unchanged-payload'.
+Safe to run in a worker sprite or detached child Emacs."
+  (let ((slug (plist-get data :slug))
+        (repo (plist-get data :repo-dir))
+        (planned (plist-get data :planned)))
+    (when slug
+      (let ((fresh (mapcar (lambda (n) (plist-get n :branch))
+                           (plist-get (magit-dash-chain-discover
+                                       repo (plist-get data :root) (plist-get data :base)
+                                       (magit-dash-chain--fetch-prs slug repo))
+                                      :nodes))))
+        (unless (equal fresh planned)
+          (user-error "Chain changed since plan %s was made (planned: %s; now: %s); regenerate the plan"
+                      (plist-get data :plan-id)
+                      (if planned (string-join planned ", ") "nothing")
+                      (if fresh (string-join fresh ", ") "nothing"))))
+      t)))
+
 (defun magit-dash-chain--check-unchanged (plan)
   "Signal a `user-error' when PLAN's chain no longer matches its steps.
 Rediscover the chain from the PR data and compare its branches, in
 order, with PLAN's update steps.  A plan without a repository slug
 \(one built from a branch stack rather than from PRs) has nothing to
 rediscover from and is not checked."
-  (let* ((meta (magit-dash-chain--meta plan))
-         (slug (plist-get (plist-get meta :chain-data) :slug))
-         (repo (plist-get meta :repo-dir)))
-    (when slug
-      (let* ((fresh (mapcar (lambda (n) (plist-get n :branch))
-                            (plist-get (magit-dash-chain-discover
-                                        repo (plist-get meta :root) (plist-get meta :base)
-                                        (magit-dash-chain--fetch-prs slug repo))
-                                       :nodes)))
-             (planned (magit-dash-chain--planned-branches plan)))
-        (unless (equal fresh planned)
-          (user-error "Chain changed since plan %s was made (planned: %s; now: %s); regenerate the plan"
-                      (hitl-plan-id plan)
-                      (if planned (string-join planned ", ") "nothing")
-                      (if fresh (string-join fresh ", ") "nothing")))))))
+  (magit-dash-chain--check-unchanged-data
+   (magit-dash-chain--check-unchanged-payload plan)))
 
 (defun magit-dash-chain--start-resume (plan)
   "Reset failed steps of PLAN and start execution."
@@ -1787,8 +1804,8 @@ plan marked `running'."
           (setf (hitl-plan-status plan) 'running)
           (hitl-plan-save plan)
           (magit-dash-collect-run-background
-           (lambda (p) (magit-dash-chain--check-unchanged p) t)
-           (list plan)
+           #'magit-dash-chain--check-unchanged-data
+           (list (magit-dash-chain--check-unchanged-payload plan))
            'magit-dash-chain
            (lambda (_res)
              (magit-dash-chain--start-resume plan))
@@ -2076,28 +2093,38 @@ opens the push plan in the hitl review buffer for explicit confirmation."
               :finished (or (plist-get res :finished) :null))))
     (hitl-plan-steps plan))))
 
-(defun magit-dash-chain-plan-json (repo-dir slug root &optional base land origin push batch)
-  "Discover, validate and render the chain under ROOT; create the plan.
-Return a JSON-ready plist with the rendered tree.  No plan is created
-when validation finds errors.  REPO-DIR and SLUG name the repository.
-With LAND non-nil, add land steps; with PUSH non-nil, add opt-in push
-steps after all merges complete.  With BATCH non-nil, emit a single
-`batch-update' step for the merge phase."
+(defun magit-dash-chain-plan-data (repo-dir slug root &optional base)
+  "Discover, validate and render the chain under ROOT without creating a plan.
+Returns a readable plist with `:chain', `:errors', `:warnings', `:base',
+`:root', `:tree', and `:org'.  Safe to run in a worker sprite or detached
+child Emacs."
   (let* ((prs (magit-dash-chain--fetch-prs slug repo-dir))
          (chain (magit-dash-chain-validate
                  (plist-put (magit-dash-chain-discover repo-dir root base prs)
-                            :slug slug)))
-         (errors (plist-get chain :errors))
+                            :slug slug))))
+    (list :chain chain
+          :errors (plist-get chain :errors)
+          :warnings (plist-get chain :warnings)
+          :base (plist-get chain :base)
+          :root (plist-get chain :root)
+          :tree (magit-dash-chain-render-ascii chain)
+          :org (magit-dash-chain-render-org chain))))
+
+(defun magit-dash-chain-plan-from-data (data &optional land origin push batch)
+  "Create the chain plan (when valid) from DATA and return a JSON-ready plist.
+DATA is returned by `magit-dash-chain-plan-data'."
+  (let* ((chain (plist-get data :chain))
+         (errors (plist-get data :errors))
          (plan (and (null errors)
                     (magit-dash-chain-create-plan
                      chain :land land :push push :origin origin :batch batch))))
     (list :valid (if errors :false t)
           :errors (vconcat errors)
-          :warnings (vconcat (plist-get chain :warnings))
-          :base (plist-get chain :base)
-          :root (plist-get chain :root)
-          :tree (magit-dash-chain-render-ascii chain)
-          :org (magit-dash-chain-render-org chain)
+          :warnings (vconcat (plist-get data :warnings))
+          :base (plist-get data :base)
+          :root (plist-get data :root)
+          :tree (plist-get data :tree)
+          :org (plist-get data :org)
           :plan_id (if plan (hitl-plan-id plan) :null)
           :record_file (if plan (magit-dash-chain-record-file plan) :null)
           :steps (if plan
@@ -2105,18 +2132,38 @@ steps after all merges complete.  With BATCH non-nil, emit a single
                                       (hitl-plan-steps plan)))
                    []))))
 
+(defun magit-dash-chain-plan-json (repo-dir slug root &optional base land origin push batch)
+  "Discover, validate and render the chain under ROOT; create the plan.
+Return a JSON-ready plist with the rendered tree.  No plan is created
+when validation finds errors.  REPO-DIR and SLUG name the repository.
+With LAND non-nil, add land steps; with PUSH non-nil, add opt-in push
+steps after all merges complete.  With BATCH non-nil, emit a single
+`batch-update' step for the merge phase."
+  (magit-dash-chain-plan-from-data
+   (magit-dash-chain-plan-data repo-dir slug root base)
+   land origin push batch))
+
 (defun magit-dash-chain-resume-json (plan-id)
   "Resume chain plan PLAN-ID non-blockingly and return a JSON-ready plist.
 Subject to approval gating; returns `:status' \"running\" immediately
-when asynchronous execution is enabled."
+when asynchronous execution is enabled.  Signals `user-error' instead
+of silently falling back to synchronous execution on the main thread."
   (let ((plan (magit-dash-chain--plan plan-id)))
-    (if (not (hitl-plan-approved-p plan))
-        (list :status "awaiting_user_confirmation" :plan_id (hitl-plan-id plan))
+    (cond
+     ((not (hitl-plan-approved-p plan))
+      (list :status "awaiting_user_confirmation" :plan_id (hitl-plan-id plan)))
+     ((not (and (hitl-plan-async-plan-p plan)
+                magit-dash-chain-run-in-background
+                (not magit-dash-chain--inline)))
+      (user-error
+       "Cannot resume chain plan %s asynchronously (requires an async plan and `magit-dash-chain-run-in-background')"
+       (hitl-plan-id plan)))
+     (t
       (magit-dash-chain-resume plan t)
       (list :plan_id (hitl-plan-id plan)
             :status (symbol-name (hitl-plan-status plan))
             :steps (magit-dash-chain--results-json plan)
-            :record_file (magit-dash-chain-record-file plan)))))
+            :record_file (magit-dash-chain-record-file plan))))))
 
 (provide 'magit-dash-chain)
 

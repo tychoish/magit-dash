@@ -707,6 +707,54 @@ Returns the tail of the log up to TAIL-LINES (capped at 200)."
         (magit-dash-gh-ci-tail-log output tail-lines)
       "")))
 
+(defun magit-dash-gh-ci-fetch-run-log-async (slug run-id tail-lines dir on-done)
+  "Fetch failed-step log tail for RUN-ID in SLUG asynchronously.
+Calls ON-DONE with the bounded log tail string (or \"\" on failure)."
+  (magit-dash-gh--run-process
+   (list "run" "view" (format "%s" run-id)
+         "--repo" slug
+         "--log-failed")
+   (or dir default-directory)
+   (lambda (output)
+     (funcall on-done (magit-dash-gh-ci-tail-log output tail-lines)))
+   (lambda (_output _code)
+     (funcall on-done ""))))
+
+(defun magit-dash-gh-ci--parse-pr-failures-rollup (pr-json)
+  "Parse PR-JSON alist into (FAILING-CHECKS RUN-ID HEAD-REF)."
+  (let ((rollup (map-elt pr-json 'statusCheckRollup))
+        (head-ref (map-elt pr-json 'headRefName))
+        (failing-checks nil)
+        (run-id nil))
+    (when (and rollup (not (eq rollup :null)) (listp rollup))
+      (dolist (item rollup)
+        (when (and item (not (eq item :null)) (or (listp item) (hash-table-p item)))
+          (let* ((conclusion (or (map-elt item 'conclusion) (map-elt item 'state) ""))
+                 (name (or (map-elt item 'name) (map-elt item 'context) "unknown"))
+                 (url (or (map-elt item 'detailsUrl) (map-elt item 'targetUrl) "")))
+            (when (member (upcase (format "%s" conclusion))
+                          '("FAILURE" "TIMED_OUT" "STARTUP_FAILURE" "ACTION_REQUIRED"))
+              (push (list :name name
+                          :conclusion (downcase (format "%s" conclusion))
+                          :url url)
+                    failing-checks)
+              (when (and (null run-id) (string-match "actions/runs/\\([0-9]+\\)" url))
+                (setq run-id (string-to-number (match-string 1 url)))))))))
+    (list (nreverse failing-checks) run-id head-ref)))
+
+(defun magit-dash-gh-ci--format-pr-failures (slug number failing-checks run-id log-tail)
+  "Return the structured CI failures plist for PR NUMBER in SLUG."
+  (let ((lines (if (and log-tail (not (string-empty-p log-tail)))
+                   (length (split-string log-tail "\n"))
+                 0)))
+    (list :repo slug
+          :number number
+          :untrusted t
+          :run_id (or run-id :null)
+          :failing_checks (vconcat failing-checks)
+          :log_tail log-tail
+          :log_lines lines)))
+
 (defun magit-dash-gh-ci-pr-failures (slug number &optional tail-lines dir)
   "Fetch failing checks and failed-step log tail for PR NUMBER in SLUG.
 Returns a plist with :repo :number :untrusted :failing_checks :run_id
@@ -723,56 +771,92 @@ Returns a plist with :repo :number :untrusted :failing_checks :run_id
                     (condition-case err
                         (json-parse-string output :array-type 'list :object-type 'alist)
                       (error (error "Failed to parse PR view response: %s"
-                                    (error-message-string err))))))
-         (rollup (map-elt pr-json 'statusCheckRollup))
-         (head-ref (map-elt pr-json 'headRefName))
-         (failing-checks nil)
-         (run-id nil))
-    (when (and rollup (not (eq rollup :null)) (listp rollup))
-      (dolist (item rollup)
-        (when (and item (not (eq item :null)) (or (listp item) (hash-table-p item)))
-          (let* ((conclusion (or (map-elt item 'conclusion) (map-elt item 'state) ""))
-                 (name (or (map-elt item 'name) (map-elt item 'context) "unknown"))
-                 (url (or (map-elt item 'detailsUrl) (map-elt item 'targetUrl) "")))
-            (when (member (upcase (format "%s" conclusion))
-                          '("FAILURE" "TIMED_OUT" "STARTUP_FAILURE" "ACTION_REQUIRED"))
-              (push (list :name name
-                          :conclusion (downcase (format "%s" conclusion))
-                          :url url)
-                    failing-checks)
-              (when (and (null run-id) (string-match "actions/runs/\\([0-9]+\\)" url))
-                (setq run-id (string-to-number (match-string 1 url)))))))))
-    (setq failing-checks (nreverse failing-checks))
-    (when (and (null run-id) head-ref failing-checks)
-      (ignore-errors
-        (pcase-let* ((`(,code . ,output)
-                      (magit-dash-gh--call-process
-                       (list "run" "list"
-                             "--repo" slug
-                             "--branch" head-ref
-                             "--limit" "5"
-                             "--json" "databaseId,conclusion")
-                       (or dir default-directory))))
-          (when (eq code 0)
-            (let ((runs (json-parse-string output :array-type 'list :object-type 'alist)))
-              (when-let* ((failed (seq-find (lambda (r)
-                                              (member (map-elt r 'conclusion)
-                                                      '("failure" "timed_out" "startup_failure")))
-                                            runs)))
-                (setq run-id (map-elt failed 'databaseId))))))))
-    (let* ((log-tail (if run-id
-                         (magit-dash-gh-ci-fetch-run-log slug run-id cap-lines dir)
-                       ""))
-           (lines (if (and log-tail (not (string-empty-p log-tail)))
-                      (length (split-string log-tail "\n"))
-                    0)))
-      (list :repo slug
-            :number number
-            :untrusted t
-            :run_id (or run-id :null)
-            :failing_checks (vconcat failing-checks)
-            :log_tail log-tail
-            :log_lines lines))))
+                                    (error-message-string err)))))))
+    (pcase-let ((`(,failing-checks ,run-id ,head-ref)
+                 (magit-dash-gh-ci--parse-pr-failures-rollup pr-json)))
+      (when (and (null run-id) head-ref failing-checks)
+        (ignore-errors
+          (pcase-let* ((`(,code . ,output)
+                        (magit-dash-gh--call-process
+                         (list "run" "list"
+                               "--repo" slug
+                               "--branch" head-ref
+                               "--limit" "5"
+                               "--json" "databaseId,conclusion")
+                         (or dir default-directory))))
+            (when (eq code 0)
+              (let ((runs (json-parse-string output :array-type 'list :object-type 'alist)))
+                (when-let* ((failed (seq-find (lambda (r)
+                                                (member (map-elt r 'conclusion)
+                                                        '("failure" "timed_out" "startup_failure")))
+                                              runs)))
+                  (setq run-id (map-elt failed 'databaseId))))))))
+      (let ((log-tail (if run-id
+                          (magit-dash-gh-ci-fetch-run-log slug run-id cap-lines dir)
+                        "")))
+        (magit-dash-gh-ci--format-pr-failures
+         slug number failing-checks run-id log-tail)))))
+
+(defun magit-dash-gh-ci-pr-failures-async (slug number on-success on-error &optional tail-lines dir)
+  "Fetch failing checks and log tail for PR NUMBER in SLUG asynchronously.
+Uses `magit-dash-gh--run-process'.  Calls ON-SUCCESS with the result plist
+or ON-ERROR with an error message string."
+  (let* ((cap-lines (min (or tail-lines 100) 200))
+         (work-dir (or dir default-directory))
+         (finish-with-run
+          (lambda (failing-checks run-id)
+            (if run-id
+                (magit-dash-gh-ci-fetch-run-log-async
+                 slug run-id cap-lines work-dir
+                 (lambda (log-tail)
+                   (funcall on-success
+                            (magit-dash-gh-ci--format-pr-failures
+                             slug number failing-checks run-id log-tail))))
+              (funcall on-success
+                       (magit-dash-gh-ci--format-pr-failures
+                        slug number failing-checks nil ""))))))
+    (magit-dash-gh--run-process
+     (list "pr" "view" (format "%d" number)
+           "--repo" slug
+           "--json" "statusCheckRollup,headRefName")
+     work-dir
+     (lambda (output)
+       (condition-case parse-err
+           (let ((pr-json (json-parse-string output :array-type 'list :object-type 'alist)))
+             (pcase-let ((`(,failing-checks ,run-id ,head-ref)
+                          (magit-dash-gh-ci--parse-pr-failures-rollup pr-json)))
+               (if (and (null run-id) head-ref failing-checks)
+                   (magit-dash-gh--run-process
+                    (list "run" "list"
+                          "--repo" slug
+                          "--branch" head-ref
+                          "--limit" "5"
+                          "--json" "databaseId,conclusion")
+                    work-dir
+                    (lambda (runs-out)
+                      (let ((found-id
+                             (ignore-errors
+                               (let ((runs (json-parse-string runs-out
+                                                              :array-type 'list
+                                                              :object-type 'alist)))
+                                 (when-let* ((failed
+                                              (seq-find
+                                               (lambda (r)
+                                                 (member (map-elt r 'conclusion)
+                                                         '("failure" "timed_out" "startup_failure")))
+                                               runs)))
+                                   (map-elt failed 'databaseId))))))
+                        (funcall finish-with-run failing-checks found-id)))
+                    (lambda (_err _code)
+                      (funcall finish-with-run failing-checks nil)))
+                 (funcall finish-with-run failing-checks run-id))))
+         (error
+          (funcall on-error
+                   (format "Failed to parse PR view response: %s"
+                           (error-message-string parse-err))))))
+     (lambda (output _code)
+       (funcall on-error
+                (format "Failed to fetch PR #%d for %s: %s" number slug output))))))
 
 ;;; Strict Exact-Revision CI Observation and Policy
 

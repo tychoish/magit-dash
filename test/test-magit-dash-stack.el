@@ -652,10 +652,21 @@ digraph tycho_FND_1340 {
                                      "chain_resume" (list :plan_id (hitl-plan-id plan)))
                                     :status)))
           (let ((hitl-plan-agent-may-apply t))
-            (should (equal "complete"
-                           (plist-get (magit-dash-mcp-call-tool
-                                       "chain_resume" (list :plan_id (hitl-plan-id plan)))
-                                      :status)))))
+            (should-error
+             (magit-dash-mcp-call-tool
+              "chain_resume" (list :plan_id (hitl-plan-id plan)))
+             :type 'error))
+          (let ((magit-dash-chain-run-in-background t)
+                (hitl-plan-agent-may-apply t)
+                (bg-called nil))
+            (let* ((async-res (magit-dash-mcp-call-tool "stack_sync" (list :repo repo :prefix "s/*")))
+                   (async-plan (hitl-plan-get (plist-get async-res :plan_id) nil 'magit-dash-chain)))
+              (cl-letf (((symbol-function 'magit-dash-collect-run-background)
+                         (lambda (_fn _args _feat _on-done _on-err) (setq bg-called t))))
+                (should (equal "running"
+                               (plist-get (magit-dash-mcp-call-tool
+                                           "chain_resume" (list :plan_id (hitl-plan-id async-plan)))
+                                          :status)))))))
         ;; fewer than two branches: no plan
         (let ((res (magit-dash-mcp-call-tool "stack_sync" (list :repo repo :prefix "s/c"))))
           (should (eq :false (plist-get res :valid)))

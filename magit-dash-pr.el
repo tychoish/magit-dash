@@ -228,11 +228,8 @@ MAX-CHARS (default 1000)."
                :comments (vconcat comments))))
      capped-nodes)))
 
-(defun magit-dash-pr-fetch-threads-graphql (slug number &optional limit max-chars dir include-resolved)
-  "Fetch review threads for PR NUMBER in SLUG synchronously.
-SLUG is an \"owner/repo\" string.  DIR is optional working directory.
-When INCLUDE-RESOLVED is non-nil, includes resolved threads.
-Returns a list of plists."
+(defun magit-dash-pr--threads-graphql-args (slug number &optional limit)
+  "Return the `gh' argv for fetching review threads of PR NUMBER in SLUG."
   (let* ((parts (split-string slug "/"))
          (owner (car parts))
          (repo (cadr parts))
@@ -253,15 +250,21 @@ Returns a list of plists."
 }"))
     (unless (and owner repo)
       (error "Invalid repository slug: %s" slug))
+    (list "api" "graphql"
+          "-f" (concat "query=" query)
+          "-f" (concat "owner=" owner)
+          "-f" (concat "repo=" repo)
+          "-F" (format "number=%d" number)
+          "-F" (format "first=%d" first-count))))
+
+(defun magit-dash-pr-fetch-threads-graphql (slug number &optional limit max-chars dir include-resolved)
+  "Fetch review threads for PR NUMBER in SLUG synchronously.
+SLUG is an \"owner/repo\" string.  DIR is optional working directory.
+When INCLUDE-RESOLVED is non-nil, includes resolved threads.
+Returns a list of plists."
+  (let ((argv (magit-dash-pr--threads-graphql-args slug number limit)))
     (pcase-let* ((`(,code . ,output)
-                  (magit-dash-gh--call-process
-                   (list "api" "graphql"
-                         "-f" (concat "query=" query)
-                         "-f" (concat "owner=" owner)
-                         "-f" (concat "repo=" repo)
-                         "-F" (format "number=%d" number)
-                         "-F" (format "first=%d" first-count))
-                   (or dir default-directory))))
+                  (magit-dash-gh--call-process argv (or dir default-directory))))
       (unless (eq code 0)
         (error "Failed to fetch review threads for %s#%d: %s" slug number output))
       (let ((parsed (condition-case err
@@ -269,6 +272,31 @@ Returns a list of plists."
                       (error (error "Failed to parse GraphQL response: %s"
                                     (error-message-string err))))))
         (magit-dash-pr-parse-unresolved-threads parsed limit max-chars include-resolved)))))
+
+(defun magit-dash-pr-fetch-threads-graphql-async (slug number on-success on-error &optional limit max-chars dir include-resolved)
+  "Fetch review threads for PR NUMBER in SLUG asynchronously.
+Uses `magit-dash-gh--run-process'.  Calls ON-SUCCESS with the list of
+thread plists, or ON-ERROR with an error message string."
+  (condition-case err
+      (let ((argv (magit-dash-pr--threads-graphql-args slug number limit)))
+        (magit-dash-gh--run-process
+         argv
+         (or dir default-directory)
+         (lambda (output)
+           (condition-case parse-err
+               (let ((parsed (json-parse-string output :array-type 'list :object-type 'alist)))
+                 (funcall on-success
+                          (magit-dash-pr-parse-unresolved-threads
+                           parsed limit max-chars include-resolved)))
+             (error
+              (funcall on-error
+                       (format "Failed to parse GraphQL response: %s"
+                               (error-message-string parse-err))))))
+         (lambda (output _code)
+           (funcall on-error
+                    (format "Failed to fetch review threads for %s#%d: %s"
+                            slug number output)))))
+    (error (funcall on-error (error-message-string err)))))
 
 (defun magit-dash-pr--graphql-query ()
   "Return the GraphQL query string for fetching review threads."

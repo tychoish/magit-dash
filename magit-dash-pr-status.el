@@ -877,12 +877,21 @@ Optional AUTHOR restricts the search query with `author:AUTHOR'."
          (magit-dash-pr-status--repo-set-targets repos dir author-opt)))
       (_ (user-error "Unknown PR status scope: %S" scope)))))
 
-(defun magit-dash-pr-status--parse-target (response)
-  "Return PR plists parsed from RESPONSE with per-repository approval counts."
-  (magit-dash-pr-status--parse
-   response
-   (lambda (pr)
-     (magit-dash-pr-status--required-approvals (plist-get pr :repo)))))
+(defun magit-dash-pr-status--parse-target (response &optional default-slug)
+  "Return PR plists parsed from RESPONSE with per-repository approval counts.
+When a PR omits its repository slug, fall back to DEFAULT-SLUG."
+  (let ((prs (magit-dash-pr-status--parse
+              response
+              (lambda (pr)
+                (magit-dash-pr-status--required-approvals
+                 (or (plist-get pr :repo) default-slug))))))
+    (if default-slug
+        (seq-map (lambda (pr)
+                   (if (plist-get pr :repo)
+                       pr
+                     (plist-put (copy-sequence pr) :repo default-slug)))
+                 prs)
+      prs)))
 
 (defun magit-dash-pr-status--summarize (results)
   "Merge RESULTS, a list of (TARGET . (:prs PRS)|(:error MSG)).
@@ -1031,7 +1040,10 @@ ON-PARTIAL and ON-PROGRESS."
           (lambda (response)
             (funcall record target
                      (condition-case err
-                         (list :prs (magit-dash-pr-status--parse-target response))
+                         (list :prs (magit-dash-pr-status--parse-target
+                                     response
+                                     (and (eq (plist-get scope :type) 'repo)
+                                          (plist-get target :label))))
                        (error (list :error (error-message-string err))))))
           (lambda (err) (funcall record target (list :error err)))
           job)))
