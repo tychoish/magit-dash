@@ -2021,6 +2021,9 @@ with a message and never signals."
 (defvar magit-dash-pr--cached-login-only nil
   "Non-nil prevents local filter evaluation from initiating login discovery.")
 
+(defvar magit-dash-pr--repo-hosts)
+(defvar magit-dash-pr--account-logins)
+
 (defun magit-dash-pr-dashboard--resolve-me-login (repo)
   "Return the gh login for \"@me\" in REPO (owner/name slug), or nil."
   (or (if magit-dash-pr--cached-login-only
