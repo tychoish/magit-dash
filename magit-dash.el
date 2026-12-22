@@ -1186,27 +1186,66 @@ CMD-NAME is an optional display label for the command."
         (user-error "Command '%s' resolves to undefined function '%s'" name target))
        (t (user-error "Command has unsupported type %s" (type-of target)))))))
 
+(defun magit-dash--commands-for-repo (repo)
+  "Return the command alist available for REPO, including implicit ones."
+  (let* ((explicit (magit-dash-repo-commands repo))
+         (cmds (if (and (magit-dash-repo-include-ci repo)
+                        (not (assoc "rebuild" explicit)))
+                   (append explicit '(("rebuild" . magit-dash-gh-workflow-run)))
+                 explicit)))
+    (when (magit-dash-repo-upstream-repo repo)
+      (unless (or (assoc "merge-upstream" cmds) (assoc 'merge-upstream cmds))
+        (setq cmds (append cmds '(("merge-upstream" . magit-dash-upstream-merge)))))
+      (unless (or (assoc "rebase-upstream" cmds) (assoc 'rebase-upstream cmds))
+        (setq cmds (append cmds '(("rebase-upstream" . magit-dash-upstream-rebase))))))
+    cmds))
+
+(defun magit-dash--lookup-command (repo cmd-name)
+  "Return the command entry in REPO matching CMD-NAME (string or symbol)."
+  (let ((wanted (format "%s" cmd-name)))
+    (seq-find (lambda (c) (equal (format "%s" (car c)) wanted))
+              (magit-dash--commands-for-repo repo))))
+
+(defun magit-dash--shared-commands (repos)
+  "Return an alist of (NAME . MATCHING-REPOS) for commands shared across REPOS.
+When REPOS has two or more repositories, only command names registered in
+at least two repositories are included.  Names are compared as strings so
+string and symbol keys with the same name match."
+  (let ((table (make-hash-table :test #'equal))
+        (min-count (if (> (length repos) 1) 2 1))
+        (order nil))
+    (dolist (repo repos)
+      (let (seen)
+        (dolist (cmd (magit-dash--commands-for-repo repo))
+          (let ((name (format "%s" (car cmd))))
+            (unless (member name seen)
+              (push name seen)
+              (unless (map-contains-key table name)
+                (push name order))
+              (setf (map-elt table name)
+                    (cons repo (map-elt table name))))))))
+    (seq-keep (lambda (name)
+                (let ((matched (nreverse (map-elt table name))))
+                  (when (>= (length matched) min-count)
+                    (cons name matched))))
+              (nreverse order))))
+
+(defun magit-dash--run-command-async (repo cmd-name on-complete)
+  "Run registered command CMD-NAME for REPO asynchronously.
+Calls ON-COMPLETE with `ok', `skipped', or `error' (and optional text).
+Skips REPO when CMD-NAME is not registered there."
+  (if-let* ((entry (magit-dash--lookup-command repo cmd-name))
+            (target (car (magit-dash--normalize-command-op (cdr entry)))))
+      (magit-dash--run-target repo target on-complete)
+    (funcall on-complete 'skipped (format "command %s not registered" cmd-name))))
+
 (defun magit-dash--run-command-for (repo &optional background)
   "Run a registered command for REPO.
 Open an `annotated-completing-read' command picker for REPO and invoke
 the selected command with `default-directory' set to REPO's repository root.
 When BACKGROUND is non-nil or `magit-dash-run-command-in-background' is non-nil,
 run the command in the background without popping up or stealing focus."
-  (let* ((explicit-commands (magit-dash-repo-commands repo))
-         (commands (if (magit-dash-repo-include-ci repo)
-                       (if (assoc "rebuild" explicit-commands)
-                           explicit-commands
-                         (append explicit-commands
-                                 '(("rebuild" . magit-dash-gh-workflow-run))))
-                     explicit-commands))
-         (commands (if (magit-dash-repo-upstream-repo repo)
-                       (let ((cmds commands))
-                         (unless (or (assoc "merge-upstream" cmds) (assoc 'merge-upstream cmds))
-                           (setq cmds (append cmds '(("merge-upstream" . magit-dash-upstream-merge)))))
-                         (unless (or (assoc "rebase-upstream" cmds) (assoc 'rebase-upstream cmds))
-                           (setq cmds (append cmds '(("rebase-upstream" . magit-dash-upstream-rebase)))))
-                         cmds)
-                     commands)))
+  (let ((commands (magit-dash--commands-for-repo repo)))
     (unless commands
       (user-error "No commands registered for %s" (magit-dash-repo-name repo)))
     (let* ((picked (annotated-completing-read
@@ -3177,6 +3216,7 @@ right-aligned."
     (keymap-set m "x"   (cons "command" (make-sparse-keymap)))
     (keymap-set m "x c" #'magit-dash-run-command)
     (keymap-set m "x b" #'magit-dash-run-command-background)
+    (keymap-set m "x a" #'magit-dash-run-command-batch)
 
     ;; Convenient single-key convenience aliases
     (keymap-set m "n"   #'magit-dash-sync)
@@ -4620,6 +4660,47 @@ displaying its buffer."
   (interactive)
   (magit-dash--run-command-for (magit-dash--repo-at-point) t))
 
+;;;###autoload
+(defun magit-dash-run-command-batch (&optional command repos)
+  "Run registered COMMAND in a batch across matching repositories in REPOS.
+REPOS defaults to `magit-dash--effective-repos' (marked visible repos, or
+all visible repos when none are marked).  When COMMAND is nil, prompt with
+`annotated-completing-read' for commands sharing the same name across at
+least two repositories (or any command when only one repo is selected).
+Executes each matching repo's own registered command asynchronously via
+`magit-dash--batch-run'."
+  (interactive)
+  (let* ((targets (or repos (magit-dash--effective-repos)))
+         (_ (unless targets
+              (user-error "No repositories selected")))
+         (shared (magit-dash--shared-commands targets))
+         (_ (unless shared
+              (user-error "No shared commands registered across selected repositories")))
+         (total (length targets))
+         (chosen (or (and command (format "%s" command))
+                     (annotated-completing-read
+                      (seq-map
+                       (lambda (entry)
+                         (let* ((name (car entry))
+                                (matched (cdr entry))
+                                (ann (format "%d/%d repos: %s"
+                                             (length matched) total
+                                             (mapconcat #'magit-dash-repo-name
+                                                        matched ", "))))
+                           (cons name (cons ann name))))
+                       shared)
+                      :prompt (format "Batch command (%d repos): " total)
+                      :require-match t)))
+         (matching (cdr (assoc chosen shared))))
+    (unless matching
+      (user-error "Command '%s' is not registered in multiple selected repositories"
+                  chosen))
+    (magit-dash--batch-run
+     matching
+     (lambda (repo cb) (magit-dash--run-command-async repo chosen cb))
+     (format "magit-dash cmd:%s" chosen)
+     (lambda (_) (magit-dash--maybe-refresh matching)))))
+
 (defun magit-dash--build-tag-table ()
   "Build tag completion table.
 Build an `annotated-completing-read' alist mapping tag-name strings to
@@ -5424,6 +5505,10 @@ argument, display in another window instead of the current window."
     (or (and (magit-dash-repo-commands repo) t)
         (and (magit-dash-repo-include-ci repo) t))))
 
+(defun magit-dash--has-batch-commands-p ()
+  "Return non-nil when effective repos share a registered command name."
+  (and (magit-dash--shared-commands (magit-dash--effective-repos)) t))
+
 (defun magit-dash--repo-at-point-behind-p ()
   "Return non-nil when the repo at point has commits behind its upstream."
   (when-let* ((repo (ignore-errors (magit-dash--repo-at-point)))
@@ -5925,6 +6010,8 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--has-commands-p)
     ("xb"  "Run in background" magit-dash-run-command-background
      :inapt-if-not magit-dash--has-commands-p)
+    ("xa"  "Batch command"   magit-dash-run-command-batch
+     :inapt-if-not magit-dash--has-batch-commands-p)
     ("ps"  "project save buffers" magit-dash-save-project-buffers
      :inapt-if-not magit-dash--repo-at-point-p)
     ("sb"  "Bump submodules" magit-dash-bump-submodules-menu

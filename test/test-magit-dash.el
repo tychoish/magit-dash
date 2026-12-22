@@ -1230,6 +1230,50 @@ without real git repos or a live dashboard buffer."
           (magit-dash-hide-select)
           (should-not (member "/tmp/r1" magit-dash--hidden-paths)))))))
 
+(ert-deftest magit-dash/run-command-batch-finds-and-runs-shared-commands ()
+  "Batch execute runs commands sharing the same name across repos via --batch-run."
+  (let* ((r1 (magit-dash-repo--make :name "r1" :path "/tmp/r1"
+                                    :commands '(("build" . "make r1") ("only1" . "echo 1"))))
+         (r2 (magit-dash-repo--make :name "r2" :path "/tmp/r2"
+                                    :commands '((build . "make r2") ("only2" . "echo 2"))))
+         (r3 (magit-dash-repo--make :name "r3" :path "/tmp/r3"
+                                    :commands '(("only3" . "echo 3"))))
+         (shared (magit-dash--shared-commands (list r1 r2 r3)))
+         (ran nil)
+         (batch-repos nil)
+         (batch-label nil))
+    (should (equal (mapcar #'car shared) '("build")))
+    (should (equal (mapcar #'magit-dash-repo-name (cdar shared)) '("r1" "r2")))
+    (cl-letf (((symbol-function 'annotated-completing-read)
+               (lambda (choices &rest _)
+                 (should (equal (mapcar #'car choices) '("build")))
+                 "build"))
+              ((symbol-function 'magit-dash--batch-run)
+               (lambda (repos op-fn label &optional _on-done)
+                 (setq batch-repos repos
+                       batch-label label)
+                 (dolist (r repos)
+                   (funcall op-fn r (lambda (status &optional _msg)
+                                      (push (cons (magit-dash-repo-name r) status) ran))))))
+              ((symbol-function 'magit-dash--run-target)
+               (lambda (repo target cb)
+                 (push (cons (magit-dash-repo-name repo) target) ran)
+                 (funcall cb 'ok))))
+      (magit-dash-run-command-batch nil (list r1 r2 r3))
+      (should (equal (mapcar #'magit-dash-repo-name batch-repos) '("r1" "r2")))
+      (should (equal batch-label "magit-dash cmd:build"))
+      (should (member '("r1" . "make r1") ran))
+      (should (member '("r2" . "make r2") ran)))))
+
+(ert-deftest magit-dash/run-command-batch-errors-without-shared-command ()
+  "Batch execute signals user-error when no command name is shared."
+  (let ((r1 (magit-dash-repo--make :name "r1" :path "/tmp/r1"
+                                   :commands '(("a" . "echo a"))))
+        (r2 (magit-dash-repo--make :name "r2" :path "/tmp/r2"
+                                   :commands '(("b" . "echo b")))))
+    (should-error (magit-dash-run-command-batch nil (list r1 r2))
+                  :type 'user-error)))
+
 (ert-deftest magit-dash/keymap-prefixed-hide ()
   "Verify hide keybindings are prefixed under h."
   (let ((map magit-dash-mode-map))
@@ -1238,7 +1282,8 @@ without real git repos or a live dashboard buffer."
     (should (eq (lookup-key map (kbd "h u")) #'magit-dash-unhide-repo))
     (should (eq (lookup-key map (kbd "h s")) #'magit-dash-hide-select))
     (should (eq (lookup-key map (kbd "x c")) #'magit-dash-run-command))
-    (should (eq (lookup-key map (kbd "x b")) #'magit-dash-run-command-background))))
+    (should (eq (lookup-key map (kbd "x b")) #'magit-dash-run-command-background))
+    (should (eq (lookup-key map (kbd "x a")) #'magit-dash-run-command-batch))))
 
 ;;;; magit-dash--build-format
 
