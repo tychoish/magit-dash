@@ -1224,5 +1224,202 @@
                          (mapcar (lambda (tg) (plist-get tg :kind))
                                  (magit-dash-chain--regenerate p1)))))))))
 
+(ert-deftest magit-dash-chain/structured-conflicts-and-classification ()
+  "Conflict classifier maps generated, schema, and source paths properly."
+  (let ((mock (magit-dash-chain-classify-conflict "src/shared/db/dbpg/mocks/querier_mock.gen.go"))
+        (sqlc (magit-dash-chain-classify-conflict "src/shared/db/gen/money/models.go"))
+        (querier (magit-dash-chain-classify-conflict "src/shared/db/gen/money/querier.go"))
+        (schema (magit-dash-chain-classify-conflict "db/schema/db.sql"))
+        (src (magit-dash-chain-classify-conflict "src/service/handler.go")))
+    (should (eq (plist-get mock :class) 'generated))
+    (should (equal (plist-get mock :regenerate) "mockgen"))
+    (should (eq (plist-get sqlc :class) 'generated))
+    (should (equal (plist-get sqlc :regenerate) "sqlc generate"))
+    (should (eq (plist-get querier :class) 'generated))
+    (should (eq (plist-get schema :class) 'schema))
+    (should (eq (plist-get src :class) 'source))
+    (should-not (plist-get src :regenerate))))
+
+(ert-deftest magit-dash-chain/auto-resolve-generated-additive-and-refuse-non-additive ()
+  "Auto-resolve merges pure both-sides additions (pr-12858 style) and refuses edits."
+  (let ((dir (make-temp-file "md-autoresolve-" t)))
+    (unwind-protect
+        (let* ((gen-dir (expand-file-name "src/shared/db/gen/money" dir))
+               (gen-file (expand-file-name "querier.go" gen-dir))
+               (src-file (expand-file-name "handler.go" dir))
+               (regen-called nil))
+          (make-directory gen-dir t)
+          ;; Pure both-sides addition in diff3 format
+          (with-temp-file gen-file
+            (insert "type Querier interface {\n"
+                    "<<<<<<< HEAD\n"
+                    "\tGetCoreJob(ctx context.Context) error\n"
+                    "||||||| base\n"
+                    "=======\n"
+                    "\tGetConnectorVendorForOrg(ctx context.Context) error\n"
+                    ">>>>>>> tycho/orjob\n"
+                    "}\n"))
+          (let ((res (magit-dash-chain-auto-resolve-file
+                      gen-file (lambda (f) (setq regen-called f)))))
+            (should (eq (plist-get res :resolved) t))
+            (should (equal regen-called gen-file))
+            (should (equal (plist-get res :regenerate) "sqlc generate"))
+            (with-temp-buffer
+              (insert-file-contents gen-file)
+              (let ((s (buffer-string)))
+                (should (string-match-p "GetConnectorVendorForOrg" s))
+                (should (string-match-p "GetCoreJob" s))
+                (should (< (string-match "GetConnectorVendorForOrg" s)
+                           (string-match "GetCoreJob" s)))
+                (should-not (string-match-p "<<<<<<" s)))))
+          ;; Non-empty base (edit/delete) must be refused
+          (let ((non-additive (concat "type Querier interface {\n"
+                                      "<<<<<<< HEAD\n"
+                                      "\tNewA()\n"
+                                      "||||||| base\n"
+                                      "\tOld()\n"
+                                      "=======\n"
+                                      "\tNewB()\n"
+                                      ">>>>>>> other\n"
+                                      "}\n")))
+            (with-temp-file gen-file (insert non-additive))
+            (let ((res (magit-dash-chain-auto-resolve-file gen-file)))
+              (should-not (plist-get res :resolved))
+              (with-temp-buffer
+                (insert-file-contents gen-file)
+                (should (equal (buffer-string) non-additive)))))
+          ;; Non-generated file must be refused
+          (with-temp-file src-file (insert "<<<<<<< HEAD\na\n||||||| base\n=======\nb\n>>>>>>> x\n"))
+          (should-not (plist-get (magit-dash-chain-auto-resolve-file src-file) :resolved)))
+      (delete-directory dir t))))
+
+(ert-deftest magit-dash-chain/dry-run-reports-conflicts-without-mutation ()
+  "Dry-run uses git merge-tree and leaves branches and worktrees untouched."
+  (magit-dash-chain-test--with-env (root)
+    (let ((repo (magit-dash-chain-test--make-repo root)))
+      (magit-dash-chain-test--branch repo "feat/a" "main" "shared.txt" "from-a\n")
+      (magit-dash-chain-test--branch repo "feat/b" "feat/a" "b.txt" "from-b\n")
+      (magit-dash-chain-test--advance-main repo "shared.txt" "from-main\n")
+      (let* ((head-before (magit-dash-chain-test--git repo "rev-parse" "feat/a"))
+             (prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                        (magit-dash-chain-test--pr 2 "feat/b" "feat/a")))
+             (chain (magit-dash-chain-validate
+                     (magit-dash-chain-discover repo "1" "main" prs)))
+             (report (magit-dash-chain-dry-run chain)))
+        (should-not (plist-get report :ok))
+        (should (= 1 (length (plist-get report :conflicts))))
+        (let ((entry (car (plist-get report :conflicts))))
+          (should (equal (plist-get entry :branch) "feat/a"))
+          (should (member "shared.txt" (plist-get entry :files))))
+        (should (equal head-before
+                       (magit-dash-chain-test--git repo "rev-parse" "feat/a")))))))
+
+(ert-deftest magit-dash-chain/batch-merge-clean-three-branch-chain ()
+  "A clean three-branch chain merges in a single batch-update step."
+  (magit-dash-chain-test--with-env (root)
+    (let ((repo (magit-dash-chain-test--make-repo root)))
+      (magit-dash-chain-test--branch repo "feat/a" "main" "a.txt" "a\n")
+      (magit-dash-chain-test--branch repo "feat/b" "feat/a" "b.txt" "b\n")
+      (magit-dash-chain-test--branch repo "feat/c" "feat/b" "c.txt" "c\n")
+      (magit-dash-chain-test--advance-main repo "main-only.txt" "m\n")
+      (let* ((prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                        (magit-dash-chain-test--pr 2 "feat/b" "feat/a")
+                        (magit-dash-chain-test--pr 3 "feat/c" "feat/b")))
+             (chain (magit-dash-chain-validate
+                     (magit-dash-chain-discover repo "1" "main" prs)))
+             (plan (magit-dash-chain-create-plan chain :batch t)))
+        (should (= 1 (length (hitl-plan-steps plan))))
+        (should (eq 'batch-update (plist-get (hitl-plan-step-target (car (hitl-plan-steps plan))) :kind)))
+        (hitl-plan-execute plan)
+        (should (eq 'complete (hitl-plan-status plan)))
+        (should (magit-dash-chain--git-p repo "merge-base" "--is-ancestor" "main" "feat/c"))
+        (should (equal "merged 3 branch(es)" (hitl-plan-step-note (car (hitl-plan-steps plan)))))))))
+
+(ert-deftest magit-dash-chain/resume-json-returns-running-non-blocking ()
+  "chain_resume returns status running immediately without blocking on rediscovery."
+  (magit-dash-chain-test--with-env (root)
+    (let* ((magit-dash-chain-run-in-background t)
+           (hitl-plan-agent-may-apply t)
+           (repo (magit-dash-chain-test--setup-chain root))
+           (prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                      (magit-dash-chain-test--pr 2 "feat/b" "feat/a")))
+           (chain (magit-dash-chain-validate
+                   (plist-put (magit-dash-chain-discover repo "1" "main" prs) :slug "o/r")))
+           (plan (magit-dash-chain-create-plan chain :origin 'mcp))
+           (bg-started nil))
+      (cl-letf (((symbol-function 'magit-dash-collect-run-background)
+                 (lambda (_fn _args _feat _on-done _on-err)
+                   (setq bg-started t))))
+        (let ((res (magit-dash-chain-resume-json (hitl-plan-id plan))))
+          (should bg-started)
+          (should (equal (plist-get res :status) "running")))))))
+
+(ert-deftest magit-dash-chain/verify-command-pauses-plan-on-failure ()
+  "A failing per-step :verify-command pauses the plan with output diagnostics."
+  (magit-dash-chain-test--with-env (root)
+    (let* ((repo (magit-dash-chain-test--setup-chain root))
+           (prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                      (magit-dash-chain-test--pr 2 "feat/b" "feat/a")))
+           (chain (magit-dash-chain-validate
+                   (magit-dash-chain-discover repo "1" "main" prs)))
+           (plan (magit-dash-chain-create-plan chain))
+           (first-tgt (hitl-plan-step-target (car (hitl-plan-steps plan)))))
+      (setf (hitl-plan-step-target (car (hitl-plan-steps plan)))
+            (plist-put (copy-sequence first-tgt)
+                       :verify-command "echo build-broke && exit 1"))
+      (hitl-plan-execute plan)
+      (should (eq 'paused (hitl-plan-status plan)))
+      (should (eq 'failed (hitl-plan-step-status (car (hitl-plan-steps plan)))))
+      (should (string-match-p "build-broke"
+                              (hitl-plan-step-message (car (hitl-plan-steps plan)))))
+      (should (eq 'pending (hitl-plan-step-status (cadr (hitl-plan-steps plan))))))))
+
+(ert-deftest magit-dash-chain/e2e-scratch-chain-with-conflict-and-risky-gate ()
+  "E2E: 3-branch chain hits one conflict, resumes cleanly, and blocks before pushing."
+  (magit-dash-chain-test--with-env (root)
+    (let ((repo (magit-dash-chain-test--make-repo root))
+          (pushed nil))
+      (magit-dash-chain-test--branch repo "feat/a" "main" "a.txt" "from-a\n")
+      (magit-dash-chain-test--branch repo "feat/b" "feat/a" "conflict.txt" "from-b\n")
+      (magit-dash-chain-test--branch repo "feat/c" "feat/b" "c.txt" "from-c\n")
+      (magit-dash-chain-test--advance-main repo "conflict.txt" "from-main\n")
+      (let* ((prs (list (magit-dash-chain-test--pr 1 "feat/a" "main")
+                        (magit-dash-chain-test--pr 2 "feat/b" "feat/a")
+                        (magit-dash-chain-test--pr 3 "feat/c" "feat/b")))
+             (chain (magit-dash-chain-validate
+                     (magit-dash-chain-discover repo "1" "main" prs)))
+             (plan (magit-dash-chain-create-plan chain :push 'decide :origin 'mcp))
+             (hitl-plan-agent-may-apply t))
+        (cl-letf (((symbol-function 'magit-dash-chain-exec-push)
+                   (lambda (tg) (push (plist-get tg :branch) pushed) (list :outcome 'pushed))))
+          (magit-dash-chain--add-push-decision plan (hitl-plan-steps plan))
+          ;; Step 1 (feat/a) succeeds, step 2 (feat/b) conflicts with structured details.
+          (hitl-plan-execute plan)
+          (let* ((step-b (nth 1 (hitl-plan-steps plan)))
+                 (res-b (magit-dash-chain--result plan (hitl-plan-step-id step-b))))
+            (should (eq 'paused (hitl-plan-status plan)))
+            (should (eq 'failed (hitl-plan-step-status step-b)))
+            (should (eq 'blocked (plist-get res-b :status)))
+            (should (stringp (plist-get res-b :merge-head)))
+            (should (plist-get res-b :conflict-details))
+            (should-not pushed)
+            ;; Resolve conflict in feat/b worktree and resume.
+            (let ((wt-b (plist-get res-b :worktree-path)))
+              (magit-dash-chain-test--write wt-b "conflict.txt" "from-main\nfrom-b\n")
+              (magit-dash-chain-test--git wt-b "add" "conflict.txt"))
+            (magit-dash-chain-resume plan)
+            ;; All merges finish, then push decision MUST block before any push.
+            (should (eq 'paused (hitl-plan-status plan)))
+            (should-not pushed)
+            (let ((decision (seq-find (lambda (s)
+                                        (eq (hitl-plan-op-name (hitl-plan-step-op s)) 'decide))
+                                      (hitl-plan-steps plan))))
+              (should (eq 'waiting (hitl-plan-step-status decision)))
+              ;; Only after explicit human answer does pushing proceed.
+              (hitl-plan-resolve-step plan (hitl-plan-step-id decision) t "alice")
+              (hitl-plan-execute plan)
+              (should (eq 'complete (hitl-plan-status plan)))
+              (should (= 3 (length pushed))))))))))
+
 (provide 'test-magit-dash-chain)
 ;;; test-magit-dash-chain.el ends here

@@ -576,6 +576,11 @@ a merged PR at the bottom was skipped."
     ((guard (plist-get target :collect))
      (or (plist-get target :label) "collect"))
     ('update (format "update %s <- %s" (plist-get target :branch) (plist-get target :source)))
+    ('batch-update
+     (let ((items (plist-get target :targets)))
+       (format "batch merge %d branch(es): %s"
+               (length items)
+               (mapconcat (lambda (tg) (plist-get tg :branch)) items ", "))))
     ('push (format "push %s%s -> origin/%s"
                    (if (plist-get target :number) (format "#%s " (plist-get target :number)) "")
                    (plist-get target :branch)
@@ -796,10 +801,181 @@ state, the merge, and a `rev-parse' for the new HEAD.  Git itself reports
   (let ((gd (magit-dash-chain--git-dir dir)))
     (and gd (file-exists-p (expand-file-name "MERGE_HEAD" gd)))))
 
-(defun magit-dash-chain--verify (dir branch src-sha)
+(defun magit-dash-chain--merge-head (dir)
+  "Return the MERGE_HEAD commit SHA in DIR, or nil if no merge is active."
+  (when-let* ((gd (magit-dash-chain--git-dir dir))
+              (file (expand-file-name "MERGE_HEAD" gd))
+              ((file-readable-p file)))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (let ((sha (string-trim (buffer-string))))
+        (and (not (string-empty-p sha)) sha)))))
+
+(defun magit-dash-chain-classify-conflict (file)
+  "Classify conflicted FILE as generated, schema, or source.
+Return a plist (:file FILE :class CLASS :regenerate CMD)."
+  (let* ((path (or file ""))
+         (base (file-name-nondirectory path)))
+    (cond
+     ((string-suffix-p "_mock.gen.go" base)
+      (list :file path :class 'generated :regenerate "mockgen"))
+     ((or (and (string-match-p "/gen/" path)
+               (member base '("models.go" "querier.go")))
+          (string-suffix-p ".sql.go" base))
+      (list :file path :class 'generated :regenerate "sqlc generate"))
+     ((or (string-suffix-p ".gen.go" base)
+          (string-suffix-p ".pb.go" base))
+      (list :file path :class 'generated :regenerate "go generate"))
+     ((or (string-match-p "\\`db/schema/.*\\.sql\\'" path)
+          (string-match-p "/schema/.*\\.sql\\'" path)
+          (equal base "schema.sql"))
+      (list :file path :class 'schema :regenerate nil))
+     (t
+      (list :file path :class 'source :regenerate nil)))))
+
+(defun magit-dash-chain--parse-conflict-hunks (text)
+  "Split TEXT into alternating plain strings and conflict hunk plists.
+Each hunk plist has `:ours', `:base', `:theirs', `:diff3-p'.
+Returns nil when TEXT has malformed conflict markers."
+  (let ((lines (split-string text "\n" nil))
+        (parts nil)
+        (plain nil)
+        (state 'plain)
+        (ours nil)
+        (base nil)
+        (theirs nil)
+        (diff3 nil))
+    (catch 'bad
+      (dolist (line lines)
+        (cond
+         ((and (eq state 'plain) (string-prefix-p "<<<<<<<" line))
+          (when plain
+            (push (string-join (nreverse plain) "\n") parts)
+            (setq plain nil))
+          (setq state 'ours ours nil base nil theirs nil diff3 nil))
+         ((and (eq state 'ours) (string-prefix-p "|||||||" line))
+          (setq state 'base diff3 t))
+         ((and (memq state '(ours base)) (string-prefix-p "=======" line))
+          (setq state 'theirs))
+         ((and (eq state 'theirs) (string-prefix-p ">>>>>>>" line))
+          (push (list :ours (nreverse ours)
+                      :base (nreverse base)
+                      :theirs (nreverse theirs)
+                      :diff3-p diff3)
+                parts)
+          (setq state 'plain ours nil base nil theirs nil diff3 nil))
+         ((eq state 'plain) (push line plain))
+         ((eq state 'ours) (push line ours))
+         ((eq state 'base) (push line base))
+         ((eq state 'theirs) (push line theirs))))
+      (unless (eq state 'plain)
+        (throw 'bad nil))
+      (when plain
+        (push (string-join (nreverse plain) "\n") parts))
+      (nreverse parts))))
+
+(defun magit-dash-chain--merge-additive-hunk (hunk)
+  "Merge a pure both-sides-addition conflict HUNK, or return nil to refuse.
+Requires diff3 markers with an empty base and non-empty ours and theirs."
+  (let ((ours (plist-get hunk :ours))
+        (base (plist-get hunk :base))
+        (theirs (plist-get hunk :theirs)))
+    (when (and (plist-get hunk :diff3-p)
+               (null base)
+               ours
+               theirs)
+      (let* ((combined (seq-uniq (append theirs ours) #'equal))
+             (sorted (sort (copy-sequence combined) #'string<)))
+        (string-join sorted "\n")))))
+
+(defun magit-dash-chain-auto-resolve-file (file &optional regenerate-fn)
+  "Auto-resolve pure additive conflicts in generated FILE.
+Refuses non-generated files and any hunk that is not a pure both-sides
+addition (diff3 with empty base).  When resolved, writes FILE and calls
+optional REGENERATE-FN with FILE.  Returns a plist with `:resolved'."
+  (let ((info (magit-dash-chain-classify-conflict file)))
+    (cond
+     ((not (eq (plist-get info :class) 'generated))
+      (list :resolved nil :file file :reason "not a generated file"))
+     ((not (file-readable-p file))
+      (list :resolved nil :file file :reason "file is not readable"))
+     (t
+      (let* ((orig (with-temp-buffer
+                     (insert-file-contents file)
+                     (buffer-string)))
+             (parts (magit-dash-chain--parse-conflict-hunks orig)))
+        (if (null parts)
+            (list :resolved nil :file file :reason "malformed conflict markers")
+          (let ((out nil)
+                (hunk-count 0)
+                (refused nil))
+            (dolist (part parts)
+              (if (stringp part)
+                  (push part out)
+                (cl-incf hunk-count)
+                (if-let* ((merged (magit-dash-chain--merge-additive-hunk part)))
+                    (push merged out)
+                  (setq refused "non-additive or non-diff3 conflict hunk"))))
+            (cond
+             (refused
+              (list :resolved nil :file file :reason refused))
+             ((zerop hunk-count)
+              (list :resolved nil :file file :reason "no conflict hunks found"))
+             (t
+              (with-temp-file file
+                (insert (string-join (nreverse out) "\n")))
+              (let ((regen-err nil))
+                (when regenerate-fn
+                  (condition-case err
+                      (funcall regenerate-fn file)
+                    (error (setq regen-err (error-message-string err)))))
+                (if regen-err
+                    (list :resolved nil :file file :reason regen-err)
+                  (list :resolved t :file file :hunks hunk-count
+                        :regenerate (plist-get info :regenerate)))))))))))))
+
+(defun magit-dash-chain-dry-run (chain-or-plan)
+  "Check every edge in CHAIN-OR-PLAN with `git merge-tree' without mutating git.
+Returns (:ok BOOL :conflicts LIST), where each conflict entry holds
+`:branch', `:source', `:files', and `:details'."
+  (let* ((is-plan (hitl-plan-p chain-or-plan))
+         (repo (if is-plan
+                   (plist-get (magit-dash-chain--meta chain-or-plan) :repo-dir)
+                 (plist-get chain-or-plan :repo-dir)))
+         (edges (if is-plan
+                    (seq-keep
+                     (lambda (s)
+                       (let ((tg (hitl-plan-step-target s)))
+                         (when (eq (plist-get tg :kind) 'update)
+                           (cons (plist-get tg :branch) (plist-get tg :source)))))
+                     (hitl-plan-steps chain-or-plan))
+                  (let ((base (plist-get chain-or-plan :base)))
+                    (mapcar (lambda (n)
+                              (cons (plist-get n :branch)
+                                    (or (plist-get n :parent) base)))
+                            (plist-get chain-or-plan :nodes)))))
+         (conflicts nil))
+    (dolist (edge edges)
+      (let* ((branch (car edge))
+             (source (cdr edge))
+             (res (magit-dash-chain--git
+                   repo "merge-tree" "--write-tree" "--name-only" branch source)))
+        (unless (zerop (car res))
+          (let* ((raw-lines (split-string (cdr res) "\n" t))
+                 (files (seq-filter (lambda (l) (not (string-match-p "\\`[0-9a-f]\\{40\\}\\'" l)))
+                                    raw-lines))
+                 (details (mapcar #'magit-dash-chain-classify-conflict files)))
+            (push (list :branch branch :source source
+                        :files files :details details)
+                  conflicts)))))
+    (setq conflicts (nreverse conflicts))
+    (list :ok (null conflicts) :conflicts conflicts)))
+
+(defun magit-dash-chain--verify (dir branch src-sha &optional verify-cmd)
   "Verify that DIR on BRANCH is a clean, fully merged state containing SRC-SHA.
 Four cheap git processes: the branch, the index's unmerged paths, a marker
-scan and an ancestry check (`status' costs more on a large tree)."
+scan and an ancestry check (`status' costs more on a large tree).
+Optional VERIFY-CMD overrides `magit-dash-chain-verify-command'."
   (cond
    ((not (equal (magit-dash-chain--current-branch dir) branch))
     (error "Verification failed: %s is not on %s" dir branch))
@@ -811,10 +987,18 @@ scan and an ancestry check (`status' costs more on a large tree)."
     (error "Verification failed: conflict markers remain in %s" dir))
    ((not (magit-dash-chain--git-p dir "merge-base" "--is-ancestor" src-sha "HEAD"))
     (error "Verification failed: %s does not contain %s" branch src-sha)))
-  (when magit-dash-chain-verify-command
-    (let ((default-directory (file-name-as-directory dir)))
-      (unless (zerop (call-process-shell-command magit-dash-chain-verify-command nil nil))
-        (error "Verification command failed in %s" dir)))))
+  (let ((cmd (or verify-cmd magit-dash-chain-verify-command)))
+    (when cmd
+      (let ((default-directory (file-name-as-directory dir)))
+        (with-temp-buffer
+          (let ((exit (call-process-shell-command cmd nil t)))
+            (unless (zerop exit)
+              (let ((out (string-trim (buffer-string))))
+                (error "Verification command failed in %s (exit %d)%s"
+                       dir exit
+                       (if (string-empty-p out)
+                           ""
+                         (concat ": " (truncate-string-to-width out 400))))))))))))
 
 (defun magit-dash-chain--started-p (plan)
   "Return non-nil when any step of PLAN has started to run."
@@ -889,11 +1073,42 @@ background Emacs.  It never signals: the result is a plist of `:outcome'
                                                       (concat (car source) "^{commit}")))
                    (res (magit-dash-chain--update-worktree wt branch (car source) (cdr source))))
               (unless (eq (plist-get res :outcome) 'conflict)
-                (magit-dash-chain--verify wt branch src-sha))
-              (list :outcome (plist-get res :outcome) :sha (plist-get res :sha)
-                    :conflicts (plist-get res :conflicts) :fresh (plist-get res :fresh)
-                    :source (cdr source) :worktree wt :before new-before)))
+                (magit-dash-chain--verify wt branch src-sha (plist-get target :verify-command)))
+              (let* ((files (plist-get res :conflicts))
+                     (is-conflict (eq (plist-get res :outcome) 'conflict))
+                     (merge-head (and is-conflict (magit-dash-chain--merge-head wt)))
+                     (details (and is-conflict
+                                   (mapcar #'magit-dash-chain-classify-conflict files))))
+                (list :outcome (plist-get res :outcome) :sha (plist-get res :sha)
+                      :conflicts files :conflict-details details
+                      :merge-head merge-head :fresh (plist-get res :fresh)
+                      :source (cdr source) :worktree wt :before new-before))))
         (error (list :error (error-message-string err) :before new-before))))))
+
+(defun magit-dash-chain-exec-batch-update (targets before-alist)
+  "Execute update TARGETS in order inside one background pass.
+BEFORE-ALIST maps branch name to previously recorded tip SHA.
+Stops at the first conflict or error, leaving earlier merges done and
+the conflicting worktree ready for resolution."
+  (if-let* ((msg (and (null before-alist)
+                      (magit-dash-chain--preflight-error targets))))
+      (list :error msg :preflight t)
+    (let ((completed nil)
+          (failure nil))
+      (catch 'halt
+        (dolist (tg targets)
+          (let* ((branch (plist-get tg :branch))
+                 (before (cdr (assoc branch before-alist)))
+                 (res (magit-dash-chain-exec-update tg before nil)))
+            (if (or (plist-get res :error)
+                    (eq (plist-get res :outcome) 'conflict))
+                (progn
+                  (setq failure (append (list :branch branch) res))
+                  (throw 'halt nil))
+              (push (append (list :branch branch) res) completed)))))
+      (if failure
+          (append failure (list :completed (nreverse completed)))
+        (list :outcome 'batch-done :completed (nreverse completed))))))
 
 (defun magit-dash-chain--finish-update (plan step target res)
   "Record RES of `magit-dash-chain-exec-update' for STEP of PLAN.
@@ -913,6 +1128,9 @@ Signal an error when the step failed or hit a conflict."
      ((eq (plist-get res :outcome) 'conflict)
       (let* ((wt (plist-get res :worktree))
              (files (plist-get res :conflicts))
+             (merge-head (plist-get res :merge-head))
+             (details (or (plist-get res :conflict-details)
+                          (mapcar #'magit-dash-chain-classify-conflict files)))
              (source (plist-get res :source))
              (handoff (and (plist-get res :fresh)
                            (magit-dash-chain--handle-conflict
@@ -924,6 +1142,8 @@ Signal an error when the step failed or hit a conflict."
                           (if (memq handoff '(agent-shell gptel))
                               (format ", handed off to %s" handoff) ""))))
         (magit-dash-chain--set-result plan id :status 'blocked :conflicts files
+                                      :conflict-details details
+                                      :merge-head merge-head
                                       :worktree-path wt :error msg)
         (error "%s" msg)))
      (t
@@ -1101,6 +1321,64 @@ Never signals: the result is (:ok t) or (:error MESSAGE)."
      (lambda (res) (magit-dash-chain--finish-simple plan step "pushed" res))
      (not (eq magit-dash-chain-push-function #'magit-dash-chain--push-default)))))
 
+(defun magit-dash-chain--finish-batch-update (plan step target res)
+  "Record RES of `magit-dash-chain-exec-batch-update' for STEP of PLAN."
+  (ignore target)
+  (let* ((id (hitl-plan-step-id step))
+         (prior (magit-dash-chain--result plan id))
+         (completed (append (plist-get prior :completed)
+                            (plist-get res :completed)))
+         (last-done (car (last completed))))
+    (cond
+     ((plist-get res :error)
+      (magit-dash-chain--set-result
+       plan id :status 'failed :completed completed
+       :error (plist-get res :error))
+      (error "%s" (plist-get res :error)))
+     ((eq (plist-get res :outcome) 'conflict)
+      (let* ((branch (plist-get res :branch))
+             (wt (plist-get res :worktree))
+             (files (plist-get res :conflicts))
+             (details (or (plist-get res :conflict-details)
+                          (mapcar #'magit-dash-chain-classify-conflict files)))
+             (merge-head (plist-get res :merge-head))
+             (msg (format "Batch merge conflict on %s in %s (%d file(s): %s); resolve and run chain resume"
+                          branch wt (length files) (string-join files ", "))))
+        (magit-dash-chain--set-result
+         plan id :status 'blocked :branch branch :worktree-path wt
+         :conflicts files :conflict-details details :merge-head merge-head
+         :completed completed :error msg)
+        (error "%s" msg)))
+     (t
+      (magit-dash-chain--set-result
+       plan id :status 'done :outcome "batch-done"
+       :sha (and last-done (plist-get last-done :sha))
+       :completed completed :conflicts nil :conflict-details nil
+       :merge-head nil :error nil :finished (magit-dash-chain--now))
+      (setf (hitl-plan-step-note step)
+            (format "merged %d branch(es)" (length completed)))))))
+
+(defun magit-dash-chain--apply-batch-update (plan step target)
+  "Run the `batch-update' STEP of PLAN for TARGET."
+  (let* ((id (hitl-plan-step-id step))
+         (prior (magit-dash-chain--result plan id))
+         (done-branches (mapcar (lambda (r) (plist-get r :branch))
+                                (plist-get prior :completed)))
+         (all-targets (plist-get target :targets))
+         (remaining (seq-remove (lambda (tg)
+                                  (member (plist-get tg :branch) done-branches))
+                                all-targets))
+         (before-alist (mapcar (lambda (r) (cons (plist-get r :branch) (plist-get r :before)))
+                               (plist-get prior :completed))))
+    (magit-dash-chain--set-result
+     plan id :status 'running
+     :started (or (plist-get prior :started) (magit-dash-chain--now))
+     :attempts (1+ (or (plist-get prior :attempts) 0)) :error nil)
+    (magit-dash-chain--run-step
+     plan step #'magit-dash-chain-exec-batch-update
+     (list remaining before-alist)
+     (lambda (res) (magit-dash-chain--finish-batch-update plan step target res)))))
+
 (defun magit-dash-chain--apply ()
   "Apply the current chain plan step (for `chain-step')."
   (let ((plan hitl-plan-current-plan)
@@ -1108,6 +1386,7 @@ Never signals: the result is (:ok t) or (:error MESSAGE)."
         (target hitl-plan-current-target))
     (pcase (plist-get target :kind)
       ('update (magit-dash-chain--apply-update plan step target))
+      ('batch-update (magit-dash-chain--apply-batch-update plan step target))
       ('push
        (let ((decision
               (seq-find
@@ -1269,11 +1548,13 @@ A collect target has none."
   "Return the ordered plan targets for validated CHAIN.
 With LAND non-nil, add `land' steps per node.  With PUSH non-nil
 \(third positional arg or `:push' keyword) and LAND nil, emit all
-`update' steps first followed by `push' steps at the end.  `land'
-already pushes before merging each PR."
+`update' steps first followed by `push' steps at the end.  With
+`:batch' non-nil and LAND nil, emit a single `batch-update' step for
+the merge phase.  `land' already pushes before merging each PR."
   (let* ((kw-p (or (keywordp land) (keywordp (car args))))
          (plist (if (keywordp land) (cons land args) args))
          (push (if kw-p (plist-get plist :push) (car args)))
+         (batch (and kw-p (plist-get plist :batch)))
          (land (if (keywordp land) (plist-get plist :land) land))
          (base (plist-get chain :base))
          (repo (plist-get chain :repo-dir))
@@ -1298,7 +1579,12 @@ already pushes before merging each PR."
         (when (and push (not land))
           (push (append (list :kind 'push :pr-base (plist-get node :pr-base)) common)
                 pushes))))
-    (append (nreverse updates) (nreverse pushes))))
+    (setq updates (nreverse updates))
+    (when (and batch (not land) updates)
+      (setq updates (list (list :kind 'batch-update
+                                :repo-dir repo :slug slug :base base
+                                :targets updates))))
+    (append updates (nreverse pushes))))
 
 (defun magit-dash-chain--description (chain ascii)
   "Return the plan description for CHAIN rendered as ASCII."
@@ -1316,15 +1602,18 @@ already pushes before merging each PR."
         :chain-data chain
         :results nil))
 
-(cl-defun magit-dash-chain-create-plan (chain &key land push origin directory)
+(cl-defun magit-dash-chain-create-plan (chain &key land push origin directory batch)
   "Create and save a plan for validated CHAIN and return it.
 LAND adds explicit push/merge-PR steps per node.  PUSH adds opt-in
-branch push steps after all merges finish (when LAND is nil).  ORIGIN
-is `mcp' for plans created on behalf of an MCP caller."
+branch push steps after all merges finish (when LAND is nil).  BATCH
+emits a single `batch-update' step for the merge phase.  ORIGIN is
+`mcp' for plans created on behalf of an MCP caller."
   (let* ((ascii (magit-dash-chain-render-ascii chain))
-         (targets (if push
-                      (magit-dash-chain--targets chain land :push t)
-                    (magit-dash-chain--targets chain land)))
+         (targets (cond
+                   ((and push batch) (magit-dash-chain--targets chain land :push t :batch t))
+                   (push (magit-dash-chain--targets chain land :push t))
+                   (batch (magit-dash-chain--targets chain land :batch t))
+                   (t (magit-dash-chain--targets chain land))))
          (plan (hitl-plan-create
                 :domain 'magit-dash-chain
                 :execution (if (eq push 'decide) 'steps 'bulk)
@@ -1460,8 +1749,21 @@ rediscover from and is not checked."
                       (if planned (string-join planned ", ") "nothing")
                       (if fresh (string-join fresh ", ") "nothing")))))))
 
+(defun magit-dash-chain--start-resume (plan)
+  "Reset failed steps of PLAN and start execution."
+  (dolist (step (hitl-plan-steps plan))
+    (when (eq (hitl-plan-step-status step) 'failed)
+      (setf (hitl-plan-step-status step) 'pending
+            (hitl-plan-step-message step) nil)))
+  (hitl-plan-save plan)
+  (if (hitl-plan-async-plan-p plan)
+      (hitl-plan-execute-async plan)
+    (hitl-plan-execute plan))
+  (magit-dash-chain--write-record plan)
+  plan)
+
 ;;;###autoload
-(defun magit-dash-chain-resume (plan-or-id)
+(defun magit-dash-chain-resume (plan-or-id &optional async)
   "Retry the failed or blocked steps of chain PLAN-OR-ID and continue the plan.
 A step halted by a merge conflict finds the in-progress merge, checks that
 the conflicts are resolved (committing the merge when they are staged but
@@ -1469,23 +1771,37 @@ not yet committed), and the plan then proceeds with the remaining steps.
 This works from a plan loaded from disk after an Emacs restart.
 The chain is rediscovered first; when its branches or their order differ
 from the plan's steps, signal a `user-error' rather than continue.
-Return the plan."
+With ASYNC non-nil (and background execution enabled), run the
+rediscovery check off the main thread and return immediately with the
+plan marked `running'."
   (interactive
    (list (completing-read "Resume chain plan: "
                           (mapcar #'hitl-plan-id
                                   (hitl-plan-list '(draft running paused) nil 'magit-dash-chain)))))
   (let ((plan (magit-dash-chain--plan plan-or-id)))
-    (magit-dash-chain--check-unchanged plan)
-    (dolist (step (hitl-plan-steps plan))
-      (when (eq (hitl-plan-step-status step) 'failed)
-        (setf (hitl-plan-step-status step) 'pending
-              (hitl-plan-step-message step) nil)))
-    (hitl-plan-save plan)
-    (if (hitl-plan-async-plan-p plan)
-        (hitl-plan-execute-async plan)
-      (hitl-plan-execute plan))
-    (magit-dash-chain--write-record plan)
-    plan))
+    (if (and async
+             (hitl-plan-async-plan-p plan)
+             magit-dash-chain-run-in-background
+             (not magit-dash-chain--inline))
+        (progn
+          (setf (hitl-plan-status plan) 'running)
+          (hitl-plan-save plan)
+          (magit-dash-collect-run-background
+           (lambda (p) (magit-dash-chain--check-unchanged p) t)
+           (list plan)
+           'magit-dash-chain
+           (lambda (_res)
+             (magit-dash-chain--start-resume plan))
+           (lambda (msg)
+             (setf (hitl-plan-status plan) 'paused)
+             (hitl-plan-save plan)
+             (magit-dash-chain--write-record plan)
+             (hitl-plan--notify plan 'failed nil)
+             (message "Chain resume check failed for %s: %s"
+                      (hitl-plan-id plan) msg)))
+          plan)
+      (magit-dash-chain--check-unchanged plan)
+      (magit-dash-chain--start-resume plan))))
 
 ;;;; Rollback
 
@@ -1740,31 +2056,41 @@ opens the push plan in the hitl review buffer for explicit confirmation."
   (vconcat
    (mapcar
     (lambda (step)
-      (let ((res (magit-dash-chain--result plan (hitl-plan-step-id step))))
+      (let* ((res (magit-dash-chain--result plan (hitl-plan-step-id step)))
+             (details (plist-get res :conflict-details)))
         (list :step (hitl-plan-step-id step)
               :label (magit-dash-chain--step-label (hitl-plan-step-target step))
               :status (symbol-name (hitl-plan-step-status step))
               :result_status (if (plist-get res :status) (symbol-name (plist-get res :status)) :null)
               :sha (or (plist-get res :sha) :null)
+              :merge_head (or (plist-get res :merge-head) :null)
               :conflicts (vconcat (plist-get res :conflicts))
+              :conflict_details (vconcat
+                                 (mapcar (lambda (d)
+                                           (list :file (plist-get d :file)
+                                                 :class (symbol-name (plist-get d :class))
+                                                 :regenerate (or (plist-get d :regenerate) :null)))
+                                         details))
               :error (or (plist-get res :error) :null)
               :started (or (plist-get res :started) :null)
               :finished (or (plist-get res :finished) :null))))
     (hitl-plan-steps plan))))
 
-(defun magit-dash-chain-plan-json (repo-dir slug root &optional base land origin push)
+(defun magit-dash-chain-plan-json (repo-dir slug root &optional base land origin push batch)
   "Discover, validate and render the chain under ROOT; create the plan.
 Return a JSON-ready plist with the rendered tree.  No plan is created
 when validation finds errors.  REPO-DIR and SLUG name the repository.
 With LAND non-nil, add land steps; with PUSH non-nil, add opt-in push
-steps after all merges complete."
+steps after all merges complete.  With BATCH non-nil, emit a single
+`batch-update' step for the merge phase."
   (let* ((prs (magit-dash-chain--fetch-prs slug repo-dir))
          (chain (magit-dash-chain-validate
                  (plist-put (magit-dash-chain-discover repo-dir root base prs)
                             :slug slug)))
          (errors (plist-get chain :errors))
          (plan (and (null errors)
-                    (magit-dash-chain-create-plan chain :land land :push push :origin origin))))
+                    (magit-dash-chain-create-plan
+                     chain :land land :push push :origin origin :batch batch))))
     (list :valid (if errors :false t)
           :errors (vconcat errors)
           :warnings (vconcat (plist-get chain :warnings))
@@ -1780,11 +2106,13 @@ steps after all merges complete."
                    []))))
 
 (defun magit-dash-chain-resume-json (plan-id)
-  "Resume chain plan PLAN-ID (subject to approval) and return a JSON-ready plist."
+  "Resume chain plan PLAN-ID non-blockingly and return a JSON-ready plist.
+Subject to approval gating; returns `:status' \"running\" immediately
+when asynchronous execution is enabled."
   (let ((plan (magit-dash-chain--plan plan-id)))
     (if (not (hitl-plan-approved-p plan))
         (list :status "awaiting_user_confirmation" :plan_id (hitl-plan-id plan))
-      (magit-dash-chain-resume plan)
+      (magit-dash-chain-resume plan t)
       (list :plan_id (hitl-plan-id plan)
             :status (symbol-name (hitl-plan-status plan))
             :steps (magit-dash-chain--results-json plan)

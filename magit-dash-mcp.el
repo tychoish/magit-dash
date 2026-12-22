@@ -595,7 +595,7 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
 ;;;; Tools 6-7: chain_plan, chain_resume
 
 (mcpkit-register-tool "chain_plan" 'magit-dash
-  :description "Discover and validate a chain or tree of dependent PRs (PR base -> head edges) under a root PR or branch, render it, and create a hitl-plan (domain magit-dash-chain) that merges parent/base branches into each child with --no-ff merge commits in topological order. Never rebases. Nothing is executed and nothing is pushed by default; with push=true the plan adds opt-in push steps at the end after all merges complete, and with land=true the plan contains push/merge-PR steps (both need plan approval). No plan is created when validation fails. Execute with hitl plan_execute (needs approval) and resume after a conflict with chain_resume."
+  :description "Discover and validate a chain or tree of dependent PRs (PR base -> head edges) under a root PR or branch, render it, and create a hitl-plan (domain magit-dash-chain) that merges parent/base branches into each child with --no-ff merge commits in topological order. Never rebases. Nothing is executed and nothing is pushed by default; with push=true the plan adds opt-in push steps at the end after all merges complete, with batch=true the merge phase uses one batch-update step, and with land=true the plan contains push/merge-PR steps (both need plan approval). No plan is created when validation fails. Execute with hitl plan_execute (needs approval) and poll hitl plan_status (summary mode)."
   :input-schema
   '(:type "object"
     :properties (:repo (:type "string"
@@ -607,7 +607,9 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
                 :land (:type "boolean"
                        :description "Also add explicit push + gh pr merge steps (default false).")
                 :push (:type "boolean"
-                       :description "Opt-in: push merged branches at the end after all merges complete (default false)."))
+                       :description "Opt-in: push merged branches at the end after all merges complete (default false).")
+                :batch (:type "boolean"
+                        :description "Use a single batch-update step for the merge phase (default false)."))
     :required ["repo" "root"])
   (let* ((repo (plist-get args :repo))
          (repo-dir (magit-dash-mcp--resolve-repo-dir repo))
@@ -617,10 +619,12 @@ REPO-DIR is nil when REPO is only an owner/name slug with no local checkout."
                                 (and (stringp base) (not (string-empty-p base)) base)
                                 (eq (plist-get args :land) t)
                                 'mcp
-                                (eq (plist-get args :push) t))))
+                                (eq (plist-get args :push) t)
+                                (eq (plist-get args :batch) t))))
 
 (mcpkit-register-tool "chain_resume" 'magit-dash
-  :description "Resume a chain plan after a halt (typically a merge conflict): retries failed/blocked steps, finishing an in-progress merge once its conflicts are resolved, then continues with the remaining steps. Subject to the same approval gating as plan_execute. Use hitl plan_status for read-only status."
+  :description "Resume a chain plan after a halt (typically a merge conflict): retries failed/blocked steps, finishing an in-progress merge once its conflicts are resolved, then continues with the remaining steps asynchronously and returns status running immediately. Prefer hitl plan_execute to drive execution and hitl plan_status (summary mode) to monitor."
+  :task-support 'optional
   :input-schema
   '(:type "object"
     :properties (:plan_id (:type "string" :description "Chain plan id."))
