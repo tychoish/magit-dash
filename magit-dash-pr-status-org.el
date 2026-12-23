@@ -328,18 +328,77 @@ text inside example/src/export/comment blocks."
          (unless (member "GROUP" tags)
            (org-set-tags (append tags (list "GROUP")))))))))
 
+(defun magit-dash-pr-status-org--pr-key (repo pr)
+  "Return normalized deduplication key (REPO-LOWER . PR-STR) for REPO and PR."
+  (when (and repo pr)
+    (let ((r (downcase (string-trim (format "%s" repo))))
+          (n (string-trim (format "%s" pr))))
+      (when (and (not (string-empty-p r)) (not (string-empty-p n)))
+        (cons r n)))))
+
+(defun magit-dash-pr-status-org--key-from-url (url)
+  "Extract normalized (REPO-LOWER . PR-STR) from GitHub PR URL, or nil."
+  (when (and (stringp url)
+             (string-match "\\`https?://[^/]+/\\([^/]+/[^/]+\\)/pull/\\([0-9]+\\)\\(?:/?\\|#.*\\|\\?.*\\)\\'" url))
+    (magit-dash-pr-status-org--pr-key (match-string 1 url) (match-string 2 url))))
+
 (defun magit-dash-pr-status-org--task-entries ()
-  "Return an alist ((REPO . PR) . MARKER) of entries with REPO and PR properties."
+  "Return an alist ((REPO . PR) . MARKER) of PR task entries.
+Matches entries with REPO and PR properties, or non-child entries with a
+GitHub PR URL property."
   (let (res)
     (org-with-wide-buffer
      (org-map-entries
       (lambda ()
-        (let ((repo (org-entry-get nil "REPO"))
-              (pr (org-entry-get nil "PR")))
-          (when (and repo pr)
-            (push (cons (cons repo pr) (copy-marker (point) t)) res))))
+        (let* ((repo (org-entry-get nil "REPO"))
+               (pr (org-entry-get nil "PR"))
+               (is-child (or (org-entry-get nil "ACTION")
+                             (org-entry-get nil "CHECK")))
+               (key (or (magit-dash-pr-status-org--pr-key repo pr)
+                        (and (not is-child)
+                             (magit-dash-pr-status-org--key-from-url
+                              (org-entry-get nil "URL"))))))
+          (when key
+            (push (cons (cons (or repo (car key)) (or pr (cdr key)))
+                        (copy-marker (point) t))
+                  res))))
       t))
     (nreverse res)))
+
+(defun magit-dash-pr-status-org--dedupe-entries (entries)
+  "Group ENTRIES by normalized key, deleting duplicate task subtrees.
+Returns an alist ((NORM-KEY . CANONICAL-ENTRY) ...), preferring an open
+heading as canonical when duplicates exist."
+  (let ((groups (make-hash-table :test #'equal))
+        (order nil)
+        (removed 0)
+        (result nil))
+    (dolist (e entries)
+      (let ((norm (magit-dash-pr-status-org--pr-key (caar e) (cdar e))))
+        (when norm
+          (unless (map-elt groups norm)
+            (push norm order))
+          (setf (map-elt groups norm)
+                (append (map-elt groups norm) (list e))))))
+    (dolist (norm (nreverse order))
+      (let* ((group (map-elt groups norm))
+             (canonical (or (seq-find (lambda (e)
+                                        (magit-dash-pr-status-org--task-open-p (cdr e)))
+                                      group)
+                            (car group))))
+        (dolist (e group)
+          (unless (eq e canonical)
+            (org-with-point-at (cdr e)
+              (org-back-to-heading t)
+              (let ((beg (point))
+                    (end (progn (org-end-of-subtree t t) (point))))
+                (delete-region beg end)))
+            (set-marker (cdr e) nil)
+            (cl-incf removed)))
+        (push (cons norm canonical) result)))
+    (when (> removed 0)
+      (message "magit-dash: removed %d duplicate PR task heading(s)" removed))
+    (nreverse result)))
 
 (defun magit-dash-pr-status-org--set-prop (prop value pos)
   "Set PROP to single-line VALUE on the entry at POS."
@@ -951,15 +1010,18 @@ open heading and must return non-nil to close it; otherwise every
 vanished open task closes and Summary is replaced.  SCOPE tags new/updated
 tasks when `me-reviews'."
   (magit-dash-pr-status-org--ensure-skeleton)
-  (let ((entries (magit-dash-pr-status-org--task-entries))
-        (seen nil)
-        (open-prs nil)
-        (closed-keys nil))
+  (let* ((raw-entries (magit-dash-pr-status-org--task-entries))
+         (grouped (magit-dash-pr-status-org--dedupe-entries raw-entries))
+         (seen nil)
+         (open-prs nil)
+         (closed-keys nil))
     (dolist (pr prs)
-      (let* ((key (cons (magit-dash-pr-status-org--line (plist-get pr :repo))
-                        (magit-dash-pr-status-org--line (plist-get pr :number))))
-             (hit (assoc key entries)))
-        (push key seen)
+      (let* ((repo-str (magit-dash-pr-status-org--line (plist-get pr :repo)))
+             (num-str (magit-dash-pr-status-org--line (plist-get pr :number)))
+             (key (cons repo-str num-str))
+             (norm (magit-dash-pr-status-org--pr-key repo-str num-str))
+             (hit (cdr (assoc norm grouped))))
+        (push norm seen)
         (if (magit-dash-pr-status-org--pr-closed-p pr)
             (progn
               (push key closed-keys)
@@ -974,21 +1036,23 @@ tasks when `me-reviews'."
     (when (or authoritative
               (and (not (functionp close-pred))
                    (magit-dash-pr-status-org--close-allowed-p prs)))
-      (dolist (e entries)
-        (unless (member (car e) seen)
-          (when (and (magit-dash-pr-status-org--task-open-p (cdr e))
-                     (or (not (functionp close-pred))
-                         (org-with-point-at (cdr e)
-                           (funcall close-pred (caar e) (cdar e)))))
-            (push (car e) closed-keys)
-            (magit-dash-pr-status-org--close-with-actions (cdr e))))))
+      (dolist (pair grouped)
+        (let ((norm (car pair))
+              (e (cdr pair)))
+          (unless (member norm seen)
+            (when (and (magit-dash-pr-status-org--task-open-p (cdr e))
+                       (or (not (functionp close-pred))
+                           (org-with-point-at (cdr e)
+                             (funcall close-pred (caar e) (cdar e)))))
+              (push (car e) closed-keys)
+              (magit-dash-pr-status-org--close-with-actions (cdr e)))))))
     (setq open-prs (nreverse open-prs))
     (magit-dash-pr-status-org--write-summary
      open-prs (functionp close-pred) closed-keys)
     (magit-dash-pr-status-org--update-group-heading open-prs)
     (org-with-wide-buffer
      (org-update-statistics-cookies t))
-    (dolist (e entries) (set-marker (cdr e) nil))))
+    (dolist (pair grouped) (set-marker (cddr pair) nil))))
 
 (defun magit-dash-pr-status-org--edit-file (file fn)
   "Call FN in an Org buffer holding FILE's content.

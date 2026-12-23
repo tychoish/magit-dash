@@ -757,5 +757,41 @@ Last refreshed: [2026-11-06 Fri 12:00]
         (should (string-match-p "- \\[X\\] fix 1 failing CI check" c3))
         (should (string-match-p "- \\[ \\] merge" c3))))))
 
+(ert-deftest md-test/sync-deduplicates-repeated-pr-headings ()
+  "Sync keeps only one task heading per PR even with existing duplicates or URL-only entries."
+  (let ((dup-fixture
+         "#+title: Open PR status
+* Summary
+* TODO [/] Open PRs :GROUP:
+:PROPERTIES:
+:ROLE: pr-group
+:END:
+** DONE old PR 1
+:PROPERTIES:
+:REPO: Casaphq/Go-Monorepo
+:PR: 1
+:URL: https://github.com/casaphq/go-monorepo/pull/1
+:END:
+** TODO duplicate PR 1
+:PROPERTIES:
+:URL: https://github.com/casaphq/go-monorepo/pull/1
+:END:
+** TODO another dup PR 1
+:PROPERTIES:
+:REPO: casaphq/go-monorepo
+:PR: 1
+:END:
+"))
+    (md-test/with-file f dup-fixture
+      (magit-dash-pr-status-sync-file (list (md-test/pr 1)) f)
+      (let ((content (md-test/slurp f)))
+        (should (= 1 (with-temp-buffer
+                       (insert content)
+                       (goto-char (point-min))
+                       (let ((count 0))
+                         (while (re-search-forward "^\\*\\* " nil t)
+                           (cl-incf count))
+                         count))))))))
+
 (provide 'test-magit-dash-pr-status-org)
 ;;; test-magit-dash-pr-status-org.el ends here
