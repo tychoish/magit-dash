@@ -118,6 +118,7 @@
 
 (ert-deftest magit-dash-which-key-timer-follows-buffer-and-restarts ()
   "Dashboard buffers retain their delay when which-key restarts its timer."
+  (skip-unless (locate-library "which-key"))
   (require 'which-key)
   (require 'magit-dash)
   (let ((magit-dash-which-key-idle-delay 0.05)
