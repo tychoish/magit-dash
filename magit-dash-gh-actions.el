@@ -29,6 +29,7 @@
 
 (require 'magit-dash-gh)
 
+(declare-function magit-dash-worktree-main-dir "magit-dash-worktree")
 (declare-function magit-toplevel "magit-git")
 (declare-function magit-get-current-branch "magit-git")
 (declare-function magit-dash-repo-p "magit-dash")
@@ -283,6 +284,80 @@ Creates an artifact directory under plans/ containing:
     (if run-id
         (magit-dash-gh-actions--step-run-info (plist-put ctx :run-id run-id))
       (magit-dash-gh-actions--step-list ctx))))
+
+;;; CI maintenance
+
+(defun magit-dash-gh-actions--context ()
+  "Return the selected repository directory and its current branch."
+  (let* ((dir (if (and (fboundp 'magit-dash--repo-at-point-p)
+                       (magit-dash--repo-at-point-p))
+                  (magit-dash-repo-path (magit-dash--repo-at-point))
+                (or (magit-toplevel)
+                    (user-error "Not inside a git repository"))))
+         (default-directory dir))
+    (list (if (fboundp 'magit-dash-worktree-main-dir)
+              (magit-dash-worktree-main-dir dir)
+            dir)
+          (magit-get-current-branch))))
+
+;;;###autoload
+(defun magit-dash-gh-actions-delete-caches (&optional repository-wide)
+  "Delete Actions caches for the current branch.
+With prefix argument REPOSITORY-WIDE, delete all repository caches."
+  (interactive "P")
+  (magit-dash-gh--check-gh)
+  (pcase-let* ((`(,dir ,branch) (magit-dash-gh-actions--context))
+               (args '("cache" "delete" "--all" "--succeed-on-no-caches")))
+    (unless repository-wide
+      (unless branch (user-error "Not on a branch"))
+      (setq args (append args (list "--ref" (concat "refs/heads/" branch)))))
+    (magit-dash-gh--run-process
+     args dir
+     (lambda (_output)
+       (message "magit-gh: deleted caches for %s"
+                (if repository-wide dir branch)))
+     (magit-dash-gh--make-error-handler "magit-gh" "delete caches"))))
+
+;;;###autoload
+(defun magit-dash-gh-actions-delete-repo-caches ()
+  "Delete all Actions caches for the selected repository."
+  (interactive)
+  (magit-dash-gh-actions-delete-caches t))
+
+;;;###autoload
+(defun magit-dash-gh-actions-rerun-last (&optional failed-only)
+  "Rerun the latest CI run on the current branch.
+With prefix argument FAILED-ONLY, rerun only its failed jobs."
+  (interactive "P")
+  (magit-dash-gh--check-gh)
+  (pcase-let ((`(,dir ,branch) (magit-dash-gh-actions--context)))
+    (unless branch (user-error "Not on a branch"))
+    (magit-dash-gh--run-process
+     (list "run" "list" "--branch" branch "--limit" "1"
+           "--json" "databaseId,status")
+     dir
+     (lambda (output)
+       (let ((run (car (json-parse-string output :array-type 'list
+                                        :object-type 'alist))))
+         (unless run (user-error "No CI runs found for branch %s" branch))
+         (unless (equal (map-elt run 'status) "completed")
+           (user-error "Latest CI run for %s has not completed" branch))
+         (magit-dash-gh--run-process
+          (append (list "run" "rerun" (number-to-string (map-elt run 'databaseId)))
+                  (when failed-only '("--failed")))
+          dir
+          (lambda (_output)
+            (message "magit-gh: requested rerun of #%s (%s)"
+                     (map-elt run 'databaseId)
+                     (if failed-only "failed jobs" "all jobs")))
+          (magit-dash-gh--make-error-handler "magit-gh" "rerun"))))
+     (magit-dash-gh--make-error-handler "magit-gh" "latest run"))))
+
+;;;###autoload
+(defun magit-dash-gh-actions-rerun-last-failed ()
+  "Rerun only failed jobs of the latest CI run on the current branch."
+  (interactive)
+  (magit-dash-gh-actions-rerun-last t))
 
 ;;; Workflow Dispatch API
 

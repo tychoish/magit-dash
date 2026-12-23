@@ -54,6 +54,14 @@
 (declare-function magit-dash--repo-at-point-p "magit-dash")
 (autoload 'magit-dash-pr-status-sync "magit-dash-pr-status-org" nil t)
 (autoload 'magit-dash-pr-status-visit-file "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-gh-actions-delete-caches
+  "magit-dash-gh-actions" nil t)
+(autoload 'magit-dash-gh-actions-delete-repo-caches
+  "magit-dash-gh-actions" nil t)
+(autoload 'magit-dash-gh-actions-rerun-last
+  "magit-dash-gh-actions" nil t)
+(autoload 'magit-dash-gh-actions-rerun-last-failed
+  "magit-dash-gh-actions" nil t)
 (defvar magit-dash-repo-list)
 
 ;;; Core helpers shared by all magit-dash-gh-* modules
@@ -1627,7 +1635,12 @@ to the other configured account."
    ("c" "Fetch PR comments"            magit-dash-pr-fetch)
    ("w" "Trigger workflow run"         magit-dash-gh-workflow-run)
    ("u" "Switch users"                 magit-dash-gh-auth-switch)
-   ("r" "Refresh status data"          magit-dash-status-refresh-all)]
+   ("rr" "Refresh status data"          magit-dash-status-refresh-all)]
+  ["CI maintenance"
+   ("kb" "Delete branch caches" magit-dash-gh-actions-delete-caches)
+   ("kr" "Delete repository caches" magit-dash-gh-actions-delete-repo-caches)
+   ("rf" "Rerun latest CI (failed jobs)" magit-dash-gh-actions-rerun-last-failed)
+   ("ra" "Rerun latest CI (all jobs)" magit-dash-gh-actions-rerun-last)]
   ["PR status (Org)"
    ("s" "Sync PR tasks to Org"         magit-dash-pr-status-sync)
    ("f" "Visit PR status Org file"     magit-dash-pr-status-visit-file)]
