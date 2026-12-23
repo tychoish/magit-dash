@@ -106,5 +106,25 @@
     (magit-dash--update-entry first)
     (should-not tabulated-list-entries)))
 
+(ert-deftest magit-dash-views-fold-worktrees ()
+  (let* ((parent (magit-dash-repo--make :name "parent" :path "/tmp/parent/"))
+         (wt (magit-dash-repo--make :name "wt" :path "/tmp/parent-wt/"
+                                    :parent "/tmp/parent/" :worktree t))
+         (other (magit-dash-repo--make :name "other" :path "/tmp/other/"))
+         (magit-dash-repo-list (list parent wt other))
+         (magit-dash-columns '((name . t))))
+    (with-temp-buffer
+      (magit-dash-mode)
+      (magit-dash--view-render (dashux-state-create))
+      (should (= 3 (length tabulated-list-entries)))
+      (goto-char (point-min))
+      (should (magit-dash--goto-path "/tmp/parent/"))
+      (should (string-match-p "▾ parent" (buffer-string)))
+      (dashux-toggle-fold)
+      (should (= 2 (length tabulated-list-entries)))
+      (should (string-match-p "▸ parent" (buffer-string)))
+      (dashux-toggle-fold)
+      (should (= 3 (length tabulated-list-entries))))))
+
 (provide 'test-magit-dash-views)
 ;;; test-magit-dash-views.el ends here

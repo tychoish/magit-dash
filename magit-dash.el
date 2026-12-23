@@ -3471,6 +3471,21 @@ TARGET may be a buffer, window, frame, or nil (defaults to current buffer)."
             cells)
    'vector))
 
+(defvar-local magit-dash--view-children-map nil
+  "Hash table mapping normalized parent repo path to child repos in current view.")
+
+(defun magit-dash--fold-prefix (repo)
+  "Return hierarchy fold indicator or indent prefix for REPO."
+  (when (and magit-dash--view-children-map
+             (> (hash-table-count magit-dash--view-children-map) 0))
+    (let* ((path (magit-dash--normalize-path (magit-dash-repo-path repo)))
+           (has-children (dashux-fold-has-children-p path magit-dash--view-children-map))
+           (parent (magit-dash-repo-parent repo)))
+      (cond
+       (has-children (concat (dashux-fold-indicator path t) " "))
+       (parent "  ")
+       (t "  ")))))
+
 (defun magit-dash--build-entry (repo)
   "Return a `tabulated-list-entries' entry for REPO using enabled columns.
 Uses cached stats without blocking; stale or absent stats show as placeholders
@@ -3493,13 +3508,15 @@ until `magit-dash--populate-stats-async' updates them."
                                               (gethash (magit-dash-repo-path repo) magit-dash--submodule-path-set)))
                               (is-missing (magit-dash--repo-missing-p repo))
                               (is-marked (member (magit-dash-repo-path repo) magit-dash--marked-paths))
-                              (display (cond
-                                        (subm-name subm-name)
-                                        ((and (magit-dash-repo-worktree repo)
-                                              (magit-dash-repo-branch repo)
-                                              (not (string-empty-p (magit-dash-repo-branch repo))))
-                                         (magit-dash--format-worktree-name repo))
-                                        (t (magit-dash-repo-name repo))))
+                              (fold-prefix (or (magit-dash--fold-prefix repo) ""))
+                              (base-display (cond
+                                             (subm-name subm-name)
+                                             ((and (magit-dash-repo-worktree repo)
+                                                   (magit-dash-repo-branch repo)
+                                                   (not (string-empty-p (magit-dash-repo-branch repo))))
+                                              (magit-dash--format-worktree-name repo))
+                                             (t (magit-dash-repo-name repo))))
+                              (display (concat fold-prefix base-display))
                               (base-face (if is-marked
                                             '(bold magit-dash-repo-name-face)
                                           'magit-dash-repo-name-face))
@@ -6257,7 +6274,14 @@ KILL and WINDOW are passed through to `quit-window'."
 
 (defun magit-dash--view-repos ()
   "Return visible repositories including already-cached discovered children."
-  (magit-dash--view-select (magit-dash--sorted-repos magit-dash-repo-list)))
+  (let* ((all (magit-dash--view-select (magit-dash--sorted-repos magit-dash-repo-list)))
+         (backend (ignore-errors (dashux-backend-for-mode))))
+    (if backend
+        (progn
+          (setq magit-dash--view-children-map (dashux-fold-children-map backend all))
+          (dashux-fold-filter-items backend all))
+      (setq magit-dash--view-children-map nil)
+      all)))
 
 (defun magit-dash--view-value (repo attribute)
   "Return cached REPO's value for ATTRIBUTE without running Git."
@@ -6350,7 +6374,17 @@ KILL and WINDOW are passed through to `quit-window'."
   (lambda (_state)
     (let ((buffer (generate-new-buffer "*magit-dash-repos[all]*")))
       (with-current-buffer buffer (magit-dash-mode))
-      buffer))))
+      buffer))
+  :item-key-fn
+  (lambda (repo)
+    (magit-dash--normalize-path (magit-dash-repo-path repo)))
+  :parent-key-fn
+  (lambda (repo)
+    (when-let* ((parent (magit-dash-repo-parent repo)))
+      (magit-dash--normalize-path parent)))
+  :item-at-point-fn
+  (lambda ()
+    (magit-dash--normalize-path (magit-dash--path-at (point))))))
 
 (provide 'magit-dash)
 
