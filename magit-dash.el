@@ -1334,10 +1334,10 @@ Returns nil if the repo has no commits yet."
                          (string-trim (with-temp-buffer
                                         (insert-file-contents head-file)
                                         (buffer-string))))))
-    (if-let* ((_ (string-prefix-p "ref: " head))
+    (if-let* (((string-prefix-p "ref: " head))
               (common-dir (magit-dash--resolve-common-git-dir path))
               (ref-path (expand-file-name (substring head 5) common-dir))
-              (_ (file-exists-p ref-path)))
+              ((file-exists-p ref-path)))
         (string-trim (with-temp-buffer
                        (insert-file-contents ref-path)
                        (buffer-string)))
