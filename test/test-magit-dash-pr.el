@@ -1435,6 +1435,26 @@
                        (seq-map (lambda (e) (map-elt (plist-get (car e) :pr) 'title))
                                 tabulated-list-entries)))))))
 
+(ert-deftest magit-dash-pr/checks-first-five-vanished-prs ()
+  "Check the first five keys and report only merged PRs."
+  (with-temp-buffer
+    (let ((keys (mapcar (lambda (n) (cons "org/r" n)) (number-sequence 1 7)))
+          calls reported)
+      (cl-letf (((symbol-function 'magit-dash-gh--run-process)
+                 (lambda (args _dir on-success _on-error)
+                   (let ((num (string-to-number (nth 2 args))))
+                     (push num calls)
+                     (funcall on-success
+                              (if (= num 2)
+                                  "{\"state\":\"MERGED\"}"
+                                "{\"state\":\"CLOSED\",\"mergedAt\":null}")))))
+                ((symbol-function 'magit-dash-pr-dashboard--report-merged)
+                 (lambda (merged) (setq reported (append reported merged)))))
+        (magit-dash-pr-dashboard--check-vanished-merged
+         (current-buffer) keys temporary-file-directory)
+        (should (equal (nreverse calls) '(1 2 3 4 5)))
+        (should (equal reported '(("org/r" . 2))))))))
+
 (ert-deftest magit-dash-pr/refresh-entries-drops-pr-no-longer-open ()
   "Under the open filter a PR that merged leaves the table, other rows stay."
   (with-temp-buffer

@@ -482,7 +482,7 @@ or `pr_number' (.wt/pr-<n>)."
                               :worktree_path wt-path
                               :status "existing")
                         worktree-results))
-              (let* ((entry (list :number num :repo repo-slug :pr pr))
+              (let* ((entry (list :number num :repo repo-slug :pr pr :repo-dir repo-dir))
                      (wt-path (condition-case nil
                                   (magit-dash-pr--create-worktree-for-entry entry nil)
                                 (error nil))))
@@ -534,7 +534,7 @@ or `pr_number' (.wt/pr-<n>)."
         (let ((deleted 0)
               (skipped 0))
           (dolist (num pr-numbers)
-            (let* ((entry (list :number num :repo repo-slug :pr nil))
+            (let* ((entry (list :number num :repo repo-slug :pr nil :repo-dir repo-dir))
                    (res (magit-dash-pr--clean-worktree-for-entry entry nil)))
               (cond
                ((eq res :deleted) (cl-incf deleted))

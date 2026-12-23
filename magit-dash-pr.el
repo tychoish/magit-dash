@@ -2630,27 +2630,26 @@ NEW-ENTRIES.  VANISHED contains previously open entries missing from an
 (defun magit-dash-pr-dashboard--check-vanished-merged (buf vanished dir)
   "Asynchronously check whether VANISHED PR keys merged and notify in BUF.
 Checks at most 5 vanished PRs to avoid spawning bursts on filter changes."
-  (when (and vanished (<= (length vanished) 5))
-    (seq-do
-     (lambda (key)
-       (let ((repo (car key))
-             (num (cdr key)))
-         (when (and (stringp repo) (integerp num))
-           (magit-dash-gh--run-process
-            (list "pr" "view" (number-to-string num)
-                  "--repo" repo "--json" "state,mergedAt")
-            dir
-            (lambda (out)
-              (let ((data (ignore-errors
-                            (json-parse-string out :object-type 'alist))))
-                (when (and data (magit-dash-pr--pr-merged-p data))
-                  (when (buffer-live-p buf)
-                    (with-current-buffer buf
-                      (cl-pushnew key magit-dash-pr-dashboard--last-merged-keys
-                                  :test #'equal)))
-                  (magit-dash-pr-dashboard--report-merged (list key)))))
-            #'ignore))))
-     vanished)))
+  (seq-do
+   (lambda (key)
+     (let ((repo (car key))
+           (num (cdr key)))
+       (when (and (stringp repo) (integerp num))
+         (magit-dash-gh--run-process
+          (list "pr" "view" (number-to-string num)
+                "--repo" repo "--json" "state,mergedAt")
+          dir
+          (lambda (out)
+            (let ((data (ignore-errors
+                          (json-parse-string out :object-type 'alist))))
+              (when (and data (magit-dash-pr--pr-merged-p data))
+                (when (buffer-live-p buf)
+                  (with-current-buffer buf
+                    (cl-pushnew key magit-dash-pr-dashboard--last-merged-keys
+                                :test #'equal)))
+                (magit-dash-pr-dashboard--report-merged (list key)))))
+          #'ignore))))
+   (seq-take vanished 5)))
 
 (defun magit-dash-pr-dashboard--refresh-scoped ()
   "Fetch PRs matching current filters and repopulate the PR table.
@@ -4642,7 +4641,8 @@ explicit yes."
   (let* ((pr-num (plist-get entry :number))
          (repo (plist-get entry :repo))
          (raw-pr (plist-get entry :pr))
-         (local-path (magit-dash-pr-dashboard--find-local-path repo))
+         (local-path (or (plist-get entry :repo-dir)
+                         (magit-dash-pr-dashboard--find-local-path repo)))
          (repo-dir (and local-path (expand-file-name (magit-dash-worktree-main-dir local-path))))
          (entry-state (upcase (or (plist-get entry :state)
                                   (and raw-pr (map-elt raw-pr 'state))

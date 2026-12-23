@@ -607,6 +607,7 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
                 ((symbol-function 'magit-dash-pr--create-worktree-for-entry)
                  (lambda (entry &optional _sw)
                    (let ((num (plist-get entry :number)))
+                     (should (magit-dash-pr--path-equal-p (plist-get entry :repo-dir) repo))
                      (push num created)
                      (format "%s/.wt/cr-%d" repo num))))
                 ((symbol-function 'magit-dash-pr-delete-worktree)
@@ -676,6 +677,38 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
             (should (= 1 (plist-get res :created)))
             (should (= 0 (plist-get res :existing)))
             (should (equal '(99) created)))))))))
+
+(ert-deftest magit-dash-mcp/targeted-cleanup-without-repo-registry ()
+  "The worker uses the explicit checkout and preserves unsafe worktrees."
+  (magit-dash-mcp-test--with-repo repo
+    (let ((default-directory temporary-file-directory)
+          (magit-dash-repo-list nil)
+          (worktrees nil)
+          (oid (magit-git-string "-C" repo "rev-parse" "HEAD")))
+      (dolist (num '(1 2 3))
+        (let ((path (expand-file-name (format ".wt/pr-%d" num) repo)))
+          (magit-dash-mcp-test--git repo "worktree" "add" "-q"
+                                    "-b" (format "feature-%d" num) path)
+          (push (cons num path) worktrees)))
+      (with-temp-file (expand-file-name "dirty.txt" (alist-get 2 worktrees))
+        (insert "dirty\n"))
+      (magit-dash-mcp-test--git (alist-get 3 worktrees) "commit" "-q"
+                                "--allow-empty" "-m" "unpublished")
+      (cl-letf (((symbol-function 'magit-dash-pr--fetch-pr)
+                 (lambda (_slug num dir)
+                   (should (magit-dash-pr--path-equal-p dir repo))
+                   `((number . ,num)
+                     (headRefName . ,(format "feature-%d" num))
+                     (headRefOid . ,oid)
+                     (state . "MERGED")
+                     (mergedAt . "2026-01-01T00:00:00Z")))))
+        (let ((result (magit-dash-mcp--worker-clean-merged-worktrees
+                       (list :repo-dir repo :slug "owner/repo" :pr_numbers [1 2 3]))))
+          (should (= (plist-get result :deleted) 1))
+          (should (= (plist-get result :skipped) 2))
+          (should-not (file-exists-p (alist-get 1 worktrees)))
+          (should (file-directory-p (alist-get 2 worktrees)))
+          (should (file-directory-p (alist-get 3 worktrees))))))))
 
 (ert-deftest magit-dash-mcp/list-and-clean-scan-parity ()
   "MCP list and cleanup scan agree on PR matching, missing PRs, and dirty flags."

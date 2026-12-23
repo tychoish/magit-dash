@@ -345,7 +345,7 @@ text inside example/src/export/comment blocks."
 (defun magit-dash-pr-status-org--task-entries ()
   "Return an alist ((REPO . PR) . MARKER) of PR task entries.
 Matches entries with REPO and PR properties, or non-child entries with a
-GitHub PR URL property."
+GitHub PR URL property.  Excludes archived subtrees."
   (let (res)
     (org-with-wide-buffer
      (org-map-entries
@@ -362,43 +362,86 @@ GitHub PR URL property."
             (push (cons (cons (or repo (car key)) (or pr (cdr key)))
                         (copy-marker (point) t))
                   res))))
-      t))
+      t nil 'archive))
     (nreverse res)))
 
+(defun magit-dash-pr-status-org--merge-duplicate (source target entries)
+  "Move the subtree at SOURCE into the archived history under TARGET.
+ENTRIES contains the task markers that may be invalidated by the move."
+  (let* ((start (marker-position source))
+         (end (org-with-point-at source (org-end-of-subtree t t) (point)))
+         (subtree (buffer-substring-no-properties start end))
+         (moved (seq-filter (lambda (entry)
+                              (let ((pos (marker-position (cdr entry))))
+                                (and pos (<= start pos) (< pos end))))
+                            entries)))
+    (atomic-change-group
+      (delete-region start end)
+      (org-with-point-at target
+        (let* ((level (org-current-level))
+               (history (cdr (assoc "duplicate-pr-history"
+                                    (magit-dash-pr-status-org--direct-children-with-prop
+                                     target "ROLE")))))
+          (if history
+              (progn
+                (goto-char history)
+                (set-marker history nil))
+            (org-end-of-subtree t t)
+            (unless (bolp) (insert "\n"))
+            (insert (make-string (1+ level) ?*) " Duplicate PR task history\n")
+            (forward-line -1)
+            (org-set-tags (list org-archive-tag))
+            (org-entry-put nil "ROLE" "duplicate-pr-history"))
+          (org-end-of-subtree t t)
+          (unless (bolp) (insert "\n"))
+          (org-paste-subtree (+ level 2) subtree t))))
+    (dolist (entry moved)
+      (set-marker (cdr entry) nil))))
+
+(defun magit-dash-pr-status-org--outer-duplicate-p (entry group)
+  "Return non-nil if ENTRY is not inside another task from GROUP."
+  (org-with-point-at (cdr entry)
+    (let ((ancestor nil))
+      (while (and (not ancestor) (org-up-heading-safe))
+        (setq ancestor
+              (seq-some (lambda (other)
+                          (eql (marker-position (cdr other)) (point)))
+                        group)))
+      (not ancestor))))
+
 (defun magit-dash-pr-status-org--dedupe-entries (entries)
-  "Group ENTRIES by normalized key, deleting duplicate task subtrees.
+  "Group ENTRIES by normalized key, merging duplicates into task history.
 Returns an alist ((NORM-KEY . CANONICAL-ENTRY) ...), preferring an open
-heading as canonical when duplicates exist."
+heading among the outermost tasks with the same key."
   (let ((groups (make-hash-table :test #'equal))
         (order nil)
-        (removed 0)
+        (merged 0)
         (result nil))
-    (dolist (e entries)
-      (let ((norm (magit-dash-pr-status-org--pr-key (caar e) (cdar e))))
+    (dolist (entry entries)
+      (let ((norm (magit-dash-pr-status-org--pr-key (caar entry) (cdar entry))))
         (when norm
           (unless (map-elt groups norm)
             (push norm order))
-          (setf (map-elt groups norm)
-                (append (map-elt groups norm) (list e))))))
+          (push entry (map-elt groups norm)))))
     (dolist (norm (nreverse order))
-      (let* ((group (map-elt groups norm))
-             (canonical (or (seq-find (lambda (e)
-                                        (magit-dash-pr-status-org--task-open-p (cdr e)))
-                                      group)
-                            (car group))))
-        (dolist (e group)
-          (unless (eq e canonical)
-            (org-with-point-at (cdr e)
-              (org-back-to-heading t)
-              (let ((beg (point))
-                    (end (progn (org-end-of-subtree t t) (point))))
-                (delete-region beg end)))
-            (set-marker (cdr e) nil)
-            (cl-incf removed)))
-        (push (cons norm canonical) result)))
-    (when (> removed 0)
-      (message "magit-dash: removed %d duplicate PR task heading(s)" removed))
-    (nreverse result)))
+      (let* ((group (seq-filter (lambda (entry) (marker-buffer (cdr entry)))
+                                (nreverse (map-elt groups norm))))
+             (outer (seq-filter (lambda (entry)
+                                  (magit-dash-pr-status-org--outer-duplicate-p entry group))
+                                group))
+             (canonical (or (seq-find (lambda (entry)
+                                        (magit-dash-pr-status-org--task-open-p (cdr entry)))
+                                      outer)
+                            (car outer))))
+        (when canonical
+          (dolist (entry group)
+            (when (and (not (eq entry canonical)) (marker-buffer (cdr entry)))
+              (magit-dash-pr-status-org--merge-duplicate (cdr entry) (cdr canonical) entries)
+              (cl-incf merged)))
+          (push (cons norm canonical) result))))
+    (when (> merged 0)
+      (message "magit-dash: merged %d duplicate PR task heading(s) into history" merged))
+    (seq-filter (lambda (pair) (marker-buffer (cddr pair))) (nreverse result))))
 
 (defun magit-dash-pr-status-org--set-prop (prop value pos)
   "Set PROP to single-line VALUE on the entry at POS."

@@ -758,7 +758,7 @@ Last refreshed: [2026-11-06 Fri 12:00]
         (should (string-match-p "- \\[ \\] merge" c3))))))
 
 (ert-deftest md-test/sync-deduplicates-repeated-pr-headings ()
-  "Sync keeps only one task heading per PR even with existing duplicates or URL-only entries."
+  "Sync retains one active PR and keeps complete duplicate subtrees in history."
   (let ((dup-fixture
          "#+title: Open PR status
 * Summary
@@ -770,10 +770,23 @@ Last refreshed: [2026-11-06 Fri 12:00]
 :PROPERTIES:
 :REPO: Casaphq/Go-Monorepo
 :PR: 1
+:OWNER_NOTE: historical
 :URL: https://github.com/casaphq/go-monorepo/pull/1
 :END:
+CLOSED: [2026-01-01 Thu]
+:LOGBOOK:
+- State \"DONE\" from \"TODO\" [2026-01-01 Thu]
+:END:
+Manual historical note
+*** TODO Historical child
+:PROPERTIES:
+:REPO: casaphq/go-monorepo
+:PR: 2
+:END:
+Historical child body
 ** TODO duplicate PR 1
 :PROPERTIES:
+:OWNER_NOTE: active
 :URL: https://github.com/casaphq/go-monorepo/pull/1
 :END:
 ** TODO another dup PR 1
@@ -781,10 +794,27 @@ Last refreshed: [2026-11-06 Fri 12:00]
 :REPO: casaphq/go-monorepo
 :PR: 1
 :END:
+Manual open duplicate note
+*** Open duplicate child
 "))
     (md-test/with-file f dup-fixture
-      (magit-dash-pr-status-sync-file (list (md-test/pr 1)) f)
+      (dotimes (_ 2)
+        (magit-dash-pr-status-sync-file (list (md-test/pr 1)) f))
       (let ((content (md-test/slurp f)))
+        (with-temp-buffer
+          (insert content)
+          (org-mode)
+          (let ((tasks (magit-dash-pr-status-org--task-entries)))
+            (should (= (length tasks) 1))
+            (should (equal (org-entry-get (cdar tasks) "OWNER_NOTE") "active")))
+          (goto-char (point-min))
+          (should (re-search-forward "^\\*\\*\\* Duplicate PR task history.*:ARCHIVE:" nil t))
+          (dolist (text '("DONE old PR 1" ":OWNER_NOTE: historical" "CLOSED: [2026-01-01 Thu]"
+                          ":LOGBOOK:" "- State \"DONE\" from \"TODO\""
+                          "Manual historical note" "TODO Historical child"
+                          ":PR: 2" "Historical child body" "TODO another dup PR 1"
+                          "Manual open duplicate note" "Open duplicate child"))
+            (should (search-forward text nil t))))
         (should (= 1 (with-temp-buffer
                        (insert content)
                        (goto-char (point-min))
