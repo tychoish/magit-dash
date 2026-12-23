@@ -28,10 +28,28 @@
   (let* ((pr '((number . 7) (baseRefName . "parent") (headRefName . "child")))
          (tabulated-list-entries
           (list (list (list :repo "o/r" :pr '((number . 6) (headRefName . "parent"))) []))))
-    (should (string-match-p "6\\'"
-                            (magit-dash-pr-dashboard--format-status pr "o/r" nil)))
+    (let ((status (magit-dash-pr-dashboard--format-status pr "o/r" nil)))
+      (should (string-match-p "6\\'" status))
+      (should (string-match-p "←\\|nf-oct-arrow_left"
+                              (or (get-text-property 0 'display status) status))))
     (should-not (string-match-p "6"
                                 (magit-dash-pr-dashboard--format-status pr "other/r" nil)))))
+
+(ert-deftest magit-dash-pr-dashboard-detect-merged-transitions ()
+  (let* ((open-1 (list (list :repo "o/r" :number 1 :pr '((number . 1) (state . "OPEN"))) []))
+         (open-2 (list (list :repo "o/r" :number 2 :pr '((number . 2) (state . "OPEN"))) []))
+         (merged-1 (list (list :repo "o/r" :number 1
+                               :pr '((number . 1) (state . "MERGED")
+                                     (mergedAt . "2026-12-22T00:00:00Z")))
+                         [])))
+    (should (equal '(("o/r" . 1))
+                   (car (magit-dash-pr-dashboard--detect-merged
+                         (list open-1 open-2) (list merged-1 open-2) '(:state "all")))))
+    (should (equal '(("o/r" . 1))
+                   (cdr (magit-dash-pr-dashboard--detect-merged
+                         (list open-1 open-2) (list open-2) '(:state "open")))))
+    (should-not (cdr (magit-dash-pr-dashboard--detect-merged
+                      (list open-1 open-2) (list open-2) '(:state "all"))))))
 
 (ert-deftest magit-dash-pr-dashboard-status-stack-root ()
   (let* ((pr '((number . 6) (baseRefName . "main") (headRefName . "parent")

@@ -1098,8 +1098,9 @@ when review threads await a reply from the current user."
                    (propertize "conflict" 'face 'error))
                  (when parent
                    (concat (magit-dash-pr-dashboard--icon
-                            "nf-oct-arrow_right" "→" nil
-                            "Stacked onto this PR (its head branch is this PR's base)")
+                            "nf-oct-arrow_left" "←" nil
+                            (format "Stacked on PR #%d (this PR's base is its head branch)"
+                                    (map-elt (plist-get (car parent) :pr) 'number)))
                            (number-to-string (map-elt (plist-get (car parent) :pr) 'number))))
                  (magit-dash-pr-dashboard--format-local repo number)
                  (when (> awaiting 0)
@@ -1684,26 +1685,38 @@ the format, header and rows are rebuilt first when their widths disagree."
     (tabulated-list-init-header)
     (setq tabulated-list-entries
           (magit-dash-pr-dashboard--rebuilt-entries tabulated-list-entries)))
-  (let ((saved (seq-map (lambda (win)
-                          (list win
-                                (magit-dash-pr-dashboard--key-at (window-point win))
-                                (magit-dash-pr-dashboard--key-at (window-start win))
-                                (save-excursion
-                                  (goto-char (window-point win))
-                                  (current-column))))
-                        (get-buffer-window-list nil nil t))))
+  (let* ((buf-key (magit-dash-pr-dashboard--key-at (point)))
+         (buf-line (line-number-at-pos (point)))
+         (buf-col (current-column))
+         (saved (seq-map (lambda (win)
+                           (list win
+                                 (magit-dash-pr-dashboard--key-at (window-point win))
+                                 (magit-dash-pr-dashboard--key-at (window-start win))
+                                 (save-excursion
+                                   (goto-char (window-point win))
+                                   (current-column))
+                                 (line-number-at-pos (window-point win))))
+                         (get-buffer-window-list nil nil t))))
     (tabulated-list-print t)
+    (if (and buf-key (magit-dash-pr-dashboard--goto-key buf-key))
+        (move-to-column buf-col)
+      (goto-char (point-min))
+      (forward-line (1- (max 1 (min buf-line (count-lines (point-min) (point-max))))))
+      (move-to-column buf-col))
     (seq-do (lambda (item)
-              (pcase-let ((`(,win ,point-key ,start-key ,col) item))
-                (when (and point-key (window-live-p win))
+              (pcase-let ((`(,win ,point-key ,start-key ,col ,line) item))
+                (when (window-live-p win)
                   (when start-key
                     (save-excursion
                       (when (magit-dash-pr-dashboard--goto-key start-key)
                         (set-window-start win (point) t))))
                   (save-excursion
-                    (when (magit-dash-pr-dashboard--goto-key point-key)
-                      (move-to-column col)
-                      (set-window-point win (point)))))))
+                    (if (and point-key (magit-dash-pr-dashboard--goto-key point-key))
+                        (move-to-column col)
+                      (goto-char (point-min))
+                      (forward-line (1- (max 1 (min line (count-lines (point-min) (point-max))))))
+                      (move-to-column col))
+                    (set-window-point win (point))))))
             saved)
     (magit-dash-pr-dashboard--update-directory)))
 
@@ -2569,6 +2582,76 @@ discovery query runs and no other row changes."
         (magit-dash-pr-dashboard-refresh-entries (seq-map #'car tabulated-list-entries)))
     (magit-dash-pr-dashboard--refresh-scoped)))
 
+(defvar-local magit-dash-pr-dashboard--last-merged-keys nil
+  "List of (REPO . NUMBER) keys detected as newly merged on the last refresh.")
+
+(defun magit-dash-pr-dashboard--detect-merged (prev-entries new-entries filters)
+  "Return (NOW-MERGED . VANISHED) comparing PREV-ENTRIES against NEW-ENTRIES.
+NOW-MERGED contains entries that transitioned from open to merged within
+NEW-ENTRIES.  VANISHED contains previously open entries missing from an
+\"open\" discovery under FILTERS."
+  (let* ((state (downcase (or (plist-get filters :state) "open")))
+         (prev-open (make-hash-table :test #'equal))
+         (new-keys (make-hash-table :test #'equal))
+         (now-merged nil)
+         (vanished nil))
+    (seq-do (lambda (entry)
+              (let* ((id (car entry))
+                     (pr (plist-get id :pr))
+                     (key (magit-dash-pr-dashboard--entry-key id)))
+                (when (and key pr (not (magit-dash-pr--pr-merged-p pr)))
+                  (setf (map-elt prev-open key) entry))))
+            prev-entries)
+    (seq-do (lambda (entry)
+              (let* ((id (car entry))
+                     (pr (plist-get id :pr))
+                     (key (magit-dash-pr-dashboard--entry-key id)))
+                (when key
+                  (setf (map-elt new-keys key) t)
+                  (when (and (map-elt prev-open key)
+                             pr
+                             (magit-dash-pr--pr-merged-p pr))
+                    (push key now-merged)))))
+            new-entries)
+    (when (string= state "open")
+      (map-do (lambda (key _entry)
+                (unless (map-elt new-keys key)
+                  (push key vanished)))
+              prev-open))
+    (cons (nreverse now-merged) (nreverse vanished))))
+
+(defun magit-dash-pr-dashboard--report-merged (merged-keys)
+  "Report MERGED-KEYS in the echo area and structured log."
+  (when merged-keys
+    (let ((labels (seq-map (lambda (k) (format "%s#%s" (car k) (cdr k)))
+                           merged-keys)))
+      (message "magit-gh: merged PR(s): %s" (string-join labels ", ")))))
+
+(defun magit-dash-pr-dashboard--check-vanished-merged (buf vanished dir)
+  "Asynchronously check whether VANISHED PR keys merged and notify in BUF.
+Checks at most 5 vanished PRs to avoid spawning bursts on filter changes."
+  (when (and vanished (<= (length vanished) 5))
+    (seq-do
+     (lambda (key)
+       (let ((repo (car key))
+             (num (cdr key)))
+         (when (and (stringp repo) (integerp num))
+           (magit-dash-gh--run-process
+            (list "pr" "view" (number-to-string num)
+                  "--repo" repo "--json" "state,mergedAt")
+            dir
+            (lambda (out)
+              (let ((data (ignore-errors
+                            (json-parse-string out :object-type 'alist))))
+                (when (and data (magit-dash-pr--pr-merged-p data))
+                  (when (buffer-live-p buf)
+                    (with-current-buffer buf
+                      (cl-pushnew key magit-dash-pr-dashboard--last-merged-keys
+                                  :test #'equal)))
+                  (magit-dash-pr-dashboard--report-merged (list key)))))
+            #'ignore))))
+     vanished)))
+
 (defun magit-dash-pr-dashboard--refresh-scoped ()
   "Fetch PRs matching current filters and repopulate the PR table.
 When invoked outside `magit-dash-pr-dashboard-mode', safely redirects
@@ -2623,7 +2706,14 @@ other buffers."
                   (and (derived-mode-p 'magit-dash-pr-dashboard-mode)
                        (equal filters magit-dash-pr-dashboard--filters))))
            (with-current-buffer buf
-             (let ((all-entries (or (magit-dash-pr-dashboard--parse-output output filters t) nil)))
+             (let* ((prev-entries (or magit-dash-pr-dashboard--all-entries
+                                      tabulated-list-entries))
+                    (all-entries (or (magit-dash-pr-dashboard--parse-output output filters t) nil))
+                    (transitions (and prev-entries
+                                      (magit-dash-pr-dashboard--detect-merged
+                                       prev-entries all-entries filters)))
+                    (now-merged (car transitions))
+                    (vanished (cdr transitions)))
                (setq magit-dash-pr-dashboard--all-entries all-entries)
                (seq-do (lambda (entry)
                          (magit-dash-pr-dashboard--cache-row
@@ -2634,16 +2724,26 @@ other buffers."
                (setq tabulated-list-entries
                      (magit-dash-pr-dashboard--apply-filters all-entries filters))
                (magit-dash-pr-dashboard--evict-ghosts
-                filters tabulated-list-entries output))
-             (magit-dash-pr-dashboard--update-mode-line)
-             (setq tabulated-list-format
-                   (magit-dash-pr-dashboard--build-format
-                    (window-width (get-buffer-window buf t))
-                    tabulated-list-entries))
-             (tabulated-list-init-header)
-             (magit-dash-pr-dashboard--print)
-             (message "magit-gh: %d PR(s)"
-                      (length tabulated-list-entries)))
+                filters tabulated-list-entries output)
+               (setq magit-dash-pr-dashboard--last-merged-keys now-merged)
+               (magit-dash-pr-dashboard--update-mode-line)
+               (setq tabulated-list-format
+                     (magit-dash-pr-dashboard--build-format
+                      (window-width (get-buffer-window buf t))
+                      tabulated-list-entries))
+               (tabulated-list-init-header)
+               (magit-dash-pr-dashboard--print)
+               (if now-merged
+                   (message "magit-gh: %d PR(s) — merged: %s"
+                            (length tabulated-list-entries)
+                            (string-join (seq-map (lambda (k)
+                                                    (format "%s#%s" (car k) (cdr k)))
+                                                  now-merged)
+                                         ", "))
+                 (message "magit-gh: %d PR(s)"
+                          (length tabulated-list-entries)))
+               (when vanished
+                 (magit-dash-pr-dashboard--check-vanished-merged buf vanished dir))))
            (unless (plist-get filters :repo)
              (magit-dash-pr-dashboard--enrich-ci
               buf (or (plist-get filters :state) "open") dir))
