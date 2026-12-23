@@ -3377,12 +3377,25 @@ buffer, or restores the default timer when outside."
           (which-key--start-timer magit-dash-which-key-idle-delay)
         (which-key--start-timer)))))
 
+(defun magit-dash--which-key-start-timer (original &optional delay secondary)
+  "Call ORIGINAL with a dashboard delay, preserving SECONDARY timers."
+  (funcall original
+           (if (and (not secondary) magit-dash-which-key-idle-delay
+                    (with-current-buffer (window-buffer (selected-window))
+                      (derived-mode-p 'magit-dash-mode)))
+               magit-dash-which-key-idle-delay
+             delay)
+           secondary))
+
 (defun magit-dash--which-key-setup ()
   "Hook function to configure `which-key' when entering `magit-dash-mode'.
 Registers command abbreviations and adjusts idle delay."
   (magit-dash--which-key-register-replacements)
   (when magit-dash-which-key-idle-delay
+    (advice-add 'which-key--start-timer :around #'magit-dash--which-key-start-timer)
     (add-hook 'window-selection-change-functions #'magit-dash--which-key-sync-timer)
+    (add-hook 'window-buffer-change-functions #'magit-dash--which-key-sync-timer)
+    (add-hook 'which-key-mode-hook #'magit-dash--which-key-sync-timer)
     (magit-dash--which-key-sync-timer)))
 
 (define-derived-mode magit-dash-mode tabulated-list-mode "Repos"

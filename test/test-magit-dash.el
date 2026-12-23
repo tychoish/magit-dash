@@ -5131,7 +5131,7 @@ The bug was that add-text-properties returns t, not the modified string."
         (window-selection-change-functions (copy-sequence window-selection-change-functions)))
     (save-window-excursion
       (cl-letf (((symbol-function 'which-key--start-timer)
-                 (lambda (&optional delay) (push delay timer-calls))))
+                 (lambda (&optional delay _secondary) (push delay timer-calls))))
         (with-temp-buffer
           (set-window-buffer (selected-window) (current-buffer))
           (magit-dash-mode)
@@ -5151,7 +5151,7 @@ The bug was that add-text-properties returns t, not the modified string."
         (window-selection-change-functions nil)
         (timer-started nil))
     (cl-letf (((symbol-function 'which-key--start-timer)
-               (lambda (&optional delay) (setq timer-started delay))))
+               (lambda (&optional delay _secondary) (setq timer-started delay))))
       (with-temp-buffer
         (magit-dash-mode)
         (should (memq 'magit-dash--which-key-sync-timer window-selection-change-functions))

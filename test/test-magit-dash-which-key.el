@@ -116,5 +116,40 @@
     (run-hooks 'which-key-mode-hook)
     (should (assq 'magit-dash-pr-dashboard-mode which-key-replacement-alist))))
 
+(ert-deftest magit-dash-which-key-timer-follows-buffer-and-restarts ()
+  "Dashboard buffers retain their delay when which-key restarts its timer."
+  (require 'which-key)
+  (require 'magit-dash)
+  (let ((magit-dash-which-key-idle-delay 0.05)
+        (which-key-idle-delay 0.25)
+        (which-key-mode t)
+        (window-selection-change-functions nil)
+        (window-buffer-change-functions nil)
+        (which-key-mode-hook nil)
+        (which-key--timer nil)
+        (dash (generate-new-buffer " *dash-timer*"))
+        (other (generate-new-buffer " *other-timer*")))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer dash
+            (let ((magit-dash--inhibit-dashux t)) (magit-dash-mode)))
+          (set-window-buffer (selected-window) dash)
+          (magit-dash--which-key-sync-timer)
+          (should (equal (float-time (timer--time which-key--timer)) 0.05))
+          (which-key--start-timer)
+          (should (equal (float-time (timer--time which-key--timer)) 0.05))
+          (which-key--start-timer 0.12 t)
+          (should (< (abs (- (float-time (timer--time which-key--timer)) 0.12)) 0.00001))
+          (set-window-buffer (selected-window) other)
+          (run-hook-with-args 'window-buffer-change-functions (selected-window))
+          (should (equal (float-time (timer--time which-key--timer)) 0.25))
+          (set-window-buffer (selected-window) dash)
+          (run-hook-with-args 'window-buffer-change-functions (selected-window))
+          (should (equal (float-time (timer--time which-key--timer)) 0.05)))
+      (which-key--stop-timer)
+      (advice-remove 'which-key--start-timer #'magit-dash--which-key-start-timer)
+      (kill-buffer dash)
+      (kill-buffer other))))
+
 (provide 'test-magit-dash-which-key)
 ;;; test-magit-dash-which-key.el ends here
