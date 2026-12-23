@@ -2960,6 +2960,14 @@ Returns an empty string when nothing is set."
             (put-text-property pos next 'help-echo (substring-no-properties he)))
           (setq pos next))))))
 
+(defvar-local magit-dash--saved-place nil
+  "Last known repo place plist (:path PATH :line LINE :col COL) in this buffer.")
+
+(defun magit-dash--normalize-path (path)
+  "Normalize PATH string for stable row matching."
+  (when (stringp path)
+    (file-name-as-directory (expand-file-name path))))
+
 (defun magit-dash--path-at (pos)
   "Return the repo path of the row at buffer position POS, or nil."
   (save-excursion
@@ -2969,16 +2977,37 @@ Returns an empty string when nothing is set."
           (magit-dash-repo-path id)
         (and (stringp id) id)))))
 
+(defun magit-dash--save-place ()
+  "Record the current repo row, line, and column in `magit-dash--saved-place'."
+  (when (derived-mode-p 'magit-dash-mode)
+    (when-let* ((path (magit-dash--path-at (point))))
+      (setq magit-dash--saved-place
+            (list :path path
+                  :line (line-number-at-pos (point))
+                  :col (current-column))))))
+
 (defun magit-dash--goto-path (path)
   "Move point to the row for repo PATH; return non-nil if found."
-  (when path
+  (when-let* ((norm (magit-dash--normalize-path path)))
     (goto-char (point-min))
     (let (found)
       (while (and (not found) (not (eobp)))
-        (if (equal path (magit-dash--path-at (point)))
+        (if (equal norm (magit-dash--normalize-path (magit-dash--path-at (point))))
             (setq found t)
           (forward-line 1)))
       found)))
+
+(defun magit-dash--restore-place (&optional saved-place)
+  "Restore buffer point to SAVED-PLACE (default `magit-dash--saved-place')."
+  (when-let* ((place (or saved-place magit-dash--saved-place)))
+    (let ((path (plist-get place :path))
+          (line (or (plist-get place :line) 1))
+          (col (or (plist-get place :col) 0)))
+      (if (and path (magit-dash--goto-path path))
+          (move-to-column col)
+        (goto-char (point-min))
+        (forward-line (1- (max 1 (min line (count-lines (point-min) (point-max))))))
+        (move-to-column col)))))
 
 (defun magit-dash--print ()
   "Redraw the table, keeping every window's point and scroll position.
@@ -2987,24 +3016,31 @@ matches rows with `equal' on the repo struct, so a redraw from a timer
 or async callback (or after repos are rebuilt) sent point to the top.
 Rows are matched here by repo path instead, with line/column fallbacks."
   (let* ((buf (current-buffer))
-         (buf-path (magit-dash--path-at (point)))
-         (buf-line (line-number-at-pos (point)))
-         (buf-col (current-column))
+         (buf-path (or (magit-dash--path-at (point))
+                       (plist-get magit-dash--saved-place :path)))
+         (buf-line (or (and (magit-dash--path-at (point)) (line-number-at-pos (point)))
+                       (plist-get magit-dash--saved-place :line)
+                       (line-number-at-pos (point))))
+         (buf-col (if (magit-dash--path-at (point))
+                      (current-column)
+                    (or (plist-get magit-dash--saved-place :col) 0)))
          (saved (seq-map (lambda (win)
                            (with-selected-window win
-                             (list win
-                                   (magit-dash--path-at (window-point win))
-                                   (magit-dash--path-at (window-start win))
-                                   (current-column)
-                                   (line-number-at-pos (window-point win)))))
+                             (let ((wp (magit-dash--path-at (window-point win))))
+                               (list win
+                                     (or wp (plist-get magit-dash--saved-place :path))
+                                     (magit-dash--path-at (window-start win))
+                                     (if wp
+                                         (current-column)
+                                       (or (plist-get magit-dash--saved-place :col) 0))
+                                     (if wp
+                                         (line-number-at-pos (window-point win))
+                                       (or (plist-get magit-dash--saved-place :line) 1))))))
                          (get-buffer-window-list buf nil t))))
     (tabulated-list-print t)
     ;; 1. Always restore point in current-buffer
-    (if (and buf-path (magit-dash--goto-path buf-path))
-        (move-to-column buf-col)
-      (goto-char (point-min))
-      (forward-line (1- (max 1 (min buf-line (count-lines (point-min) (point-max))))))
-      (move-to-column buf-col))
+    (magit-dash--restore-place (list :path buf-path :line buf-line :col buf-col))
+    (magit-dash--save-place)
     ;; 2. Restore point and scroll in all live windows displaying the buffer
     (seq-do (lambda (entry)
               (pcase-let ((`(,win ,point-path ,start-path ,col ,line) entry))
@@ -3013,11 +3049,7 @@ Rows are matched here by repo path instead, with line/column fallbacks."
                     (select-window win)
                     (when (and start-path (magit-dash--goto-path start-path))
                       (set-window-start win (point) t))
-                    (if (and point-path (magit-dash--goto-path point-path))
-                        (move-to-column col)
-                      (goto-char (point-min))
-                      (forward-line (1- (max 1 (min line (count-lines (point-min) (point-max))))))
-                      (move-to-column col))
+                    (magit-dash--restore-place (list :path point-path :line line :col col))
                     (set-window-point win (point))))))
             saved)))
 
@@ -4336,20 +4368,30 @@ Tries, in order:
 (defun magit-dash-magit-commit ()
   "Open a magit commit buffer for the repository at point."
   (interactive)
+  (magit-dash--save-place)
   (magit-dash--with-repo (magit-dash--repo-at-point)
     (call-interactively #'magit-commit-create)))
 
 (defun magit-dash-fetch ()
   "Run git fetch for the repository at point via magit."
   (interactive)
+  (magit-dash--save-place)
   (magit-dash--with-repo (magit-dash--repo-at-point)
     (call-interactively #'magit-fetch)))
 
 (defun magit-dash-pull ()
   "Pull from upstream for the repository at point via magit."
   (interactive)
-  (magit-dash--with-repo (magit-dash--repo-at-point)
-    (call-interactively #'magit-pull-from-upstream)))
+  (magit-dash--save-place)
+  (let ((buf (current-buffer))
+        (place magit-dash--saved-place))
+    (unwind-protect
+        (magit-dash--with-repo (magit-dash--repo-at-point)
+          (call-interactively #'magit-pull-from-upstream))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (when (and place (derived-mode-p 'magit-dash-mode))
+            (magit-dash--restore-place place)))))))
 
 (defun magit-dash-commit ()
   "Auto-commit modified files in the repository at point.

@@ -119,5 +119,24 @@
         (magit-dash--refresh-repos (list repo))
         (should collected)))))
 
+(ert-deftest magit-dash-pull-restores-place ()
+  (let* ((r1 (magit-dash-repo--make :name "a" :path "/tmp/r-a/"))
+         (r2 (magit-dash-repo--make :name "b" :path "/tmp/r-b/"))
+         (magit-dash-repo-list (list r1 r2))
+         (magit-dash-columns '((name . t))))
+    (with-temp-buffer
+      (magit-dash-mode)
+      (setq tabulated-list-entries
+            (list (list r1 ["a"]) (list r2 ["b"])))
+      (magit-dash--print)
+      (magit-dash--goto-path "/tmp/r-b")
+      (should (equal (magit-dash-repo-path (tabulated-list-get-id)) "/tmp/r-b/"))
+      (cl-letf (((symbol-function 'magit-pull-from-upstream)
+                 (lambda ()
+                   (interactive)
+                   (goto-char (point-min)))))
+        (magit-dash-pull))
+      (should (equal (magit-dash-repo-path (tabulated-list-get-id)) "/tmp/r-b/")))))
+
 (provide 'test-magit-dash-refresh-preserve)
 ;;; test-magit-dash-refresh-preserve.el ends here
