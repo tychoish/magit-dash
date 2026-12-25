@@ -138,7 +138,7 @@
                         (md-ci/run "CI" "t" "FAILURE" "2026-12-06T01:05:00Z"))))))
 
 (ert-deftest md-ci/rollup-symbol-empty-conclusion-uses-status ()
-  (should (equal "●"
+  (should (equal "☼"
                  (md-ci/sym
                   (list (md-ci/run "CI" "a" "SUCCESS" "2026-12-06T01:00:00Z")
                         (md-ci/run "CI" "b" "" "2026-12-06T01:01:00Z"

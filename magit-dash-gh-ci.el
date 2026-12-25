@@ -189,7 +189,7 @@ branches with no CI configured show a blank cell."
        ((equal conclusion "cancelled")
         (propertize "⊘" 'face 'magit-dash-ci-pending-face))
        ((member status '("in_progress" "queued" "waiting" "pending" "requested"))
-        (propertize "●" 'face 'magit-dash-ci-pending-face))
+        (propertize "☼" 'face 'magit-dash-ci-pending-face))
        (t "")))))
 
 ;;; Async fetch

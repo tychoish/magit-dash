@@ -73,9 +73,9 @@
 
 (ert-deftest magit-dash-status/ci-symbol-running ()
   (let ((sym (magit-dash-status--ci-symbol nil "in_progress")))
-    (should (string-match-p "● running" sym)))
+    (should (string-match-p "☼ running" sym)))
   (let ((sym (magit-dash-status--ci-symbol nil "queued")))
-    (should (string-match-p "● running" sym))))
+    (should (string-match-p "☼ running" sym))))
 
 (ert-deftest magit-dash-status/ci-symbol-cancelled ()
   (let ((sym (magit-dash-status--ci-symbol "cancelled" "completed")))
@@ -90,7 +90,7 @@
 (ert-deftest magit-dash-status/rollup-symbol-states ()
   (should (equal "✓" (substring-no-properties (magit-dash-status--rollup-ci-symbol '((conclusion . "SUCCESS"))))))
   (should (equal "✗" (substring-no-properties (magit-dash-status--rollup-ci-symbol '((conclusion . "FAILURE"))))))
-  (should (equal "●" (substring-no-properties (magit-dash-status--rollup-ci-symbol '((status . "IN_PROGRESS"))))))
+  (should (equal "☼" (substring-no-properties (magit-dash-status--rollup-ci-symbol '((status . "IN_PROGRESS"))))))
   (should (equal "—" (substring-no-properties (magit-dash-status--rollup-ci-symbol nil)))))
 
 ;;; Review Decision Tests

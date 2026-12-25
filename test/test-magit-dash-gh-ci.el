@@ -374,7 +374,7 @@ passes nil explicitly to exercise the disabled case."
                                      (status . "REQUESTED"))))))
          (ci (magit-dash-gh-ci--parse-graphql-rollup rollup)))
     (should (equal "requested" (plist-get ci :status)))
-    (should (equal "●" (substring-no-properties (magit-dash-gh-ci--format-status ci))))))
+    (should (equal "☼" (substring-no-properties (magit-dash-gh-ci--format-status ci))))))
 
 (provide 'test-magit-dash-gh-ci)
 ;;; test-magit-dash-gh-ci.el ends here
