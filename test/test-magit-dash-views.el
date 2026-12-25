@@ -119,12 +119,17 @@
       (should (= 3 (length tabulated-list-entries)))
       (goto-char (point-min))
       (should (magit-dash--goto-path "/tmp/parent/"))
-      (should (string-match-p "▾ parent" (buffer-string)))
+      ;; No fold arrow for repos with worktrees; worktree uses indented basename.
+      (should-not (string-match-p "[▾▸]" (buffer-string)))
+      (should (string-match-p "^parent" (buffer-string)))
+      (should (string-match-p "^  parent-wt" (buffer-string)))
+      ;; Collapsing behavior remains active.
       (dashux-toggle-fold)
       (should (= 2 (length tabulated-list-entries)))
-      (should (string-match-p "▸ parent" (buffer-string)))
+      (should-not (string-match-p "parent-wt" (buffer-string)))
       (dashux-toggle-fold)
-      (should (= 3 (length tabulated-list-entries))))))
+      (should (= 3 (length tabulated-list-entries)))
+      (should (string-match-p "^  parent-wt" (buffer-string))))))
 
 (provide 'test-magit-dash-views)
 ;;; test-magit-dash-views.el ends here

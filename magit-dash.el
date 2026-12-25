@@ -2856,17 +2856,12 @@ other remotes.  Each → tooltip names its ref; nil counts display →?."
     (mapconcat #'identity (nreverse parts) " ")))
 
 (defun magit-dash--format-worktree-name (repo)
-  "Format REPO name for display when REPO is a worktree."
-  (let* ((name (magit-dash-repo-name repo))
-         (branch (magit-dash-repo-branch repo))
-         (base (cond
-                ((and branch (not (string-empty-p branch))
-                      (string-suffix-p (concat "@" branch) name))
-                 (substring name 0 (- (length name) (1+ (length branch)))))
-                ((string-match "\\(.*\\)@[^@]+" name)
-                 (match-string 1 name))
-                (t name))))
-    (format magit-dash-worktree-name-format base)))
+  "Format REPO name for display when REPO is a worktree.
+Returns the basename of the worktree directory path."
+  (let ((path (magit-dash-repo-path repo)))
+    (if (and (stringp path) (not (string-empty-p path)))
+        (file-name-nondirectory (directory-file-name path))
+      (magit-dash-repo-name repo))))
 
 (defun magit-dash--worktree-tooltip (repo &optional stats)
   "Return tooltip text for worktree REPO showing branch and path.
@@ -3066,10 +3061,14 @@ right-aligned."
          (cap (max 8 (/ window-cols 4)))
          (raw-name (seq-reduce
                     (lambda (w r)
-                      (max w (length (or (and magit-dash--submodule-path-set
-                                              (gethash (magit-dash-repo-path r)
-                                                       magit-dash--submodule-path-set))
+                      (let* ((prefix (or (magit-dash--fold-prefix r) ""))
+                             (base (or (and magit-dash--submodule-path-set
+                                            (map-elt magit-dash--submodule-path-set
+                                                     (magit-dash-repo-path r)))
+                                       (if (magit-dash-repo-worktree r)
+                                           (magit-dash--format-worktree-name r)
                                          (magit-dash-repo-name r)))))
+                        (max w (+ (length prefix) (length base)))))
                     repos 0))
          (raw-branch (seq-reduce
                       (lambda (w r)
@@ -3488,16 +3487,23 @@ TARGET may be a buffer, window, frame, or nil (defaults to current buffer)."
   "Hash table mapping normalized parent repo path to child repos in current view.")
 
 (defun magit-dash--fold-prefix (repo)
-  "Return hierarchy fold indicator or indent prefix for REPO."
-  (when (and magit-dash--view-children-map
-             (> (hash-table-count magit-dash--view-children-map) 0))
+  "Return hierarchy fold indicator or indent prefix for REPO.
+Worktree rows are indented by two spaces.  Parent repositories with
+worktrees omit the fold arrow while keeping collapse behavior active."
+  (cond
+   ((magit-dash-repo-worktree repo) "  ")
+   ((and magit-dash--view-children-map
+         (> (hash-table-count magit-dash--view-children-map) 0))
     (let* ((path (magit-dash--normalize-path (magit-dash-repo-path repo)))
            (has-children (dashux-fold-has-children-p path magit-dash--view-children-map))
-           (parent (magit-dash-repo-parent repo)))
+           (children (and has-children (map-elt magit-dash--view-children-map path)))
+           (has-worktrees (seq-some #'magit-dash-repo-worktree children)))
       (cond
+       (has-worktrees "")
        (has-children (concat (dashux-fold-indicator path t) " "))
-       (parent "  ")
-       (t "  ")))))
+       ((magit-dash-repo-parent repo) "  ")
+       (t ""))))
+   (t "")))
 
 (defun magit-dash--build-entry (repo)
   "Return a `tabulated-list-entries' entry for REPO using enabled columns.
@@ -3524,9 +3530,7 @@ until `magit-dash--populate-stats-async' updates them."
                               (fold-prefix (or (magit-dash--fold-prefix repo) ""))
                               (base-display (cond
                                              (subm-name subm-name)
-                                             ((and (magit-dash-repo-worktree repo)
-                                                   (magit-dash-repo-branch repo)
-                                                   (not (string-empty-p (magit-dash-repo-branch repo))))
+                                             ((magit-dash-repo-worktree repo)
                                               (magit-dash--format-worktree-name repo))
                                              (t (magit-dash-repo-name repo))))
                               (display (concat fold-prefix base-display))

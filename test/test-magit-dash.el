@@ -2565,7 +2565,7 @@ they are not consulted even when their own auto-* flags are set."
         (should (equal "live-branch" (substring-no-properties branch-cell)))))))
 
 (ert-deftest magit-dash/build-entry-name-replaces-branch-with-placeholder ()
-  "build-entry's Name column formats clean worktree name without <B> placeholder."
+  "build-entry's Name column displays indented worktree directory basename."
   (let ((magit-dash-columns
          '((name . t) (branch . t) (fetched . nil) (ci . nil) (status . nil)
            (worktree . nil) (sync . nil) (cached . nil)))
@@ -2578,18 +2578,13 @@ they are not consulted even when their own auto-* flags are set."
                                         :worktree t :branch "feature-1"))
              (entry (magit-dash--build-entry repo))
              (name-cell (aref (cadr entry) 0)))
-        (should (equal "main@" (substring-no-properties name-cell)))))))
+        (should (equal "  wt" (substring-no-properties name-cell)))))))
 
-(ert-deftest magit-dash/format-worktree-name-custom-format ()
-  "Worktree name formatting respects `magit-dash-worktree-name-format'."
-  (let ((repo (magit-dash-repo--make :name "myrepo@feature" :path "/tmp/wt"
+(ert-deftest magit-dash/format-worktree-name-uses-dir-basename ()
+  "Worktree name formatting returns the basename of the worktree directory."
+  (let ((repo (magit-dash-repo--make :name "myrepo@feature" :path "/tmp/work/feature-wt/"
                                     :worktree t :branch "feature")))
-    (let ((magit-dash-worktree-name-format "%s@"))
-      (should (equal "myrepo@" (magit-dash--format-worktree-name repo))))
-    (let ((magit-dash-worktree-name-format "%s:w"))
-      (should (equal "myrepo:w" (magit-dash--format-worktree-name repo))))
-    (let ((magit-dash-worktree-name-format "%s"))
-      (should (equal "myrepo" (magit-dash--format-worktree-name repo))))))
+    (should (equal "feature-wt" (magit-dash--format-worktree-name repo)))))
 
 (ert-deftest magit-dash/classify-porcelain-status ()
   "Classify porcelain status into uncommitted, untracked, and submodule dirty flags."
