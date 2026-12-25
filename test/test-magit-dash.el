@@ -1504,7 +1504,7 @@ without real git repos or a live dashboard buffer."
                          (magit-dash-pr-dashboard--format-ci "FAILURE")))))
 
 (ert-deftest magit-dash/format-ci-pending ()
-  (should (equal "⟳" (substring-no-properties
+  (should (equal "●" (substring-no-properties
                             (magit-dash-pr-dashboard--format-ci "PENDING")))))
 
 (ert-deftest magit-dash/format-ci-nil ()

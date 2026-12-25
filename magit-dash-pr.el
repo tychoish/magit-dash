@@ -917,11 +917,11 @@ Returns \"SUCCESS\", \"FAILURE\", \"PENDING\", \"ERROR\", or nil."
 
 (defun magit-dash-pr-dashboard--format-ci (rollup-state)
   "Format CI ROLLUP-STATE string for display using checkmark/x glyphs.
-Uses the same ✓/x/⟳ indicators as the repository dashboard."
+Uses the same ✓/x/● indicators as the repository dashboard."
   (pcase rollup-state
     ("SUCCESS" (propertize "✓" 'face 'magit-dash-pr-ci-pass-face))
     ((or "FAILURE" "ERROR") (propertize "x" 'face 'magit-dash-pr-ci-fail-face))
-    ("PENDING" (propertize "⟳" 'face 'magit-dash-pr-ci-pending-face))
+    ("PENDING" (propertize "●" 'face 'magit-dash-pr-ci-pending-face))
     (_ (propertize "—" 'face 'shadow))))
 
 (defun magit-dash-pr-dashboard--format-review (decision)
