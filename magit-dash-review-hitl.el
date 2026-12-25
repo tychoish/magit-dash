@@ -19,6 +19,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'hitl-plan)
 (require 'hitl-plan-decide)
 (require 'magit-dash-review)
@@ -291,8 +292,11 @@ Returns the normalized target plist when `:review-file' is valid, or nil."
     (funcall 'magit-dash-review-send-findings-to-agent findings
              (plist-get (hitl-plan-scope plan) :review-file)))
    (t
-    (message "magit-dash-review-hitl: collected %d finding(s) for agent dispatch"
-             (length findings)))))
+    (logx-info :cat 'magit-dash-review
+               :msg (format "magit-dash-review-hitl: collected %d finding(s) for agent dispatch"
+                            (length findings))
+               :count (length findings)
+               :echo t))))
 
 (defun magit-dash-review-hitl-driver (plan op _pending-steps resolved-alist)
   "Batch `:driver' for the `code-review' domain in `hitl-plan'.

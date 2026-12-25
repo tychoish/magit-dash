@@ -23,6 +23,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'magit-git)
 (require 'magit-process)
 (require 'magit-worktree)
@@ -268,8 +269,13 @@ worktree, syncs symlinks for all linked worktrees of that repository."
          (main-dir (magit-dash-worktree-main-dir target-path)))
     (if is-linked
         (let ((created (magit-dash-worktree-symlink-worktree target-path main-dir)))
-          (message "magit-dash-worktree: created %d symlink(s) in %s"
-                   (length created) (file-name-nondirectory (directory-file-name target-path)))
+          (logx-info :cat 'magit-dash-worktree
+                     :msg (format "magit-dash-worktree: created %d symlink(s) in %s"
+                                  (length created)
+                                  (file-name-nondirectory (directory-file-name target-path)))
+                     :count (length created)
+                     :path target-path
+                     :echo t)
           created)
       ;; On main worktree: find all worktrees and sync each
       (let* ((default-directory (file-name-as-directory main-dir))
@@ -286,8 +292,13 @@ worktree, syncs symlinks for all linked worktrees of that repository."
                           (let ((created (magit-dash-worktree-symlink-worktree wt-dir main-dir)))
                             (setq count (+ count (length created))))))))
                   wt-lines))
-        (message "magit-dash-worktree: synced %d symlink(s) across worktrees of %s"
-                 count (file-name-nondirectory (directory-file-name main-dir)))))))
+        (logx-info :cat 'magit-dash-worktree
+                   :msg (format "magit-dash-worktree: synced %d symlink(s) across worktrees of %s"
+                                count
+                                (file-name-nondirectory (directory-file-name main-dir)))
+                   :count count
+                   :path main-dir
+                   :echo t)))))
 
 ;;; Hook integration
 
@@ -298,11 +309,18 @@ Creates configured symlinks in PATH from the main repository checkout."
     (condition-case err
         (let ((created (magit-dash-worktree-symlink-worktree path)))
           (when created
-            (message "magit-dash-worktree: linked %d target(s) into %s"
-                     (length created) (file-name-nondirectory (directory-file-name path)))))
+            (logx-info :cat 'magit-dash-worktree
+                       :msg (format "magit-dash-worktree: linked %d target(s) into %s"
+                                    (length created)
+                                    (file-name-nondirectory (directory-file-name path)))
+                       :count (length created)
+                       :path path)))
       (error
-       (message "magit-dash-worktree: error creating symlinks in %s: %s"
-                path (error-message-string err))))))
+       (logx-error :cat 'magit-dash-worktree
+                   :msg (format "magit-dash-worktree: error creating symlinks in %s: %s"
+                                path (error-message-string err))
+                   :path path
+                   :error (error-message-string err))))))
 
 ;; Automatically register on `magit-post-worktree-add-hook'
 
@@ -619,8 +637,13 @@ Return the number of buffers actually killed."
                              (kill-buffer buffer)))
                   (setq killed (1+ killed))))
               buffers)
-      (message "Killed %d buffer(s) for %s; retained %d"
-               killed (abbreviate-file-name root) (- (length buffers) killed))
+      (logx-info :cat 'magit-dash-worktree
+                 :msg (format "Killed %d buffer(s) for %s; retained %d"
+                              killed (abbreviate-file-name root) (- (length buffers) killed))
+                 :killed killed
+                 :retained (- (length buffers) killed)
+                 :root root
+                 :echo t)
       killed)))
 
 ;;;###autoload

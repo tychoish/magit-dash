@@ -35,6 +35,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'magit-dash-review-json)
 
 (defvar diff-review-version)
@@ -247,8 +248,11 @@ overlays, which in a diff-review file buffer are also pushed onto
   "Report the advice failure ERR once per session, never signalling."
   (unless magit-dash-review-analysis--warned
     (setq magit-dash-review-analysis--warned t)
-    (message "magit-dash-review-analysis: decoration failed (%s); diff-review is unaffected"
-             (error-message-string err))))
+    (logx-warn :cat 'magit-dash-review
+               :msg (format "magit-dash-review-analysis: decoration failed (%s); diff-review is unaffected"
+                            (error-message-string err))
+               :error (error-message-string err)
+               :echo t)))
 
 (defun magit-dash-review-analysis--decorate-advice (&rest _)
   "Add analysis overlays after diff-review decorates a file buffer.
@@ -457,26 +461,46 @@ safe from a sentinel.  Return nil when ANALYSIS is empty (nothing written),
               (map-delete magit-dash-review-analysis--processes file))
             (cond
              (reason
-              (message "magit-dash-review-analysis: analysis for %s %s" file reason))
+              (logx-warn :cat 'magit-dash-review
+                         :msg (format "magit-dash-review-analysis: analysis for %s %s" file reason)
+                         :file file
+                         :reason reason
+                         :echo t))
              ((not (and (eq (process-status process) 'exit) (zerop (process-exit-status process))))
-              (message "magit-dash-review-analysis: child Emacs failed for %s: %s" file
-                       (magit-dash-review-analysis--log process)))
+              (logx-error :cat 'magit-dash-review
+                          :msg (format "magit-dash-review-analysis: child Emacs failed for %s: %s"
+                                       file (magit-dash-review-analysis--log process))
+                          :file file
+                          :echo t))
              (t
               (pcase (condition-case err
                          (magit-dash-review-analysis-write
                           file (magit-dash-review-json-read-file output))
                        (error
-                        (message "magit-dash-review-analysis: could not store analysis in %s: %s"
-                                 file (error-message-string err))
+                        (logx-error :cat 'magit-dash-review
+                                    :msg (format "magit-dash-review-analysis: could not store analysis in %s: %s"
+                                                 file (error-message-string err))
+                                    :file file
+                                    :error (error-message-string err)
+                                    :echo t)
                         'failed))
                 ('written
-                 (message "magit-dash-review-analysis: analysis stored in %s" file))
+                 (logx-info :cat 'magit-dash-review
+                            :msg (format "magit-dash-review-analysis: analysis stored in %s" file)
+                            :file file
+                            :echo t))
                 ('buffer-skipped
-                 (message "magit-dash-review-analysis: analysis stored in %s; its buffer has unsaved edits and was not refreshed" file))
+                 (logx-warn :cat 'magit-dash-review
+                            :msg (format "magit-dash-review-analysis: analysis stored in %s; its buffer has unsaved edits and was not refreshed" file)
+                            :file file
+                            :echo t))
                 ('failed nil)
                 (_
-                 (message "magit-dash-review-analysis: no analysis produced for %s (child output: %s)"
-                          file (magit-dash-review-analysis--log process)))))))
+                 (logx-warn :cat 'magit-dash-review
+                            :msg (format "magit-dash-review-analysis: no analysis produced for %s (child output: %s)"
+                                         file (magit-dash-review-analysis--log process))
+                            :file file
+                            :echo t))))))
         (when (buffer-live-p (process-buffer process))
           (kill-buffer (process-buffer process)))
         (ignore-errors (delete-file output))))))
@@ -518,7 +542,7 @@ is not truncated."
       (progn
         (process-put process 'magit-dash-review-analysis-reason "was cancelled")
         (kill-process process))
-    (message "magit-dash-review-analysis: no analysis running for %s" file)))
+    (logx-echo "magit-dash-review-analysis: no analysis running for %s" file)))
 
 ;;;###autoload
 (defun magit-dash-review-analysis-refresh (&optional file)
@@ -573,8 +597,12 @@ runs with -Q, so unless code-review is on `load-path' it needs
                  (run-at-time magit-dash-review-analysis-timeout nil
                               #'magit-dash-review-analysis--timeout process))
     (setf (map-elt magit-dash-review-analysis--processes file) process)
-    (message "magit-dash-review-analysis: computing analysis for %s#%s in the background"
-             (car pr-key) (cdr pr-key))
+    (logx-info :cat 'magit-dash-review
+               :msg (format "magit-dash-review-analysis: computing analysis for %s#%s in the background"
+                            (car pr-key) (cdr pr-key))
+               :repo (car pr-key)
+               :pr (cdr pr-key)
+               :echo t)
     process))
 
 (provide 'magit-dash-review-analysis)

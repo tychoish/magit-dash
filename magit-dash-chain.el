@@ -703,8 +703,10 @@ Return nil (without signalling) if the agent is unavailable."
               strategy dir (magit-dash-chain--conflict-prompt target files source)
               (lambda ()
                 (condition-case err (magit-dash-chain-resume plan)
-                  (error (message "magit-dash-chain: post-agent resume failed: %s"
-                                  (error-message-string err)))))))
+                  (error (logx-error :cat 'magit-dash-chain
+                                     :msg (format "magit-dash-chain: post-agent resume failed: %s"
+                                                  (error-message-string err))
+                                     :error (error-message-string err)))))))
         (progn (magit-dash-chain--set-result plan (hitl-plan-step-id step)
                                              :handoff (symbol-name strategy))
                strategy)
@@ -1814,8 +1816,12 @@ plan marked `running'."
              (hitl-plan-save plan)
              (magit-dash-chain--write-record plan)
              (hitl-plan--notify plan 'failed nil)
-             (message "Chain resume check failed for %s: %s"
-                      (hitl-plan-id plan) msg)))
+             (logx-error :cat 'magit-dash-chain
+                         :msg (format "Chain resume check failed for %s: %s"
+                                      (hitl-plan-id plan) msg)
+                         :plan (hitl-plan-id plan)
+                         :error msg
+                         :echo t)))
           plan)
       (magit-dash-chain--check-unchanged plan)
       (magit-dash-chain--start-resume plan))))
@@ -1891,18 +1897,21 @@ Return a list of \(STEP-ID ACTION REASON) entries, ACTION being `reset',
         (setf (hitl-plan-status plan) 'paused)
         (hitl-plan-save plan))
       (when (and undone refused)
-        (message "Chain plan %s partially rolled back: %s undone; refused: %s.  \
+        (logx-warn :cat 'magit-dash-chain
+                   :msg (format "Chain plan %s partially rolled back: %s undone; refused: %s.  \
 Refused branches still contain merges of the undone states"
-                 (hitl-plan-id plan)
-                 (mapconcat (lambda (r) (format "%s" (nth 0 r))) (reverse undone) ", ")
-                 (mapconcat (lambda (r) (format "%s (%s)" (nth 0 r) (nth 2 r))) refused ", "))))
+                                (hitl-plan-id plan)
+                                (mapconcat (lambda (r) (format "%s" (nth 0 r))) (reverse undone) ", ")
+                                (mapconcat (lambda (r) (format "%s (%s)" (nth 0 r) (nth 2 r))) refused ", "))
+                   :plan (hitl-plan-id plan)
+                   :echo t)))
     (magit-dash-chain--write-record plan)
     (when (called-interactively-p 'interactive)
-      (message "%s" (if out
-                        (mapconcat (lambda (r) (format "step %s: %s%s" (nth 0 r) (nth 1 r)
-                                                       (if (nth 2 r) (concat " (" (nth 2 r) ")") "")))
-                                   out "; ")
-                      "Nothing to roll back")))
+      (logx-echo "%s" (if out
+                          (mapconcat (lambda (r) (format "step %s: %s%s" (nth 0 r) (nth 1 r)
+                                                         (if (nth 2 r) (concat " (" (nth 2 r) ")") "")))
+                                     out "; ")
+                        "Nothing to roll back")))
     out))
 
 ;;;; Interactive entry points

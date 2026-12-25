@@ -28,6 +28,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'magit-git)
 (require 'magit-section)
 (require 'magit-diff)
@@ -511,7 +512,8 @@ EXT is the default file extension."
 (defun magit-dash-stack--write-graph (text file report)
   "Write graph TEXT to FILE, message when REPORT, and return FILE."
   (magit-dash-stack--write text file)
-  (when report (message "Wrote %s" file))
+  (when report
+    (logx-info :cat 'magit-dash :msg (format "Wrote %s" file) :file file :echo t))
   file)
 
 ;;;###autoload
@@ -547,7 +549,9 @@ Interactively use the stack of the current buffer (else prompt for one)."
           (insert dot "\n" (magit-dash-stack-mermaid stack)))
         (goto-char (point-min))
         (pop-to-buffer (current-buffer)))
-      (message "graphviz `dot' not found; showing the dot and mermaid text"))))
+      (logx-warn :cat 'magit-dash
+                 :msg "graphviz `dot' not found; showing the dot and mermaid text"
+                 :echo t))))
 
 ;;;; Buffer
 

@@ -26,6 +26,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'map)
+(require 'logx)
 (require 'color)
 (require 'eieio)
 (require 'transient)
@@ -636,7 +637,7 @@ so reopening the same comparison preserves its comments and viewed files."
       (with-current-buffer review
         (when (fboundp 'diff-review--redecorate-files)
           (diff-review--redecorate-files)))
-      (message "diff-review comments %s" (if hidden "hidden" "shown")))))
+      (logx-echo "diff-review comments %s" (if hidden "hidden" "shown")))))
 
 (defun magit-dash-diffrx--write-independent-review (file source-data root base head variant no-comments)
   "Create independent review JSON at FILE for ROOT comparing BASE to HEAD.
@@ -877,7 +878,7 @@ to its line) in `diff-review'."
            magit-dash-diffrx-code-review-defer
            (derived-mode-p 'code-review-mode))
       (progn
-        (message "Editing is handled in diff-review; opening diff-review")
+        (logx-echo "Editing is handled in diff-review; opening diff-review")
         (magit-dash-diffrx-open-diff-review))
     (apply orig args)))
 

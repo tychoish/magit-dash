@@ -29,6 +29,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'transient)
 (require 'magit)
 
@@ -612,7 +613,11 @@ Calls CALLBACK with list of PR plists."
                  (ci-status (magit-dash-gh--cache-get top :ci-status))
                  (run-id (and ci-status (plist-get ci-status :run-id)))
                  (args (when run-id (list :run-id run-id))))
-            (message "Dispatching fix-CI workflow for %s..." (file-name-nondirectory (directory-file-name top)))
+            (logx-info :cat 'magit-dash
+                       :msg (format "Dispatching fix-CI workflow for %s..."
+                                    (file-name-nondirectory (directory-file-name top)))
+                       :repo top
+                       :echo t)
             (agent-shell-workflow-dispatch 'fix-ci :args args :context-dir default-directory))
         (user-error "Repository %s is not registered in `magit-dash-repo-list'" top)))))
 
@@ -621,13 +626,16 @@ Calls CALLBACK with list of PR plists."
   (interactive)
   (let ((top (magit-dash-status--repo-root))
         (buf (current-buffer)))
-    (message "magit-dash: refreshing CI status...")
+    (logx-echo "magit-dash: refreshing CI status...")
     (magit-dash-status--fetch-ci
      top
      (lambda (_)
        (when (buffer-live-p buf)
          (with-current-buffer buf (magit-refresh-buffer buf)))
-       (message "magit-dash: CI status refreshed"))
+       (logx-info :cat 'magit-dash
+                  :msg "magit-dash: CI status refreshed"
+                  :repo top
+                  :echo t))
      t)))
 
 (defun magit-dash-status-ci-runs-list ()
@@ -753,8 +761,11 @@ Calls CALLBACK with list of PR plists."
                     (when (buffer-live-p buf)
                       (magit-dash-status--schedule-refresh buf))
                     (when (<= pending 0)
-                      (message "magit-dash: PR status refreshed")))))
-    (message "magit-dash: refreshing PR status...")
+                      (logx-info :cat 'magit-dash
+                                 :msg "magit-dash: PR status refreshed"
+                                 :repo top
+                                 :echo t)))))
+    (logx-echo "magit-dash: refreshing PR status...")
     (magit-dash-status--fetch-branch-pr top on-done t)
     (magit-dash-status--fetch-authored-prs top on-done t)))
 
@@ -804,8 +815,11 @@ Calls CALLBACK with list of PR plists."
                     (when (buffer-live-p buf)
                       (magit-dash-status--schedule-refresh buf))
                     (when (<= pending 0)
-                      (message "magit-dash: refreshed all status data")))))
-    (message "magit-dash: refreshing all status data...")
+                      (logx-info :cat 'magit-dash
+                                 :msg "magit-dash: refreshed all status data"
+                                 :repo top
+                                 :echo t)))))
+    (logx-echo "magit-dash: refreshing all status data...")
     (magit-dash-status--fetch-ci top on-done t)
     (magit-dash-status--fetch-branch-pr top on-done t)
     (magit-dash-status--fetch-authored-prs top on-done t)))

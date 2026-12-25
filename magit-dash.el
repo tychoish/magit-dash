@@ -214,9 +214,12 @@ an error and reported as not running."
     (if (> (- (float-time) (magit-dash-operation-started-at op))
            magit-dash-operation-timeout)
         (progn
-          (message "magit-dash: reclaiming stuck %s operation for %s"
-                   (magit-dash-operation-label op)
-                   (magit-dash-operation-repo-name op))
+          (logx-warn :cat 'magit-dash
+                     :msg (format "magit-dash: reclaiming stuck %s operation for %s"
+                                  (magit-dash-operation-label op)
+                                  (magit-dash-operation-repo-name op))
+                     :repo (magit-dash-operation-repo-name op)
+                     :operation (magit-dash-operation-label op))
           (magit-dash--op-finish op :error "timed out without completing")
           nil)
       t)))
@@ -230,7 +233,11 @@ struct, store it in `magit-dash--active-operations', and return it."
          (name (magit-dash-repo-name repo)))
     (if (magit-dash--op-running-p path)
         (progn
-          (message "magit-dash: %s operation already in progress for %s, skipping re-request" label name)
+          (logx-notice :cat 'magit-dash
+                       :msg (format "magit-dash: %s operation already in progress for %s, skipping re-request" label name)
+                       :repo name
+                       :operation label
+                       :echo t)
           nil)
       (cl-incf magit-dash--operation-counter)
       (let ((op (magit-dash-operation--make
@@ -600,10 +607,10 @@ is `keyboard-quit'."
     (setq magit-dash--last-quit-time nil)
     (when (y-or-n-p "Cancel the running refresh? ")
       (magit-dash--cancel-refresh-jobs)
-      (message "magit-dash: refresh cancelled")))
+      (logx-info :cat 'magit-dash :msg "magit-dash: refresh cancelled" :echo t)))
    (t
     (setq magit-dash--last-quit-time (current-time))
-    (message "magit-dash: refresh running; press C-g again to cancel"))))
+    (logx-echo "magit-dash: refresh running; press C-g again to cancel"))))
 
 ;;;; Hooks and operations
 
@@ -1196,29 +1203,51 @@ CMD-NAME is an optional display label for the command."
                      (cons (cons (regexp-quote buf-name)
                                  (cons #'display-buffer-no-window '((allow-no-window . t))))
                            display-buffer-alist)))
-                (message "magit-dash: [%s] running '%s' in background..." repo-name name)
+                (logx-debug :cat 'magit-dash
+                            :msg (format "magit-dash: [%s] running '%s' in background..." repo-name name)
+                            :repo repo-name
+                            :hook name)
                 (let ((comp-buf (compilation-start target nil (lambda (_) buf-name))))
                   (with-current-buffer comp-buf
                     (add-hook 'compilation-finish-functions
                               (lambda (_buf status)
-                                (message "magit-dash: [%s] command '%s' %s"
-                                         repo-name name (string-trim status)))
+                                (logx-info :cat 'magit-dash
+                                           :msg (format "magit-dash: [%s] command '%s' %s"
+                                                        repo-name name (string-trim status))
+                                           :repo repo-name
+                                           :hook name
+                                           :status (string-trim status)
+                                           :echo t))
                               nil t))
                   comp-buf))
             (compilation-start target nil (lambda (_) buf-name)))))
        ((commandp target)
         (if in-bg
             (progn
-              (message "magit-dash: [%s] running command '%s' in background..." repo-name name)
+              (logx-debug :cat 'magit-dash
+                          :msg (format "magit-dash: [%s] running command '%s' in background..." repo-name name)
+                          :repo repo-name
+                          :hook name)
               (save-window-excursion (call-interactively target))
-              (message "magit-dash: [%s] command '%s' finished" repo-name name))
+              (logx-info :cat 'magit-dash
+                         :msg (format "magit-dash: [%s] command '%s' finished" repo-name name)
+                         :repo repo-name
+                         :hook name
+                         :echo t))
           (call-interactively target)))
        ((functionp target)
         (if in-bg
             (progn
-              (message "magit-dash: [%s] running function '%s' in background..." repo-name name)
+              (logx-debug :cat 'magit-dash
+                          :msg (format "magit-dash: [%s] running function '%s' in background..." repo-name name)
+                          :repo repo-name
+                          :hook name)
               (save-window-excursion (funcall target))
-              (message "magit-dash: [%s] function '%s' finished" repo-name name))
+              (logx-info :cat 'magit-dash
+                         :msg (format "magit-dash: [%s] function '%s' finished" repo-name name)
+                         :repo repo-name
+                         :hook name
+                         :echo t))
           (funcall target)))
        ((symbolp target)
         (user-error "Command '%s' resolves to undefined function '%s'" name target))
@@ -1617,8 +1646,11 @@ For missing submodules, returns minimal placeholder stats."
      (t (condition-case err
             (magit-dash--collect-stats repo)
           (error
-           (message "magit-dash: failed to collect stats for %s: %s"
-                    (magit-dash-repo-name repo) (error-message-string err))
+           (logx-error :cat 'magit-dash
+                       :msg (format "magit-dash: failed to collect stats for %s: %s"
+                                    (magit-dash-repo-name repo) (error-message-string err))
+                       :repo (magit-dash-repo-name repo)
+                       :error (error-message-string err))
            ;; Return minimal stats on error
            (list :branch "?" :remote-origin nil :behind 0 :ahead 0
                  :dirty nil :uncommitted-files nil :fetch-age nil
@@ -1654,7 +1686,10 @@ not via a thrown error."
       (let ((msg (format "no such directory: %s" path)))
         (if on-error
             (funcall on-error msg 1)
-          (message "magit-dash: git %s failed: %s" (car args) msg)))
+          (logx-error :cat 'magit-dash
+                      :msg (format "magit-dash: git %s failed: %s" (car args) msg)
+                      :command (car args)
+                      :error msg)))
     (let* ((default-directory path)
            (proc-buf (generate-new-buffer " *magit-dash-gh-git*"))
            (proc (make-process
@@ -1674,8 +1709,12 @@ not via a thrown error."
                             (funcall on-success output)
                           (if on-error
                               (funcall on-error output code)
-                            (message "magit-dash: git %s failed (%d): %s"
-                                     (car args) code output)))))))))
+                            (logx-error :cat 'magit-dash
+                                        :msg (format "magit-dash: git %s failed (%d): %s"
+                                                     (car args) code output)
+                                        :command (car args)
+                                        :exit-code code
+                                        :error output)))))))))
       (with-current-buffer proc-buf
         (setq default-directory path))
       (when-let* ((active-op (gethash (expand-file-name path) magit-dash--active-operations)))
@@ -2216,13 +2255,31 @@ Call ON-COMPLETE with `ok', `skipped', or `error'."
    on-complete))
 
 (defun magit-dash--log-operation (repo-name operation status &optional error-text)
-  "Log REPO-NAME OPERATION with STATUS to *Messages*.
-The current timestamp is attached as a tooltip (help-echo) on REPO-NAME.
-When ERROR-TEXT is non-nil it is appended to the message."
-  (let* ((ts (format-time-string "%Y-%m-%d %H:%M:%S"))
-         (name (propertize repo-name 'face 'bold 'help-echo ts))
-         (detail (if error-text (format " — %s" error-text) "")))
-    (message "magit-dash: %s %s → %s%s" name operation (symbol-name status) detail)))
+  "Log REPO-NAME OPERATION with STATUS via `logx'.
+When ERROR-TEXT is non-nil it is appended to the message and recorded."
+  (let* ((detail (if error-text (format " — %s" error-text) ""))
+         (msg (format "magit-dash: %s %s → %s%s"
+                      repo-name operation (symbol-name status) detail)))
+    (pcase status
+      ('error
+       (logx-error :cat 'magit-dash
+                   :msg msg
+                   :repo repo-name
+                   :operation operation
+                   :status status
+                   :error error-text))
+      ('skipped
+       (logx-notice :cat 'magit-dash
+                    :msg msg
+                    :repo repo-name
+                    :operation operation
+                    :status status))
+      (_
+       (logx-info :cat 'magit-dash
+                  :msg msg
+                  :repo repo-name
+                  :operation operation
+                  :status status)))))
 
 (defun magit-dash--live-dash-buffers ()
   "Return all live buffers that are in `magit-dash-mode'
@@ -2248,7 +2305,9 @@ When all repos finish, display a LABEL summary message and optionally call
 ON-ALL-DONE with an alist of (NAME . STATUS)."
   (let* ((remaining (list (length repos)))
          (results nil))
-    (message "magit-dash: starting %s batch operation" label)
+    (logx-debug :cat 'magit-dash
+                :msg (format "magit-dash: starting %s batch operation" label)
+                :operation label)
     (seq-do
      (lambda (repo)
        (let ((callback
@@ -2267,14 +2326,22 @@ ON-ALL-DONE with an alist of (NAME . STATUS)."
                   (let* ((ok (seq-count (lambda (r) (eq 'ok (cdr r))) results))
                          (skipped (seq-count (lambda (r) (eq 'skipped (cdr r))) results))
                          (errors (seq-filter (lambda (r) (eq 'error (cdr r))) results)))
-                    (message "%s: %d ok%s%s" label ok
-                             (if (> skipped 0) (format ", %d skipped" skipped) "")
-                             (if errors
-                                 (format ", %d failed (%s)"
-                                         (length errors)
-                                         (mapconcat #'car errors ", "))
-                               ""))
-                    (message "magit-dash: ending %s batch operation" label)
+                    (logx-info :cat 'magit-dash
+                               :msg (format "%s: %d ok%s%s" label ok
+                                            (if (> skipped 0) (format ", %d skipped" skipped) "")
+                                            (if errors
+                                                (format ", %d failed (%s)"
+                                                        (length errors)
+                                                        (mapconcat #'car errors ", "))
+                                              ""))
+                               :operation label
+                               :ok ok
+                               :skipped skipped
+                               :failed (length errors)
+                               :echo t)
+                    (logx-debug :cat 'magit-dash
+                                :msg (format "magit-dash: ending %s batch operation" label)
+                                :operation label)
                     (when on-all-done
                       (funcall on-all-done results)))))))
          (condition-case err
@@ -2314,8 +2381,8 @@ When TARGET is nil, performs a full dashboard refresh."
                                      magit-dash-repo-list))
          (configured (- total discovered-wt discovered-subm))
          (cached (hash-table-count magit-dash-gh--cache)))
-    (message "Repos: %d configured + %d worktrees + %d submodules = %d tracked | Cache: %d entries"
-             configured discovered-wt discovered-subm total cached)))
+    (logx-echo "Repos: %d configured + %d worktrees + %d submodules = %d tracked | Cache: %d entries"
+               configured discovered-wt discovered-subm total cached)))
 
 (defun magit-dash-cache-reset (&optional repo-path)
   "Reset cache for REPO-PATH (or all repos if nil)."
@@ -2325,12 +2392,12 @@ When TARGET is nil, performs a full dashboard refresh."
         (magit-dash-gh--cache-remove repo-path)
         (remhash (expand-file-name repo-path) magit-dash--repo-last-fetch-attempts)
         (remhash (expand-file-name repo-path) magit-dash--repo-last-sync-attempts)
-        (message "Cleared cache for %s" repo-path))
+        (logx-echo "Cleared cache for %s" repo-path))
     (clrhash magit-dash-gh--cache)
     (clrhash magit-dash-gh--cache-requests)
     (clrhash magit-dash--repo-last-fetch-attempts)
     (clrhash magit-dash--repo-last-sync-attempts)
-    (message "Cleared entire cache")))
+    (logx-echo "Cleared entire cache")))
 
 (defun magit-dash-cache-reset-all ()
   "Clear all caches and repopulate the dashboard asynchronously."
@@ -2371,8 +2438,13 @@ are found."
            (setq errors (1+ errors))
            (push (format "  ERROR %s: stats missing :head-hash field" name) lines)))))
      magit-dash-repo-list)
-    (message "%d repo(s): %d warning(s), %d error(s)"
-             (length magit-dash-repo-list) warnings errors)
+    (logx-info :cat 'magit-dash
+               :msg (format "%d repo(s): %d warning(s), %d error(s)"
+                            (length magit-dash-repo-list) warnings errors)
+               :repos (length magit-dash-repo-list)
+               :warnings warnings
+               :errors errors
+               :echo t)
     (when (or (> warnings 0) (> errors 0))
       (let ((buf (get-buffer-create "*magit-dash-cache-diagnose*")))
         (with-current-buffer buf
@@ -2730,9 +2802,9 @@ When point is not on a repository, prompts for one using
              (new-state (not current)))
         (puthash path new-state magit-dash--repo-worktrees-visibility)
         (magit-dash-refresh)
-        (message "magit-dash: worktrees %s for %s"
-                 (if new-state "shown" "hidden")
-                 (magit-dash-repo-name target))))))
+        (logx-echo "magit-dash: worktrees %s for %s"
+                   (if new-state "shown" "hidden")
+                   (magit-dash-repo-name target))))))
 
 (defalias 'magit-dash-toggle-repo-worktrees #'magit-dash-toggle-worktrees)
 (defalias 'magit-dash-toggle-discovered-worktrees #'magit-dash-toggle-worktrees)
@@ -2769,9 +2841,9 @@ When point is not on a repository, prompts for one using
              (new-state (not current)))
         (puthash path new-state magit-dash--repo-submodules-visibility)
         (magit-dash-refresh)
-        (message "magit-dash: submodules %s for %s"
-                 (if new-state "shown" "hidden")
-                 (magit-dash-repo-name target))))))
+        (logx-echo "magit-dash: submodules %s for %s"
+                   (if new-state "shown" "hidden")
+                   (magit-dash-repo-name target))))))
 
 (defalias 'magit-dash-toggle-repo-submodules #'magit-dash-toggle-submodules)
 (defalias 'magit-dash-toggle-discovered-submodules #'magit-dash-toggle-submodules)
@@ -2811,10 +2883,10 @@ cosmetic — git operations always use the full branch name."
   (setq magit-dash-branch-show-worktree-name
         (not magit-dash-branch-show-worktree-name))
   (magit-dash-refresh)
-  (message "magit-dash: Branch column shows %s for worktrees"
-           (if magit-dash-branch-show-worktree-name
-               "worktree name"
-             "branch name")))
+  (logx-echo "magit-dash: Branch column shows %s for worktrees"
+             (if magit-dash-branch-show-worktree-name
+                 "worktree name"
+               "branch name")))
 
 (defun magit-dash--branch-column-text (repo &optional stats fallback)
   "Return the Branch column text for REPO using optional STATS.
@@ -3707,11 +3779,11 @@ Returns a cancellation handle."
     (if (= stale 0)
         (progn
           (unless quiet
-            (message "magit-dash: %d repos (all cached)" total))
+            (logx-echo "magit-dash: %d repos (all cached)" total))
           (when on-done (funcall on-done))
           (lambda (&rest _) nil))
       (unless quiet
-        (message "magit-dash: %d repos, loading %d…" total stale))
+        (logx-echo "magit-dash: %d repos, loading %d…" total stale))
       (gen-run-async
        (lambda (repo done-cb)
          (if (or (not (buffer-live-p buffer))
@@ -3725,7 +3797,11 @@ Returns a cancellation handle."
               (when (buffer-live-p buffer)
                 (with-current-buffer buffer (magit-dash--update-entry repo)))
               (when (and (= (car done) stale) (not quiet))
-		(message "magit-dash: %d repos, %d updated" total stale))
+                (logx-info :cat 'magit-dash
+                           :msg (format "magit-dash: %d repos, %d updated" total stale)
+                           :total total
+                           :updated stale
+                           :echo t))
               (funcall done-cb))))))
        needs-update
        :concurrency magit-dash-max-concurrent-jobs
@@ -4091,8 +4167,8 @@ When QUIET is non-nil, suppresses echo area messages."
       (user-error "No repositories to refresh"))
     (unless quiet
       (if (= (length repos) 1)
-          (message "magit-dash: refreshing %s…" (magit-dash-repo-name (car repos)))
-        (message "magit-dash: refreshing %d repos…" (length repos))))
+          (logx-echo "magit-dash: refreshing %s…" (magit-dash-repo-name (car repos)))
+        (logx-echo "magit-dash: refreshing %d repos…" (length repos))))
     (if quiet
         (magit-dash--refresh-repos repos force quiet)
       (magit-dash--refresh-repos repos force))))
@@ -4267,7 +4343,11 @@ Runs asynchronously and refreshes the dashboard on completion."
     (let ((parent-dir (file-name-directory (directory-file-name path))))
       (unless (file-directory-p parent-dir)
         (make-directory parent-dir t)))
-    (message "magit-dash: cloning %s from %s..." name clone-url)
+    (logx-info :cat 'magit-dash
+               :msg (format "magit-dash: cloning %s from %s..." name clone-url)
+               :repo name
+               :url clone-url
+               :echo t)
     (let* ((parent-dir (file-name-directory (directory-file-name path)))
            (default-directory (if (and parent-dir (file-directory-p parent-dir))
                                   parent-dir
@@ -4287,12 +4367,20 @@ Runs asynchronously and refreshes the dashboard on completion."
                         (kill-buffer (process-buffer p))
                         (if (zerop code)
                             (progn
-                              (message "magit-dash: successfully cloned %s" name)
+                              (logx-info :cat 'magit-dash
+                                         :msg (format "magit-dash: successfully cloned %s" name)
+                                         :repo name
+                                         :echo t)
                               (magit-dash-cache-reset path)
                               (magit-dash--maybe-refresh)
                               (when on-complete (funcall on-complete 'ok)))
-                          (message "magit-dash: failed to clone %s (exit %d): %s"
-                                   name code out)
+                          (logx-error :cat 'magit-dash
+                                      :msg (format "magit-dash: failed to clone %s (exit %d): %s"
+                                                   name code out)
+                                      :repo name
+                                      :exit-code code
+                                      :error out
+                                      :echo t)
                           (when on-complete (funcall on-complete 'error out)))))))))
       proc)))
 
@@ -4308,7 +4396,10 @@ Runs asynchronously and refreshes the dashboard on completion."
                                   (magit-dash--all-repos)))))
     (unless missing
       (user-error "No missing repositories to clone"))
-    (message "magit-dash: cloning %d missing repository(ies)..." (length missing))
+    (logx-info :cat 'magit-dash
+               :msg (format "magit-dash: cloning %d missing repository(ies)..." (length missing))
+               :count (length missing)
+               :echo t)
     (dolist (repo missing)
       (magit-dash-clone-repo repo nil))))
 
@@ -4387,7 +4478,10 @@ Runs asynchronously and refreshes the dashboard on completion."
       (user-error (if (magit-dash--has-marks-p)
                       "No marked missing repositories with upstream :repo configured to bootstrap"
                     "No missing repositories with upstream :repo configured to bootstrap")))
-    (message "magit-dash: bootstrapping %d missing repository(ies)..." (length repos))
+    (logx-info :cat 'magit-dash
+               :msg (format "magit-dash: bootstrapping %d missing repository(ies)..." (length repos))
+               :count (length repos)
+               :echo t)
     (magit-dash--batch-run
      repos
      (lambda (r cb)
@@ -4482,9 +4576,15 @@ Signals `user-error' when :auto-commit is not configured for this repo."
     (if (magit-dash--auto-commit repo)
         (progn
           (magit-dash-refresh-repo repo nil t)
-          (message "magit-dash: committed changes in %s" (magit-dash-repo-name repo)))
-      (message "magit-dash: nothing to commit or commit failed in %s"
-               (magit-dash-repo-name repo)))))
+          (logx-info :cat 'magit-dash
+                     :msg (format "magit-dash: committed changes in %s" (magit-dash-repo-name repo))
+                     :repo (magit-dash-repo-name repo)
+                     :echo t))
+      (logx-warn :cat 'magit-dash
+                 :msg (format "magit-dash: nothing to commit or commit failed in %s"
+                              (magit-dash-repo-name repo))
+                 :repo (magit-dash-repo-name repo)
+                 :echo t))))
 
 (defun magit-dash--current-repo-or-path ()
   "Return `magit-dash-repo' struct or path for the current context.
@@ -4531,8 +4631,14 @@ all working tree changes."
               (magit-dash-refresh-repo target nil t))
             (when (fboundp 'magit-refresh)
               (ignore-errors (magit-refresh)))
-            (message "magit-dash: staged all changes in %s" name))
-        (message "magit-dash: stage all failed in %s" name))))))
+            (logx-info :cat 'magit-dash
+                       :msg (format "magit-dash: staged all changes in %s" name)
+                       :repo name
+                       :echo t))
+        (logx-error :cat 'magit-dash
+                    :msg (format "magit-dash: stage all failed in %s" name)
+                    :repo name
+                    :echo t))))))
 
 (defun magit-dash--repo-has-upstream-repo-p (&optional repo)
   "Return non-nil if REPO or the repo at point has an upstream repo configured."
@@ -4603,10 +4709,15 @@ REPO defaults to the repository for current context or at point."
          (upstream-branch (or (and struct (magit-dash-repo-upstream-branch struct)) "master")))
     (magit-dash-gh--with-repo-dir path
       (let ((remote (magit-dash-upstream--ensure-remote struct)))
-        (message "magit-dash: [%s] fetching %s from %s..." name upstream-branch remote)
+        (logx-echo "magit-dash: [%s] fetching %s from %s..." name upstream-branch remote)
         (if (= 0 (magit-call-git "fetch" remote upstream-branch))
             (progn
-              (message "magit-dash: [%s] fetched %s/%s" name remote upstream-branch)
+              (logx-info :cat 'magit-dash
+                         :msg (format "magit-dash: [%s] fetched %s/%s" name remote upstream-branch)
+                         :repo name
+                         :remote remote
+                         :branch upstream-branch
+                         :echo t)
               (when (fboundp 'magit-refresh) (magit-refresh))
               t)
           (user-error "magit-dash: [%s] failed to fetch %s from %s" name upstream-branch remote))))))
@@ -4631,20 +4742,26 @@ REPO defaults to the repository for current context or at point."
       (when (magit-anything-modified-p)
         (user-error "Cannot merge upstream in %s: working tree has uncommitted changes" name))
       (let ((remote (magit-dash-upstream--ensure-remote (or struct effective-dir))))
-        (message "magit-dash: [%s] fetching %s from %s..." name upstream-branch remote)
+        (logx-echo "magit-dash: [%s] fetching %s from %s..." name upstream-branch remote)
         (unless (= 0 (magit-call-git "fetch" remote upstream-branch))
           (user-error "Failed to fetch %s from %s in %s" upstream-branch remote name))
         (let ((cur-branch (magit-get-current-branch)))
           (unless (equal cur-branch local-branch)
-            (message "magit-dash: [%s] checking out %s..." name local-branch)
+            (logx-echo "magit-dash: [%s] checking out %s..." name local-branch)
             (unless (= 0 (magit-call-git "checkout" local-branch))
               (user-error "Failed to check out %s in %s" local-branch name))))
-        (message "magit-dash: [%s] merging %s/%s into %s..." name remote upstream-branch local-branch)
+        (logx-echo "magit-dash: [%s] merging %s/%s into %s..." name remote upstream-branch local-branch)
         (magit-merge-plain (format "%s/%s" remote upstream-branch))
         (when (fboundp 'magit-refresh) (magit-refresh))
         (when (and struct (fboundp 'magit-dash-refresh-repo))
           (magit-dash-refresh-repo struct nil t))
-        (message "magit-dash: [%s] merged %s/%s into %s" name remote upstream-branch local-branch)))))
+        (logx-info :cat 'magit-dash
+                   :msg (format "magit-dash: [%s] merged %s/%s into %s" name remote upstream-branch local-branch)
+                   :repo name
+                   :remote remote
+                   :branch upstream-branch
+                   :target local-branch
+                   :echo t)))))
 
 ;;;###autoload
 (defun magit-dash-upstream-rebase (&optional repo)
@@ -4666,20 +4783,26 @@ REPO defaults to the repository for current context or at point."
       (when (magit-anything-modified-p)
         (user-error "Cannot rebase upstream in %s: working tree has uncommitted changes" name))
       (let ((remote (magit-dash-upstream--ensure-remote (or struct effective-dir))))
-        (message "magit-dash: [%s] fetching %s from %s..." name upstream-branch remote)
+        (logx-echo "magit-dash: [%s] fetching %s from %s..." name upstream-branch remote)
         (unless (= 0 (magit-call-git "fetch" remote upstream-branch))
           (user-error "Failed to fetch %s from %s in %s" upstream-branch remote name))
         (let ((cur-branch (magit-get-current-branch)))
           (unless (equal cur-branch local-branch)
-            (message "magit-dash: [%s] checking out %s..." name local-branch)
+            (logx-echo "magit-dash: [%s] checking out %s..." name local-branch)
             (unless (= 0 (magit-call-git "checkout" local-branch))
               (user-error "Failed to check out %s in %s" local-branch name))))
-        (message "magit-dash: [%s] rebasing %s onto %s/%s..." name local-branch remote upstream-branch)
+        (logx-echo "magit-dash: [%s] rebasing %s onto %s/%s..." name local-branch remote upstream-branch)
         (magit-git-rebase (format "%s/%s" remote upstream-branch) nil)
         (when (fboundp 'magit-refresh) (magit-refresh))
         (when (and struct (fboundp 'magit-dash-refresh-repo))
           (magit-dash-refresh-repo struct nil t))
-        (message "magit-dash: [%s] rebasing %s onto %s/%s started" name local-branch remote upstream-branch)))))
+        (logx-info :cat 'magit-dash
+                   :msg (format "magit-dash: [%s] rebasing %s onto %s/%s started" name local-branch remote upstream-branch)
+                   :repo name
+                   :remote remote
+                   :branch upstream-branch
+                   :target local-branch
+                   :echo t)))))
 
 (defalias 'magit-dash-merge-upstream #'magit-dash-upstream-merge)
 (defalias 'magit-dash-rebase-upstream #'magit-dash-upstream-rebase)
@@ -4941,15 +5064,15 @@ unchanged."
       (if (eq selected 'clear)
           (progn
             (setq magit-dash--tag-filter nil)
-            (message "magit-dash: tag filter cleared"))
+            (logx-echo "magit-dash: tag filter cleared"))
         (let ((new-filters
                (if (memq selected active-tags)
                    (delq selected active-tags)
                  (append active-tags (list selected)))))
           (setq magit-dash--tag-filter new-filters)
-          (message "magit-dash: filtering by tag%s: %s"
-                   (if (> (length new-filters) 1) "s" "")
-                   (mapconcat #'symbol-name new-filters ", "))))
+          (logx-echo "magit-dash: filtering by tag%s: %s"
+                     (if (> (length new-filters) 1) "s" "")
+                     (mapconcat #'symbol-name new-filters ", "))))
       (magit-dash-refresh))))
 
 (defun magit-dash-clear-tag-filter ()
@@ -4957,7 +5080,7 @@ unchanged."
   (interactive)
   (setq magit-dash--tag-filter nil)
   (magit-dash-refresh)
-  (message "magit-dash: tag filter cleared"))
+  (logx-echo "magit-dash: tag filter cleared"))
 
 (defun magit-dash-marked-repos ()
   "Return the marked registered repos.
@@ -5031,13 +5154,13 @@ With prefix argument ALL-REPOS, clear runtime tags from every repository."
   (if all-repos
       (progn
         (clrhash magit-dash--ephemeral-tags)
-        (message "magit-dash: cleared all runtime tags"))
+        (logx-echo "magit-dash: cleared all runtime tags"))
     (let ((targets (magit-dash--tag-targets)))
       (seq-do (lambda (repo)
                 (map-delete magit-dash--ephemeral-tags (magit-dash-repo-path repo)))
               targets)
-      (message "magit-dash: cleared runtime tags on %d repo%s"
-               (length targets) (if (cdr targets) "s" ""))))
+      (logx-echo "magit-dash: cleared runtime tags on %d repo%s"
+                 (length targets) (if (cdr targets) "s" ""))))
   (magit-dash-refresh))
 
 (declare-function agent-shell-workflow-dispatch-group "agent-shell-workflow")
@@ -5081,10 +5204,10 @@ Adds to any existing marks rather than replacing them."
       (setq magit-dash--marked-paths
             (delete-dups (append paths magit-dash--marked-paths)))
       (magit-dash-refresh)
-      (message "Marked %d repo%s with tag '%s"
-               (length paths)
-               (if (= (length paths) 1) "" "s")
-               (symbol-name tag)))))
+      (logx-echo "Marked %d repo%s with tag '%s"
+                 (length paths)
+                 (if (= (length paths) 1) "" "s")
+                 (symbol-name tag)))))
 
 ;;;###autoload
 (defun magit-dash-clear-filter ()
@@ -5097,7 +5220,7 @@ Adds to any existing marks rather than replacing them."
   (setq magit-dash--view-name nil)
   (setq-local mode-name "Repos")
   (magit-dash-refresh)
-  (message "magit-dash: all filters cleared")))
+  (logx-echo "magit-dash: all filters cleared")))
 
 ;;;###autoload
 (defun magit-dash-mark-unpushed ()
@@ -5110,9 +5233,9 @@ Adds to any existing marks rather than replacing them."
       (user-error "No visible repositories have unpushed commits"))
     (setq magit-dash--marked-paths (delete-dups (append paths magit-dash--marked-paths)))
     (magit-dash-refresh)
-    (message "Marked %d repo%s with unpushed commits"
-             (length paths)
-             (if (= (length paths) 1) "" "s"))))
+    (logx-echo "Marked %d repo%s with unpushed commits"
+               (length paths)
+               (if (= (length paths) 1) "" "s"))))
 
 ;;;###autoload
 (defun magit-dash-open-view (name &optional predicate tag)
@@ -5164,12 +5287,12 @@ When invoked in an already filtered buffer, toggles the filter back off."
         (progn
           (setq magit-dash--predicate-filter nil)
           (magit-dash-refresh)
-          (message "magit-dash: unpushed filter cleared"))
+          (logx-echo "magit-dash: unpushed filter cleared"))
       (setq magit-dash--predicate-filter 'unpushed)
       (magit-dash-refresh)
       (let ((count (length (magit-dash--visible-repos))))
-        (message "magit-dash: filtered to %d repositor%s with unpushed commits"
-                 count (if (= count 1) "y" "ies"))))))
+        (logx-echo "magit-dash: filtered to %d repositor%s with unpushed commits"
+                   count (if (= count 1) "y" "ies"))))))
 
 ;;;###autoload
 (defun magit-dash-filter-marked (&optional new-buffer)
@@ -5200,8 +5323,8 @@ Signals `user-error' if no repositories are currently marked."
         (user-error "Not in a magit-dash buffer"))
       (setq magit-dash--predicate-filter (cons :paths paths))
       (magit-dash-refresh)
-      (message "magit-dash: narrowed to %d marked repositor%s"
-               (length paths) (if (= (length paths) 1) "y" "ies")))))
+      (logx-echo "magit-dash: narrowed to %d marked repositor%s"
+                 (length paths) (if (= (length paths) 1) "y" "ies")))))
 
 (defun magit-dash--repos-for-tag (tag &optional all-registered)
   "Return repositories matching TAG.
@@ -5278,8 +5401,8 @@ If ALL-REGISTERED is non-nil or not in `magit-dash-mode', search all
     (unless all-repos
       (user-error "No repositories found with tag '%s" (symbol-name tag)))
     (if (null repos)
-        (message "magit-dash: all %d repositories with tag '%s are up to date (nothing to push)"
-                 (length all-repos) (symbol-name tag))
+        (logx-echo "magit-dash: all %d repositories with tag '%s are up to date (nothing to push)"
+                   (length all-repos) (symbol-name tag))
       (magit-dash--batch-run
        repos
        #'magit-dash--push-async
@@ -5599,7 +5722,7 @@ argument, display in another window instead of the current window."
 
 (defun magit-dash-create ()
   (with-magit-dash
-   (message "magit-dash-repo-dashobard: your (miss)adventure awaits!")))
+   (logx-echo "magit-dash-repo-dashobard: your (miss)adventure awaits!")))
 
 ;;;; Transient predicates
 
@@ -5728,10 +5851,10 @@ Use `magit-dash-unhide-all' to restore all hidden repositories."
           (magit-dash--print))
       (magit-dash-refresh))
     (if (= (length targets) 1)
-        (message "Hidden repository: %s ('hc' to clear hidden, 'hu' to unhide)"
-                 (magit-dash-repo-name (car targets)))
-      (message "Hidden %d repositories ('hc' to clear hidden, 'hu' to unhide)"
-               (length targets)))))
+        (logx-echo "Hidden repository: %s ('hc' to clear hidden, 'hu' to unhide)"
+                   (magit-dash-repo-name (car targets)))
+      (logx-echo "Hidden %d repositories ('hc' to clear hidden, 'hu' to unhide)"
+                 (length targets)))))
 
 (defalias 'magit-dash-hide #'magit-dash-hide-repo)
 
@@ -5741,10 +5864,10 @@ Use `magit-dash-unhide-all' to restore all hidden repositories."
   (interactive)
   (let ((count (length magit-dash--hidden-paths)))
     (if (zerop count)
-        (message "No repositories are hidden")
+        (logx-echo "No repositories are hidden")
       (setq magit-dash--hidden-paths nil)
       (magit-dash-refresh)
-      (message "Unhid %d repositor%s" count (if (= count 1) "y" "ies")))))
+      (logx-echo "Unhid %d repositor%s" count (if (= count 1) "y" "ies")))))
 
 (defalias 'magit-dash-hide-clear #'magit-dash-unhide-all)
 
@@ -5778,9 +5901,9 @@ If REPO is non-nil, restores REPO directly."
       (magit-dash-refresh)
       (let ((r (seq-find (lambda (item) (equal (magit-dash-repo-path item) target-path))
                          magit-dash-repo-list)))
-        (message "Unhid repository: %s"
-                 (if r (magit-dash-repo-name r)
-                   (file-name-nondirectory (directory-file-name target-path))))))))
+        (logx-echo "Unhid repository: %s"
+                   (if r (magit-dash-repo-name r)
+                     (file-name-nondirectory (directory-file-name target-path))))))))
 
 ;;;###autoload
 (defun magit-dash-hide-select ()
@@ -5811,7 +5934,7 @@ If the chosen repository is hidden, unhides it.  Otherwise, hides it."
             (progn
               (setq magit-dash--hidden-paths (delete path magit-dash--hidden-paths))
               (magit-dash-refresh)
-              (message "Unhid repository: %s" (magit-dash-repo-name repo)))
+              (logx-echo "Unhid repository: %s" (magit-dash-repo-name repo)))
           (push path magit-dash--hidden-paths)
           (if (derived-mode-p 'magit-dash-mode)
               (progn
@@ -5821,8 +5944,8 @@ If the chosen repository is hidden, unhides it.  Otherwise, hides it."
                                   tabulated-list-entries))
                 (magit-dash--print))
             (magit-dash-refresh))
-          (message "Hidden repository: %s ('hc' to clear hidden, 'hu' to unhide)"
-                   (magit-dash-repo-name repo)))))))
+          (logx-echo "Hidden repository: %s ('hc' to clear hidden, 'hu' to unhide)"
+                     (magit-dash-repo-name repo)))))))
 
 (defun magit-dash--batch-all-active-p ()
   "Return non-nil when batch mode is active for all visible repos.
@@ -5882,7 +6005,7 @@ When enabled, all repos visible in the dashboard are targeted.
 When disabled, only explicitly marked repos are targeted."
   (interactive)
   (setq magit-dash--batch-all (not magit-dash--batch-all))
-  (message "Batch: %s" (if magit-dash--batch-all "all repos" "marked repos only (disabled)")))
+  (logx-echo "Batch: %s" (if magit-dash--batch-all "all repos" "marked repos only (disabled)")))
 
 (defun magit-dash-fetch-all ()
   "Fetch marked repos asynchronously, or all visible repos when none marked."
@@ -5917,8 +6040,8 @@ Skips repos without commits ahead or without tracking branches configured."
          (repos (seq-filter #'magit-dash--repo-pushable-p all-repos)))
     (unless repos
       (if all-repos
-          (message "magit-dash: all %d repositories are up to date (nothing to push)"
-                   (length all-repos))
+          (logx-echo "magit-dash: all %d repositories are up to date (nothing to push)"
+                     (length all-repos))
         (user-error "No repositories to push")))
     (when repos
       (magit-dash--batch-run
@@ -6268,7 +6391,10 @@ Indicates whether batch operations target all repos or marked repos."
          (push op magit-dash--operation-history)))
      magit-dash--active-operations)
     (clrhash magit-dash--active-operations)
-    (message "magit-dash: stopped %d running operation(s)" count)))
+    (logx-info :cat 'magit-dash
+               :msg (format "magit-dash: stopped %d running operation(s)" count)
+               :count count
+               :echo t)))
 
 (defun magit-dash-reset-operations ()
   "Reset all operation state, stopping active operations and clearing history."
@@ -6277,7 +6403,7 @@ Indicates whether batch operations target all repos or marked repos."
   (clrhash magit-dash--active-operations)
   (setq magit-dash--operation-history nil)
   (setq magit-dash--operation-counter 0)
-  (message "magit-dash: operation state reset"))
+  (logx-echo "magit-dash: operation state reset"))
 
 
 

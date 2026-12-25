@@ -440,7 +440,9 @@ heading among the outermost tasks with the same key."
               (cl-incf merged)))
           (push (cons norm canonical) result))))
     (when (> merged 0)
-      (message "magit-dash: merged %d duplicate PR task heading(s) into history" merged))
+      (logx-info :cat 'magit-dash-pr
+                 :msg (format "magit-dash: merged %d duplicate PR task heading(s) into history" merged)
+                 :count merged))
     (seq-filter (lambda (pair) (marker-buffer (cddr pair))) (nreverse result))))
 
 (defun magit-dash-pr-status-org--set-prop (prop value pos)
@@ -893,8 +895,12 @@ SCOPE, when `me-reviews', tags the task so `@me' syncs leave it open."
                     (condition-case err
                         (magit-dash-pr-status-org--record-preflight
                          file repo number fp ok detail)
-                      (error (message "magit-dash-pr-status: preflight for %s not recorded: %s"
-                                      key (error-message-string err)))))))
+                      (error
+                       (logx-error :cat 'magit-dash-pr
+                                   :msg (format "magit-dash-pr-status: preflight for %s not recorded: %s"
+                                                key (error-message-string err))
+                                   :pr key
+                                   :error (error-message-string err)))))))
         (condition-case err
             (funcall fn
                      (list :args (list :repo repo :branch branch :run-id (string-to-number run-id)
@@ -1164,7 +1170,11 @@ Return FILE."
       (logx-warn :cat 'magit-dash
                  :msg (format "pr-status-sync: %d consecutive collection failures: %s"
                               magit-dash-pr-status-org--failures reason))
-    (message "magit-dash: PR status collection failed: %s" reason)))
+    (logx-info :cat 'magit-dash
+               :msg (format "magit-dash: PR status collection failed: %s" reason)
+               :failures magit-dash-pr-status-org--failures
+               :reason reason
+               :echo t)))
 
 (defun magit-dash-pr-status-org--scope-close-pred (scope)
   "Return the vanished-task predicate for SCOPE, or nil for full close."
@@ -1270,7 +1280,8 @@ is the one file synced, or a list of them."
              magit-dash-pr-status-org--fingerprint
              (> magit-dash-pr-status-org--last-count 0))
         (progn
-          (message "magit-dash: PR collection returned nothing after a non-empty sync; status files left untouched")
+          (logx-warn :cat 'magit-dash-pr
+                     :msg "magit-dash: PR collection returned nothing after a non-empty sync; status files left untouched")
           (when callback (funcall callback nil 'empty-after-nonempty)))
       (pcase-dolist (`(,f . ,group) groups)
         (let ((fp (list (magit-dash-pr-tracking-fingerprint group) scope)))
@@ -1292,12 +1303,18 @@ is the one file synced, or a list of them."
       (setq synced (nreverse synced))
       (cond
        (synced
-        (message "magit-dash: PR status synced (%d PRs) -> %s" (length prs)
-                 (mapconcat #'abbreviate-file-name synced ", "))
+        (logx-info :cat 'magit-dash-pr
+                   :msg (format "magit-dash: PR status synced (%d PRs) -> %s" (length prs)
+                                (mapconcat #'abbreviate-file-name synced ", "))
+                   :count (length prs)
+                   :files synced
+                   :echo t)
         (when callback (funcall callback (if (cdr synced) synced (car synced)) t)))
        (errors (when callback (funcall callback nil (car errors))))
        (t
-        (message "magit-dash: PR status unchanged (%d PRs); files untouched" (length prs))
+        (logx-debug :cat 'magit-dash-pr
+                    :msg (format "magit-dash: PR status unchanged (%d PRs); files untouched" (length prs))
+                    :count (length prs))
         (when callback (funcall callback nil 'unchanged)))))))
 
 ;;;; Dashboard Entry Conversion & Scope Helpers
@@ -1450,7 +1467,9 @@ SUBSET-P non-nil indicates a user-narrowed subset (marks or point)."
                    (or (ignore-errors (magit-dash-gh--repo-dir))
                        default-directory))))
         (setq magit-dash-pr-status-org--syncing t)
-        (message "magit-dash: fetching status for %d PR(s) in view..." (length missing))
+        (logx-debug :cat 'magit-dash-pr
+                    :msg (format "magit-dash: fetching status for %d PR(s) in view..." (length missing))
+                    :count (length missing))
         (magit-dash-pr--run-limited
          (append
           (mapcar
@@ -1489,13 +1508,13 @@ SUBSET-P non-nil indicates a user-narrowed subset (marks or point)."
          (close-pred (plist-get spec :close-pred)))
     (cond
      ((and (null entries) (eq (plist-get scope :type) 'dashboard))
-      (message "magit-dash: no visible PRs in current view")
+      (logx-echo "magit-dash: no visible PRs in current view")
       (when callback (funcall callback nil 'empty-view)))
      ((null entries)
       (magit-dash-pr-status-org--apply-sync nil file callback nil scope close-pred))
      ((and (or (eq sync 'async) (and (not sync) (not noninteractive)))
            magit-dash-pr-status-org--syncing)
-      (message "magit-dash: PR status sync already in progress"))
+      (logx-echo "magit-dash: PR status sync already in progress"))
      (t
       (magit-dash-pr-status-org--dashboard-collect buf entries sync file callback subset-p)))))
 
@@ -1540,9 +1559,10 @@ CALLBACK, when supplied, is called as (CALLBACK FILE-OR-FILES STATUS)."
            (magit-dash-pr-status-org--note-failure (error-message-string err))
            (when callback (funcall callback nil err))))
       (if magit-dash-pr-status-org--syncing
-          (message "magit-dash: PR status sync already in progress")
+          (logx-echo "magit-dash: PR status sync already in progress")
         (setq magit-dash-pr-status-org--syncing t)
-        (message "magit-dash: collecting PR status in background...")
+        (logx-debug :cat 'magit-dash-pr
+                    :msg "magit-dash: collecting PR status in background...")
         (let ((on-ok (lambda (collected)
                        (setq magit-dash-pr-status-org--syncing nil)
                        (magit-dash-pr-status-org--apply-sync
@@ -1656,9 +1676,15 @@ INTERVAL is the seconds between runs (default
                        (lambda ()
                          (condition-case err
                              (magit-dash-pr-status-sync)
-                           (error (message "magit-dash-pr-status timer: %s"
-                                           (error-message-string err)))))))
-    (message "magit-dash: PR status sync timer started (%ds interval)" secs)))
+                           (error
+                            (logx-error :cat 'magit-dash-pr
+                                        :msg (format "magit-dash-pr-status timer: %s"
+                                                     (error-message-string err))
+                                        :error (error-message-string err)))))))
+    (logx-info :cat 'magit-dash-pr
+               :msg (format "magit-dash: PR status sync timer started (%ds interval)" secs)
+               :interval secs
+               :echo t)))
 
 ;;;###autoload
 (defun magit-dash-pr-status-stop-timer ()

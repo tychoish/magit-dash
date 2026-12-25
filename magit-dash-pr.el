@@ -347,7 +347,11 @@ thread plists, or ON-ERROR with an error message string."
                                                 (seq-map #'magit-dash-pr--thread-table
                                                          threads)))))
     (magit-dash-gh--write-index dir data)
-    (message "magit-gh-pr: done — %d file(s) in %s" (length files) dir)))
+    (logx-info :cat 'magit-dash-pr
+               :msg (format "magit-gh-pr: done — %d file(s) in %s" (length files) dir)
+               :count (length files)
+               :dir dir
+               :echo t)))
 
 (defun magit-dash-pr--step-comments (ctx)
   "Fetch issue-style comments on the PR, write pr-issue-comments.json."
@@ -356,7 +360,7 @@ thread plists, or ON-ERROR with an error message string."
          (pr-num   (plist-get ctx :pr-number))
          (repo-dir (plist-get ctx :repo-dir))
          (endpoint (format "/repos/%s/%s/issues/%s/comments" owner repo pr-num)))
-    (message "magit-gh-pr: fetching issue comments...")
+    (logx-echo "magit-gh-pr: fetching issue comments...")
     (magit-dash-gh--run-process
      (list "api" endpoint "--paginate")
      repo-dir
@@ -374,7 +378,7 @@ thread plists, or ON-ERROR with an error message string."
          (repo     (plist-get ctx :repo))
          (pr-num   (plist-get ctx :pr-number))
          (repo-dir (plist-get ctx :repo-dir)))
-    (message "magit-gh-pr: fetching review threads...")
+    (logx-echo "magit-gh-pr: fetching review threads...")
     (magit-dash-gh--run-process
      (list "api" "graphql"
            "-f" (format "query=%s" (magit-dash-pr--graphql-query))
@@ -405,7 +409,7 @@ thread plists, or ON-ERROR with an error message string."
                     (when pr-arg (list (number-to-string pr-arg)))
                     '("--json"
                       "number,title,state,author,body,createdAt,updatedAt,reviewDecision,headRefName,baseRefName"))))
-    (message "magit-gh-pr: fetching PR info...")
+    (logx-echo "magit-gh-pr: fetching PR info...")
     (magit-dash-gh--run-process
      args
      repo-dir
@@ -1171,8 +1175,10 @@ Failures leave unknown counts and can be retried on the next refresh."
                    (magit-dash-pr-dashboard--finish-comparison
                     buf dir pending key nil)))
               (error
-               (message "magit-gh: comparison unavailable: %s"
-                        (error-message-string err))
+               (logx-warn :cat 'magit-dash-pr
+                          :msg (format "magit-gh: comparison unavailable: %s"
+                                       (error-message-string err))
+                          :error (error-message-string err))
                (magit-dash-pr-dashboard--finish-comparison
                 buf dir pending key nil)))))))))
 
@@ -1381,8 +1387,12 @@ Local and read only: no network.  Cached per (REPO . NUMBER); see
                         :state (if head 'ok 'none))
                        :source (if from-verdict 'verdict 'head_oid))))
             ((json-error file-error)
-             (message "magit-dash-pr: review file %s is unreadable: %s"
-                      file (error-message-string err))
+             (logx-warn :cat 'magit-dash-pr
+                        :msg (format "magit-dash-pr: review file %s is unreadable: %s"
+                                     file (error-message-string err))
+                        :file file
+                        :error (error-message-string err)
+                        :echo t)
              (setq result (plist-put result :state 'unreadable)))))
         (setf (map-elt magit-dash-pr-dashboard--reviewed-heads key) result)
         result)))))
@@ -1577,12 +1587,18 @@ Repository sets run one authenticated `gh pr list' per repository."
                             (json-parse-string output :object-type 'alist :array-type 'list
                                                :null-object nil :false-object nil))
                   (error (setq failed t)
-                         (message "PR set discovery failed for %s: %s" repo
-                                  (error-message-string failure))))
+                         (logx-error :cat 'magit-dash-pr
+                                     :msg (format "PR set discovery failed for %s: %s" repo
+                                                  (error-message-string failure))
+                                     :repo repo
+                                     :error (error-message-string failure))))
               (funcall done)))
           (lambda (output _code)
             (setq failed t)
-            (message "PR set discovery failed for %s: %s" repo output)
+            (logx-error :cat 'magit-dash-pr
+                        :msg (format "PR set discovery failed for %s: %s" repo output)
+                        :repo repo
+                        :error output)
             (funcall done))))
        (plist-get filters :repos)
        :concurrency (max 1 (or (bound-and-true-p magit-dash-max-concurrent-ci-jobs) 4))
@@ -2024,8 +2040,11 @@ with a message and never signals."
       (when-let* ((number (map-elt pr 'number)))
         (magit-dash-pr-cache-put repo-name number pr nil nil search-p))
     (error
-     (message "magit-gh: could not cache %s: %s"
-              repo-name (error-message-string err))
+     (logx-warn :cat 'magit-dash-pr
+                :msg (format "magit-gh: could not cache %s: %s"
+                             repo-name (error-message-string err))
+                :repo repo-name
+                :error (error-message-string err))
      nil)))
 
 (defvar magit-dash-pr-dashboard--author-login nil
@@ -2116,9 +2135,13 @@ row (with a message)."
                        0
                      (or (magit-dash-pr-cache-effective-fetched-at record) 0)))))
             (error
-             (message "magit-gh: skipping unusable cached PR %s#%s: %s"
-                      (plist-get record :repo) (plist-get record :number)
-                      (error-message-string err))
+             (logx-warn :cat 'magit-dash-pr
+                        :msg (format "magit-gh: skipping unusable cached PR %s#%s: %s"
+                                     (plist-get record :repo) (plist-get record :number)
+                                     (error-message-string err))
+                        :repo (plist-get record :repo)
+                        :pr (plist-get record :number)
+                        :error (error-message-string err))
              nil)))))
      filters)))
 
@@ -2180,8 +2203,12 @@ non-nil, skip client-side filtering and return all built entries."
                                    (or (map-elt (map-elt pr 'repository) 'nameWithOwner)
                                        "unknown")))
                               (error
-                               (message "magit-gh: skipping unusable PR %S: %s"
-                                        (map-elt pr 'number) (error-message-string err))
+                               (logx-warn :cat 'magit-dash-pr
+                                          :msg (format "magit-gh: skipping unusable PR %S: %s"
+                                                       (map-elt pr 'number) (error-message-string err))
+                                          :pr (map-elt pr 'number)
+                                          :error (error-message-string err)
+                                          :echo t)
                                nil)))
                           prs)))
           (if unfiltered
@@ -2317,8 +2344,13 @@ Malformed OUTPUT is logged and keeps the row."
       (if-let* ((fresh (condition-case err
                            (json-parse-string (string-trim output) :object-type 'alist)
                          (error
-                          (message "magit-gh: malformed output refreshing %s#%s: %s"
-                                   (car key) (cdr key) (error-message-string err))
+                          (logx-error :cat 'magit-dash-pr
+                                      :msg (format "magit-gh: malformed output refreshing %s#%s: %s"
+                                                   (car key) (cdr key) (error-message-string err))
+                                      :repo (car key)
+                                      :pr (cdr key)
+                                      :error (error-message-string err)
+                                      :echo t)
                           nil)))
                 ((listp fresh)))
           (let ((gone-p (and (equal (upcase (or (plist-get magit-dash-pr-dashboard--filters :state)
@@ -2495,8 +2527,12 @@ DONE, a function of no arguments, runs once the fetch has finished either way."
        (when done
          (funcall done))))
    (lambda (err)
-     (message "magit-gh: could not refresh status of %s#%s: %s"
-              (car key) (cdr key) err)
+     (logx-warn :cat 'magit-dash-pr
+                :msg (format "magit-gh: could not refresh status of %s#%s: %s"
+                             (car key) (cdr key) err)
+                :repo (car key)
+                :pr (cdr key)
+                :error err)
      (when done
        (funcall done)))))
 
@@ -2526,8 +2562,10 @@ work has finished.  A task that signals is messaged and counts as done."
                   (condition-case err
                       (funcall task done)
                     (error
-                     (message "magit-gh: refresh task failed: %s"
-                              (error-message-string err))
+                     (logx-error :cat 'magit-dash-pr
+                                 :msg (format "magit-gh: refresh task failed: %s"
+                                              (error-message-string err))
+                                 :error (error-message-string err))
                      (funcall done))))))))
     (funcall pump)))
 
@@ -2544,7 +2582,7 @@ discovery query runs and no other row changes."
          (buf (current-buffer))
          (dir (or (ignore-errors (magit-dash-gh--repo-dir))
                   (expand-file-name "~"))))
-    (message "magit-gh: refreshing %d PR(s)..." (length entries))
+    (logx-echo "magit-gh: refreshing %d PR(s)..." (length entries))
     (magit-dash-pr--prime-account-logins
      (magit-dash-pr--entries-prime-dirs entries dir))
     (require 'magit-dash-pr-status)
@@ -2563,8 +2601,12 @@ discovery query runs and no other row changes."
                       (magit-dash-pr-dashboard--enrich-comparisons buf dir))
                   (funcall done)))
               (lambda (output _code)
-                (message "magit-gh: could not refresh %s#%s: %s"
-                         (car key) (cdr key) (string-trim output))
+                (logx-warn :cat 'magit-dash-pr
+                           :msg (format "magit-gh: could not refresh %s#%s: %s"
+                                        (car key) (cdr key) (string-trim output))
+                           :repo (car key)
+                           :pr (cdr key)
+                           :error (string-trim output))
                 (funcall done))))
            (lambda (done)
              (magit-dash-pr-dashboard--refresh-status
@@ -2625,7 +2667,10 @@ NEW-ENTRIES.  VANISHED contains previously open entries missing from an
   (when merged-keys
     (let ((labels (seq-map (lambda (k) (format "%s#%s" (car k) (cdr k)))
                            merged-keys)))
-      (message "magit-gh: merged PR(s): %s" (string-join labels ", ")))))
+      (logx-info :cat 'magit-dash-pr
+                 :msg (format "magit-gh: merged PR(s): %s" (string-join labels ", "))
+                 :count (length labels)
+                 :echo t))))
 
 (defun magit-dash-pr-dashboard--check-vanished-merged (buf vanished dir)
   "Asynchronously check whether VANISHED PR keys merged and notify in BUF.
@@ -2693,13 +2738,15 @@ other buffers."
         (when tabulated-list-entries
           (magit-dash-pr-dashboard--print)))
       (magit-dash-pr--prime-account-logins)
-      (message "magit-gh: fetching PRs...")
+      (logx-echo "magit-gh: fetching PRs...")
       (magit-dash-pr--discover-scoped
        filters args dir
        (lambda (output)
          (cond
           ((not (string-prefix-p "[" (string-trim output)))
-           (message "magit-gh: discovery returned no usable result; kept cached rows"))
+           (logx-warn :cat 'magit-dash-pr
+                      :msg "magit-gh: discovery returned no usable result; kept cached rows"
+                      :echo t))
           ((and (buffer-live-p buf)
                 (with-current-buffer buf
                   (and (derived-mode-p 'magit-dash-pr-dashboard-mode)
@@ -2732,15 +2779,18 @@ other buffers."
                       tabulated-list-entries))
                (tabulated-list-init-header)
                (magit-dash-pr-dashboard--print)
-               (if now-merged
-                   (message "magit-gh: %d PR(s) — merged: %s"
-                            (length tabulated-list-entries)
-                            (string-join (seq-map (lambda (k)
-                                                    (format "%s#%s" (car k) (cdr k)))
-                                                  now-merged)
-                                         ", "))
-                 (message "magit-gh: %d PR(s)"
-                          (length tabulated-list-entries)))
+               (logx-info :cat 'magit-dash-pr
+                          :msg (if now-merged
+                                   (format "magit-gh: %d PR(s) — merged: %s"
+                                           (length tabulated-list-entries)
+                                           (string-join (seq-map (lambda (k)
+                                                                   (format "%s#%s" (car k) (cdr k)))
+                                                                 now-merged)
+                                                        ", "))
+                                 (format "magit-gh: %d PR(s)"
+                                         (length tabulated-list-entries)))
+                          :count (length tabulated-list-entries)
+                          :echo t)
                (when vanished
                  (magit-dash-pr-dashboard--check-vanished-merged buf vanished dir))))
            (unless (plist-get filters :repo)
@@ -2800,7 +2850,7 @@ other buffers."
   (interactive)
   (setq magit-dash-pr-dashboard--marked-entries nil)
   (magit-dash-pr-dashboard--rebuild-entries)
-  (message "magit-gh: cleared all marks"))
+  (logx-echo "magit-gh: cleared all marks"))
 
 (defun magit-dash-pr-dashboard-mark-all ()
   "Mark all pull requests currently listed in the dashboard."
@@ -2810,7 +2860,7 @@ other buffers."
                    (magit-dash-pr-dashboard--entry-key (car entry)))
                  tabulated-list-entries))
   (magit-dash-pr-dashboard--rebuild-entries)
-  (message "magit-gh: marked %d PR(s)" (length magit-dash-pr-dashboard--marked-entries)))
+  (logx-echo "magit-gh: marked %d PR(s)" (length magit-dash-pr-dashboard--marked-entries)))
 
 (defun magit-dash-pr-dashboard--marked-or-at-point-entries ()
   "Return list of marked PR entry plists, or nil if no entries are marked."
@@ -3079,8 +3129,11 @@ Stores the filter plist (including `:hide-failing') in
     (when (string-empty-p chosen)
       (user-error "Filter name cannot be empty"))
     (setf (alist-get chosen magit-dash-pr-saved-filters nil nil #'equal) snapshot)
-    (message "PR dashboard: saved filter %S (%s)"
-             chosen (magit-dash-pr-dashboard--format-filters snapshot))
+    (logx-info :cat 'magit-dash-pr
+               :msg (format "PR dashboard: saved filter %S (%s)"
+                            chosen (magit-dash-pr-dashboard--format-filters snapshot))
+               :filter chosen
+               :echo t)
     snapshot))
 
 (defun magit-dash-pr-dashboard-apply-saved-filter (&optional name)
@@ -3119,7 +3172,10 @@ Restores both `magit-dash-pr-dashboard--filters' and `--hide-failing'."
     (setq magit-dash-pr-saved-filters
           (seq-remove (lambda (pair) (equal (car pair) chosen))
                       magit-dash-pr-saved-filters))
-    (message "PR dashboard: deleted saved filter %S" chosen)))
+    (logx-info :cat 'magit-dash-pr
+               :msg (format "PR dashboard: deleted saved filter %S" chosen)
+               :filter chosen
+               :echo t)))
 
 (defvar magit-dash-pr-view-history nil
   "History list for PR dashboard view selection.")
@@ -3229,8 +3285,8 @@ buries the buffer."
         (dashux-add-clause '(ci - "failing")))
     (setq magit-dash-pr-dashboard--hide-failing
         (not magit-dash-pr-dashboard--hide-failing))
-  (message "PR dashboard: failing CI %s"
-           (if magit-dash-pr-dashboard--hide-failing "hidden" "shown"))
+  (logx-echo "PR dashboard: failing CI %s"
+             (if magit-dash-pr-dashboard--hide-failing "hidden" "shown"))
   (if magit-dash-pr-dashboard--all-entries
       (magit-dash-pr-dashboard--apply-current-filters)
     (magit-dash-pr-dashboard-refresh))))
@@ -3240,7 +3296,7 @@ buries the buffer."
   (interactive)
   (setq magit-dash-pr-dashboard--limit
         (* 2 (or magit-dash-pr-dashboard--limit magit-dash-pr-fetch-limit)))
-  (message "PR dashboard: fetching up to %d PRs" magit-dash-pr-dashboard--limit)
+  (logx-echo "PR dashboard: fetching up to %d PRs" magit-dash-pr-dashboard--limit)
   (magit-dash-pr-dashboard-refresh))
 
 (defun magit-dash-pr-dashboard-clear-filters ()
@@ -4311,8 +4367,13 @@ Returns NEW-PATH on success, nil on failure."
             (magit-dash-worktree-symlink-worktree new-path repo-dir)
             (magit-dash-review-json-relocate-worktree repo-dir old-path new-path)
             new-path)
-        (message "magit-gh: failed to move worktree %s -> %s (exit %d)"
-                 old-path new-path exit-code)
+        (logx-error :cat 'magit-dash-pr
+                    :msg (format "magit-gh: failed to move worktree %s -> %s (exit %d)"
+                                 old-path new-path exit-code)
+                    :from old-path
+                    :to new-path
+                    :exit-code exit-code
+                    :echo t)
         nil))))
 
 ;;;###autoload
@@ -4336,7 +4397,10 @@ Preserves the underlying branch until branch pruning."
       (if (zerop exit-code)
           (progn
             (magit-dash-gh--git-exit repo-dir "worktree" "prune")
-            (message "magit-gh: deleted worktree at %s (branch preserved)" wt-path)
+            (logx-info :cat 'magit-dash-pr
+                       :msg (format "magit-gh: deleted worktree at %s (branch preserved)" wt-path)
+                       :path wt-path
+                       :echo t)
             t)
         (user-error "Failed to remove worktree %s (git exit %d)" wt-path exit-code)))))
 
@@ -4402,14 +4466,14 @@ When SWITCH is non-nil, switches to the worktree's magit status buffer."
      (existing
       (if switch
           (progn
-            (message "magit-gh: opening existing worktree at %s" wt-dir)
+            (logx-echo "magit-gh: opening existing worktree at %s" wt-dir)
             (magit-status-setup-buffer wt-dir))
-        (message "magit-gh: worktree for PR #%d already exists at %s" pr-num wt-dir)
+        (logx-echo "magit-gh: worktree for PR #%d already exists at %s" pr-num wt-dir)
         wt-dir))
      ((and wt-dir (file-directory-p wt-dir))
       (user-error "Cannot create worktree for PR #%d: %s already exists" pr-num wt-dir))
      (t
-      (message "magit-gh: fetching PR #%d (%s) in %s..." pr-num branch-name repo-base)
+      (logx-echo "magit-gh: fetching PR #%d (%s) in %s..." pr-num branch-name repo-base)
       (let ((default-directory repo-dir))
         (let ((refspec (if same-repo-p
                            (format "refs/heads/%s:refs/remotes/origin/%s"
@@ -4435,8 +4499,12 @@ When SWITCH is non-nil, switches to the worktree's magit status buffer."
           (if (= exit-code 0)
               (progn
                 (magit-dash-worktree-symlink-worktree wt-dir repo-dir)
-                (message "magit-gh: %s worktree for PR #%d at %s"
-                         (if switch "opened" "created") pr-num wt-dir)
+                (logx-info :cat 'magit-dash-pr
+                           :msg (format "magit-gh: %s worktree for PR #%d at %s"
+                                        (if switch "opened" "created") pr-num wt-dir)
+                           :pr pr-num
+                           :path wt-dir
+                           :echo t)
                 (when (derived-mode-p 'magit-dash-pr-dashboard-mode)
                   (magit-dash-pr-dashboard--rebuild-entries))
                 (if switch
@@ -4479,14 +4547,23 @@ When SWITCH is non-nil, switches to the worktree's magit status buffer."
                           (magit-dash-pr--create-worktree-for-entry m-entry nil)
                           (setq created (1+ created)))
                       (error
-                       (message "magit-gh: failed to create worktree for PR #%d: %s"
-                                (plist-get m-entry :number) (error-message-string err))
+                       (logx-error :cat 'magit-dash-pr
+                                   :msg (format "magit-gh: failed to create worktree for PR #%d: %s"
+                                                (plist-get m-entry :number) (error-message-string err))
+                                   :pr (plist-get m-entry :number)
+                                   :error (error-message-string err)
+                                   :echo t)
                        (setq failed (1+ failed)))))
                   to-create)
           (setq magit-dash-pr-dashboard--marked-entries nil)
           (magit-dash-pr-dashboard--rebuild-entries)
-          (message "magit-gh: created %d worktree(s) for marked PRs (%d already existed, %d failed)"
-                   created skipped failed))
+          (logx-info :cat 'magit-dash-pr
+                     :msg (format "magit-gh: created %d worktree(s) for marked PRs (%d already existed, %d failed)"
+                                  created skipped failed)
+                     :created created
+                     :skipped skipped
+                     :failed failed
+                     :echo t))
       (magit-dash-pr--create-worktree-for-entry
        (or entry (magit-dash-pr-dashboard--entry-at-point))
        switch))))
@@ -4555,7 +4632,10 @@ Returns a plist with :renamed, :deleted, :matching, and :skipped counts."
                             (string-to-number (match-string 1 wt-name))))
                   (matched (magit-dash-pr--match-worktree-corroborated wt prs slug repo-dir)))
              (when (and (null matched) number)
-               (message "magit-gh: could not find PR #%d for worktree %s; skipping" number wt-name)
+               (logx-notice :cat 'magit-dash-pr
+                            :msg (format "magit-gh: could not find PR #%d for worktree %s; skipping" number wt-name)
+                            :pr number
+                            :worktree wt-name)
                (plist-put counts :skipped (1+ (plist-get counts :skipped))))
              (when matched
                (let* ((pr-num (map-elt matched 'number))
@@ -4574,8 +4654,10 @@ Returns a plist with :renamed, :deleted, :matching, and :skipped counts."
                                       (magit-dash-worktree-risks wt-path head-oid))))
                      (cond
                       (dirty
-                       (message "magit-gh: worktree %s (%s %s) has uncommitted changes; skipping"
-                                wt-name pr-label status-desc)
+                       (logx-notice :cat 'magit-dash-pr
+                                    :msg (format "magit-gh: worktree %s (%s %s) has uncommitted changes; skipping"
+                                                 wt-name pr-label status-desc)
+                                    :worktree wt-name)
                        (plist-put counts :skipped (1+ (plist-get counts :skipped))))
                       ((magit-dash-pr--confirm-delete
                         wt-path prompt-p
@@ -4586,8 +4668,10 @@ Returns a plist with :renamed, :deleted, :matching, and :skipped counts."
                        (plist-put counts :deleted (1+ (plist-get counts :deleted))))
                       (t
                        (when risks
-                         (message "magit-gh: worktree %s (%s %s) has %s; skipping"
-                                  wt-name pr-label status-desc (string-join risks "; ")))
+                         (logx-notice :cat 'magit-dash-pr
+                                      :msg (format "magit-gh: worktree %s (%s %s) has %s; skipping"
+                                                   wt-name pr-label status-desc (string-join risks "; "))
+                                      :worktree wt-name))
                        (plist-put counts :skipped (1+ (plist-get counts :skipped)))))))
                   ;; Case 2: PR is open - check path match (skipped when merged-only)
                   ((and (not merged-only) (string= state "OPEN") pr-num)
@@ -4610,15 +4694,20 @@ Returns a plist with :renamed, :deleted, :matching, and :skipped counts."
                       (t
                        (plist-put counts :skipped (1+ (plist-get counts :skipped))))))))))))))
      git-wts)
-    (if merged-only
-        (message "magit-gh: clean merged worktrees for %s — %d deleted, %d skipped"
-                 slug (plist-get counts :deleted) (plist-get counts :skipped))
-      (message "magit-gh: reviewed worktrees for %s — %d renamed, %d deleted, %d matching, %d skipped"
-               slug
-               (plist-get counts :renamed)
-               (plist-get counts :deleted)
-               (plist-get counts :matching)
-               (plist-get counts :skipped)))
+    (logx-info :cat 'magit-dash-pr
+               :msg (if merged-only
+                        (format "magit-gh: clean merged worktrees for %s — %d deleted, %d skipped"
+                                slug (plist-get counts :deleted) (plist-get counts :skipped))
+                      (format "magit-gh: reviewed worktrees for %s — %d renamed, %d deleted, %d matching, %d skipped"
+                              slug
+                              (plist-get counts :renamed)
+                              (plist-get counts :deleted)
+                              (plist-get counts :matching)
+                              (plist-get counts :skipped)))
+               :repo slug
+               :deleted (plist-get counts :deleted)
+               :skipped (plist-get counts :skipped)
+               :echo t)
     counts))
 
 ;;;###autoload
@@ -4676,8 +4765,11 @@ explicit yes."
         (cond
          ((not closed-p) :skipped)
          (dirty
-          (message "magit-gh: worktree %s (PR #%d) has uncommitted changes; skipping"
-                   wt-name pr-num)
+          (logx-notice :cat 'magit-dash-pr
+                       :msg (format "magit-gh: worktree %s (PR #%d) has uncommitted changes; skipping"
+                                    wt-name pr-num)
+                       :worktree wt-name
+                       :pr pr-num)
           :skipped)
          ((magit-dash-pr--confirm-delete
            wt-path prompt-p
@@ -4689,8 +4781,11 @@ explicit yes."
           :deleted)
          (t
           (when risks
-            (message "magit-gh: worktree %s (PR #%d) has %s; skipping"
-                     wt-name pr-num (string-join risks "; ")))
+            (logx-notice :cat 'magit-dash-pr
+                         :msg (format "magit-gh: worktree %s (PR #%d) has %s; skipping"
+                                      wt-name pr-num (string-join risks "; "))
+                         :worktree wt-name
+                         :pr pr-num))
           :skipped))))))
 
 ;;;###autoload
@@ -5066,7 +5161,9 @@ approvals, independent of the order of PRS."
              dashux-saved-views)
        (unless (seq-some (lambda (key) (plist-get (cdr entry) key))
                          '(:repo :org :author :review-requested))
-         (message "Migrated unscoped PR view %s to @me" (car entry)))))
+         (logx-info :cat 'magit-dash-pr
+                    :msg (format "Migrated unscoped PR view %s to @me" (car entry))
+                    :view (car entry)))))
    magit-dash-pr-saved-filters))
 
 (dashux-register-backend

@@ -17,6 +17,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'transient)
 (require 'magit)
 (require 'magit-dash-gh)
@@ -176,21 +177,29 @@ Results is an alist of (path . status) passed to ON-ALL-DONE."
            (let ((name (file-name-nondirectory (directory-file-name path)))
                  (finish (lambda (status &optional err)
                            (when (eq status 'error)
-                             (message "magit-dash-bump: fetch/pull error in %s: %s"
-                                      (file-name-nondirectory (directory-file-name path)) err))
+                             (logx-error :cat 'magit-dash-submodules
+                                         :msg (format "magit-dash-bump: fetch/pull error in %s: %s"
+                                                      (file-name-nondirectory (directory-file-name path)) err)
+                                         :repo path
+                                         :error err
+                                         :echo t))
                            (push (cons path status) results)
                            (setcar remaining (1- (car remaining)))
                            (when (= 0 (car remaining))
                              (funcall on-all-done results)))))
              (if do-pull
                  (progn
-                   (message "magit-dash-bump: pulling %s..." name)
+                   (logx-debug :cat 'magit-dash-submodules
+                               :msg (format "magit-dash-bump: pulling %s..." name)
+                               :repo path)
                    (magit-dash--run-git
                     path '("pull" "--rebase")
                     (lambda (_) (funcall finish 'ok))
                     (lambda (out code)
                       (funcall finish 'error (format "exit %d: %s" code out)))))
-               (message "magit-dash-bump: fetching %s..." name)
+               (logx-debug :cat 'magit-dash-submodules
+                           :msg (format "magit-dash-bump: fetching %s..." name)
+                           :repo path)
                (magit-dash--run-git
                 path '("fetch" "--all")
                 (lambda (_) (funcall finish 'ok))
@@ -210,47 +219,80 @@ commit without making changes.  Calls ON-COMPLETE with `ok', `skipped', or
          (dirty (magit-dash-bump--dirty-submodule-pairs path)))
     (cond
      ((null dirty)
-      (message "magit-dash-bump: %s — no dirty submodules, skipping" name)
+      (logx-debug :cat 'magit-dash-submodules
+                  :msg (format "magit-dash-bump: %s — no dirty submodules, skipping" name)
+                  :repo path)
       (funcall on-complete 'skipped))
      ((not (magit-dash-bump--only-submodule-changes-p path (seq-map #'car dirty)))
-      (message "magit-dash-bump: %s — non-submodule changes present, skipping" name)
+      (logx-notice :cat 'magit-dash-submodules
+                   :msg (format "magit-dash-bump: %s — non-submodule changes present, skipping" name)
+                   :repo path)
       (funcall on-complete 'skipped))
      (dry-run
-      (message "magit-dash-bump: [dry-run] %s — would commit: %s"
-               name (magit-dash-bump--make-bump-message dirty))
+      (logx-info :cat 'magit-dash-submodules
+                 :msg (format "magit-dash-bump: [dry-run] %s — would commit: %s"
+                              name (magit-dash-bump--make-bump-message dirty))
+                 :repo path
+                 :dry-run t
+                 :echo t)
       (funcall on-complete 'ok))
      (t
       (let ((msg (magit-dash-bump--make-bump-message dirty))
             (rel-paths (seq-map #'car dirty)))
-        (message "magit-dash-bump: %s — staging %s"
-                 name (string-join rel-paths " "))
+        (logx-debug :cat 'magit-dash-submodules
+                    :msg (format "magit-dash-bump: %s — staging %s"
+                                 name (string-join rel-paths " "))
+                    :repo path)
         (magit-dash--run-git
          path (cons "add" rel-paths)
          (lambda (_)
-           (message "magit-dash-bump: %s — committing: %s" name msg)
+           (logx-debug :cat 'magit-dash-submodules
+                       :msg (format "magit-dash-bump: %s — committing: %s" name msg)
+                       :repo path)
            (magit-dash--run-git
             path (list "commit" "-m" msg)
             (lambda (_)
-              (message "magit-dash-bump: %s — committed" name)
+              (logx-info :cat 'magit-dash-submodules
+                         :msg (format "magit-dash-bump: %s — committed" name)
+                         :repo path)
               (if (not push)
                   (funcall on-complete 'ok)
-                (message "magit-dash-bump: %s — pushing..." name)
+                (logx-debug :cat 'magit-dash-submodules
+                            :msg (format "magit-dash-bump: %s — pushing..." name)
+                            :repo path)
                 (magit-dash--run-git
                  path '("push")
                  (lambda (_)
-                   (message "magit-dash-bump: %s — pushed" name)
+                   (logx-info :cat 'magit-dash-submodules
+                              :msg (format "magit-dash-bump: %s — pushed" name)
+                              :repo path)
                    (funcall on-complete 'ok))
                  (lambda (out code)
-                   (message "magit-dash-bump: %s — push failed (exit %d): %s"
-                            name code out)
+                   (logx-error :cat 'magit-dash-submodules
+                               :msg (format "magit-dash-bump: %s — push failed (exit %d): %s"
+                                            name code out)
+                               :repo path
+                               :exit-code code
+                               :error out
+                               :echo t)
                    (funcall on-complete 'error
                             (format "push failed (exit %d): %s" code out))))))
             (lambda (out code)
-              (message "magit-dash-bump: %s — commit failed (exit %d): %s" name code out)
+              (logx-error :cat 'magit-dash-submodules
+                          :msg (format "magit-dash-bump: %s — commit failed (exit %d): %s" name code out)
+                          :repo path
+                          :exit-code code
+                          :error out
+                          :echo t)
               (funcall on-complete 'error
                        (format "commit failed (exit %d): %s" code out)))))
          (lambda (out code)
-           (message "magit-dash-bump: %s — add failed (exit %d): %s" name code out)
+           (logx-error :cat 'magit-dash-submodules
+                       :msg (format "magit-dash-bump: %s — add failed (exit %d): %s" name code out)
+                       :repo path
+                       :exit-code code
+                       :error out
+                       :echo t)
            (funcall on-complete 'error
                     (format "add failed (exit %d): %s" code out)))))))))
 
@@ -263,13 +305,18 @@ RESULTS accumulates (name . status) pairs.  Calls ON-DONE with the final alist."
       (let ((ok (seq-count (lambda (r) (eq 'ok (cdr r))) results))
             (skipped (seq-count (lambda (r) (eq 'skipped (cdr r))) results))
             (errors (seq-filter (lambda (r) (eq 'error (cdr r))) results)))
-        (message "magit-dash-bump: complete — %d committed, %d skipped%s"
-                 ok skipped
-                 (if errors
-                     (format ", %d errors (%s)"
-                             (length errors)
-                             (mapconcat #'car errors ", "))
-                   ""))
+        (logx-info :cat 'magit-dash-submodules
+                   :msg (format "magit-dash-bump: complete — %d committed, %d skipped%s"
+                                ok skipped
+                                (if errors
+                                    (format ", %d errors (%s)"
+                                            (length errors)
+                                            (mapconcat #'car errors ", "))
+                                  ""))
+                   :committed ok
+                   :skipped skipped
+                   :errors (length errors)
+                   :echo t)
         (when on-done (funcall on-done results)))
     (let* ((path (car remaining))
            (name (file-name-nondirectory (directory-file-name path))))
@@ -308,9 +355,13 @@ Keyword arguments:
                           (> (magit-dash-bump--path-depth a)
                              (magit-dash-bump--path-depth b)))
                         all-paths)))
-    (message "magit-dash-bump: scanning %d repo(s) from %s%s"
-             (length sorted-paths) root-name
-             (if dry-run " [dry-run]" ""))
+    (logx-info :cat 'magit-dash-submodules
+               :msg (format "magit-dash-bump: scanning %d repo(s) from %s%s"
+                            (length sorted-paths) root-name
+                            (if dry-run " [dry-run]" ""))
+               :count (length sorted-paths)
+               :root root-name
+               :echo t)
     (magit-dash-bump--fetch-pull-parallel
      sorted-paths fetch pull
      (lambda (_)
@@ -358,8 +409,11 @@ Keyword arguments:
                             (> (magit-dash-bump--path-depth a)
                                (magit-dash-bump--path-depth b)))
                           all-paths)))
-      (message "magit-dash-bump: scanning %d repo(s) across all registered roots%s"
-               (length sorted-paths) (if dry-run " [dry-run]" ""))
+      (logx-info :cat 'magit-dash-submodules
+                 :msg (format "magit-dash-bump: scanning %d repo(s) across all registered roots%s"
+                              (length sorted-paths) (if dry-run " [dry-run]" ""))
+                 :count (length sorted-paths)
+                 :echo t)
       (magit-dash-bump--fetch-pull-parallel
        sorted-paths fetch pull
        (lambda (_)

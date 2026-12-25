@@ -22,6 +22,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'map)
+(require 'logx)
 (require 'hitl-plan)
 (require 'hitl-plan-collect)
 (require 'hitl-plan-decide)
@@ -339,7 +340,7 @@ rather than `failed'.  Genuine deletion errors still signal an error."
 Return the plan, or nil (after saying so) when TARGETS is empty."
   (if (null targets)
       (progn
-        (message "magit-gh: no merged or closed PR worktrees to clean")
+        (logx-echo "magit-gh: no merged or closed PR worktrees to clean")
         nil)
     (let ((plan (hitl-plan-create
                  :domain 'magit-dash-worktree-clean

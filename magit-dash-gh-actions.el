@@ -25,6 +25,7 @@
 (require 'cl-lib)
 (require 'map)
 (require 'subr-x)
+(require 'logx)
 (require 'annotated-completing-read)
 
 (require 'magit-dash-gh)
@@ -133,7 +134,11 @@ default behaviour of `magit-dash-gh-actions-fetch'."
                                                    (plist-get f :type)))
                                                 files)))))
     (magit-dash-gh--write-index dir data)
-    (message "magit-gh-ci: done — %d file(s) in %s" (length files) dir)
+    (logx-info :cat 'magit-dash-gh
+               :msg (format "magit-gh-ci: done — %d file(s) in %s" (length files) dir)
+               :count (length files)
+               :dir dir
+               :echo t)
     (when magit-dash-gh-actions-open-dired
       (dired dir))
     (when-let* ((on-complete (plist-get ctx :on-complete)))
@@ -147,7 +152,7 @@ default behaviour of `magit-dash-gh-actions-fetch'."
          (repo-dir   (plist-get ctx :repo-dir)))
     (if (and magit-dash-gh-actions-include-failed-log (magit-dash-gh-actions--failure-p conclusion))
         (progn
-          (message "magit-gh-ci: fetching failed-step logs...")
+          (logx-echo "magit-gh-ci: fetching failed-step logs...")
           (magit-dash-gh--run-process
            (list "run" "view" run-id "--log-failed")
            repo-dir
@@ -165,7 +170,7 @@ default behaviour of `magit-dash-gh-actions-fetch'."
   (let* ((run-info (plist-get ctx :run-info))
          (run-id   (number-to-string (map-elt run-info 'databaseId)))
          (repo-dir (plist-get ctx :repo-dir)))
-    (message "magit-gh-ci: fetching full logs (run #%s, may be large)..." run-id)
+    (logx-echo "magit-gh-ci: fetching full logs (run #%s, may be large)..." run-id)
     (magit-dash-gh--run-process
      (list "run" "view" run-id "--log")
      repo-dir
@@ -181,7 +186,7 @@ default behaviour of `magit-dash-gh-actions-fetch'."
   "Fetch full run metadata, write run-info.json, then fetch logs."
   (let* ((run-id   (number-to-string (plist-get ctx :run-id)))
          (repo-dir (plist-get ctx :repo-dir)))
-    (message "magit-gh-ci: fetching run info for #%s..." run-id)
+    (logx-echo "magit-gh-ci: fetching run info for #%s..." run-id)
     (magit-dash-gh--run-process
      (list "run" "view" run-id "--json"
            "databaseId,name,status,conclusion,createdAt,updatedAt,headBranch,headSha,event,workflowName,jobs")
@@ -207,7 +212,7 @@ default behaviour of `magit-dash-gh-actions-fetch'."
   "List recent CI runs for the current branch and let the user select one."
   (let* ((branch   (plist-get ctx :branch))
          (repo-dir (plist-get ctx :repo-dir)))
-    (message "magit-gh-ci: listing runs for %s..." branch)
+    (logx-echo "magit-gh-ci: listing runs for %s..." branch)
     (magit-dash-gh--run-process
      (list "run" "list"
            "--branch" branch
@@ -228,7 +233,7 @@ default behaviour of `magit-dash-gh-actions-fetch'."
   "List CI runs for a pull request and let the user select one."
   (let* ((pr-number (plist-get ctx :pr-number))
          (repo-dir (plist-get ctx :repo-dir)))
-    (message "magit-gh-ci: listing runs for PR #%d..." pr-number)
+    (logx-echo "magit-gh-ci: listing runs for PR #%d..." pr-number)
     (magit-dash-gh--run-process
      (list "run" "list"
            "--pr" (number-to-string pr-number)
@@ -314,8 +319,11 @@ With prefix argument REPOSITORY-WIDE, delete all repository caches."
     (magit-dash-gh--run-process
      args dir
      (lambda (_output)
-       (message "magit-gh: deleted caches for %s"
-                (if repository-wide dir branch)))
+       (logx-info :cat 'magit-dash-gh
+                  :msg (format "magit-gh: deleted caches for %s"
+                               (if repository-wide dir branch))
+                  :target (if repository-wide dir branch)
+                  :echo t))
      (magit-dash-gh--make-error-handler "magit-gh" "delete caches"))))
 
 ;;;###autoload
@@ -347,9 +355,13 @@ With prefix argument FAILED-ONLY, rerun only its failed jobs."
                   (when failed-only '("--failed")))
           dir
           (lambda (_output)
-            (message "magit-gh: requested rerun of #%s (%s)"
-                     (map-elt run 'databaseId)
-                     (if failed-only "failed jobs" "all jobs")))
+            (logx-info :cat 'magit-dash-gh
+                       :msg (format "magit-gh: requested rerun of #%s (%s)"
+                                    (map-elt run 'databaseId)
+                                    (if failed-only "failed jobs" "all jobs"))
+                       :run-id (map-elt run 'databaseId)
+                       :failed-only failed-only
+                       :echo t))
           (magit-dash-gh--make-error-handler "magit-gh" "rerun"))))
      (magit-dash-gh--make-error-handler "magit-gh" "latest run"))))
 
@@ -383,20 +395,29 @@ With prefix argument FAILED-ONLY, rerun only its failed jobs."
          (args (list "workflow" "run" wf-str "--ref" ref)))
     (dolist (input inputs)
       (setq args (append args (list "-f" (format "%s=%s" (car input) (cdr input))))))
-    (message "magit-gh: triggering workflow '%s' on %s..." wf-str ref)
+    (logx-echo "magit-gh: triggering workflow '%s' on %s..." wf-str ref)
     (magit-dash-gh--run-process
      args
      repo-path
      (lambda (_output)
-       (message "magit-gh: triggered workflow '%s' on branch '%s'" wf-str ref)
+       (logx-info :cat 'magit-dash-gh
+                  :msg (format "magit-gh: triggered workflow '%s' on branch '%s'" wf-str ref)
+                  :workflow wf-str
+                  :ref ref
+                  :echo t)
        (when (fboundp 'magit-dash-status-ci-refresh)
          (run-with-timer 2 nil (lambda ()
                                  (when (fboundp 'magit-dash-status-ci-refresh)
                                    (magit-dash-status-ci-refresh)))))
        (when on-complete (funcall on-complete 'ok)))
      (lambda (err code)
-       (message "magit-gh: failed to trigger workflow '%s' (exit %d): %s"
-                wf-str code (string-trim err))
+       (logx-error :cat 'magit-dash-gh
+                   :msg (format "magit-gh: failed to trigger workflow '%s' (exit %d): %s"
+                                wf-str code (string-trim err))
+                   :workflow wf-str
+                   :exit-code code
+                   :error (string-trim err)
+                   :echo t)
        (when on-complete (funcall on-complete 'error err))))))
 
 ;;;###autoload
@@ -424,7 +445,7 @@ ON-COMPLETE is called with `ok' or `error' on finish."
     (if workflow
         (magit-dash-gh-actions--run-workflow-process repo-path workflow target-ref inputs on-complete)
       ;; Fetch workflows asynchronously then prompt
-      (message "magit-gh: fetching workflows for %s..." (file-name-nondirectory (directory-file-name repo-path)))
+      (logx-echo "magit-gh: fetching workflows for %s..." (file-name-nondirectory (directory-file-name repo-path)))
       (magit-dash-gh--run-process
        (list "workflow" "list" "--json" "id,name,path,state")
        repo-path
@@ -437,7 +458,11 @@ ON-COMPLETE is called with `ok' or `error' on finish."
              (setq active all-workflows))
            (cond
             ((null active)
-             (message "magit-gh: no workflows found for %s" (file-name-nondirectory (directory-file-name repo-path)))
+             (logx-info :cat 'magit-dash-gh
+                        :msg (format "magit-gh: no workflows found for %s"
+                                     (file-name-nondirectory (directory-file-name repo-path)))
+                        :repo repo-path
+                        :echo t)
              (when on-complete (funcall on-complete 'error "no workflows found")))
             ((= (length active) 1)
              (let ((wf-target (or (map-elt (car active) 'path) (map-elt (car active) 'name))))
@@ -447,7 +472,11 @@ ON-COMPLETE is called with `ok' or `error' on finish."
                     (wf-target (or (map-elt selected 'path) (map-elt selected 'name))))
                (magit-dash-gh-actions--run-workflow-process repo-path wf-target target-ref inputs on-complete))))))
        (lambda (err code)
-         (message "magit-gh: failed to list workflows (exit %d): %s" code (string-trim err))
+         (logx-error :cat 'magit-dash-gh
+                     :msg (format "magit-gh: failed to list workflows (exit %d): %s" code (string-trim err))
+                     :exit-code code
+                     :error (string-trim err)
+                     :echo t)
          (when on-complete (funcall on-complete 'error err)))))))
 
 ;;;###autoload

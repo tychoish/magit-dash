@@ -218,8 +218,10 @@ each callback while isolating errors."
               (condition-case cb-err
                   (funcall cb token err)
                 (error
-                 (message "magit-gh: token lookup callback failed: %s"
-                          (magit-dash-gh--sanitize (error-message-string cb-err))))))
+                 (logx-error :cat 'magit-dash-gh
+                             :msg (format "magit-gh: token lookup callback failed: %s"
+                                          (magit-dash-gh--sanitize (error-message-string cb-err)))
+                             :error (magit-dash-gh--sanitize (error-message-string cb-err))))))
             (nreverse (plist-get entry :callbacks)))))
 
 (defun magit-dash-gh-reset-token-cache ()
@@ -691,7 +693,11 @@ or the file is unreadable."
                         (goto-char (point-min))
                         (read (current-buffer))))
              '(hash-table :test equal))
-          (error (message "magit-gh prune: ignoring unreadable cache: %s" err) empty))
+          (error
+           (logx-warn :cat 'magit-dash-gh
+                      :msg (format "magit-gh prune: ignoring unreadable cache: %s" err)
+                      :error (error-message-string err))
+           empty))
       empty)))
 
 (defun magit-dash-gh--prune-save-cache (table)
@@ -995,7 +1001,11 @@ yes-to-all for the remainder, `q' terminates the loop."
                                  ?y
                                (read-char-choice prompt-msg '(?y ?n ?q ?!))))
                      (skip (lambda (why)
-                             (message "magit-gh prune: skipping %s: %s" branch why)
+                             (logx-info :cat 'magit-dash-gh
+                                        :msg (format "magit-gh prune: skipping %s: %s" branch why)
+                                        :branch branch
+                                        :reason why
+                                        :echo t)
                              (setq state (plist-put state :details
                                                     (append (plist-get state :details)
                                                             (list (format "%s: %s" branch why)))))
@@ -1037,10 +1047,15 @@ yes-to-all for the remainder, `q' terminates the loop."
           branches
           (list :deleted 0 :skipped 0 :yes-to-all (not prompt-p) :quit nil :details nil))))
     (magit-dash-gh--prune-scan)
-    (message "magit-gh prune: deleted %d, skipped %d%s"
-             (plist-get result :deleted)
-             (plist-get result :skipped)
-             (if (plist-get result :quit) " (quit)" ""))
+    (logx-info :cat 'magit-dash-gh
+               :msg (format "magit-gh prune: deleted %d, skipped %d%s"
+                            (plist-get result :deleted)
+                            (plist-get result :skipped)
+                            (if (plist-get result :quit) " (quit)" ""))
+               :deleted (plist-get result :deleted)
+               :skipped (plist-get result :skipped)
+               :quit (plist-get result :quit)
+               :echo t)
     (list :deleted (plist-get result :deleted)
           :skipped (plist-get result :skipped)
           :quit (plist-get result :quit)
@@ -1093,7 +1108,9 @@ Throws `magit-dash-gh--prune-exit' to terminate the menu loop."
      ((equal label "clean worktrees & prune all branches")
       (if (fboundp 'magit-dash-pr-clean-merged-worktrees)
           (magit-dash-pr-clean-merged-worktrees path t)
-        (message "magit-gh: magit-dash-pr-clean-merged-worktrees unavailable; skipping worktree cleanup"))
+        (logx-warn :cat 'magit-dash-gh
+                   :msg "magit-gh: magit-dash-pr-clean-merged-worktrees unavailable; skipping worktree cleanup"
+                   :echo t))
       (when candidates
         (magit-dash-gh--prune-delete-branches (seq-map #'car candidates) path t))
       (magit-dash-gh--prune-scan))
@@ -1142,7 +1159,7 @@ menu'. The menu offers:
   (interactive)
   (magit-dash-gh--check-gh)
   (let ((path (magit-dash-gh--repo-dir)))
-    (message "magit-gh prune: scanning for branches and worktrees...")
+    (logx-echo "magit-gh prune: scanning for branches and worktrees...")
     (magit-dash-gh--prune-scan)
     (catch 'magit-dash-gh--prune-exit
       (while t
@@ -1196,8 +1213,13 @@ in-memory cache is already populated."
 (defun magit-dash-gh--make-error-handler (prefix label)
   "Return an on-error callback that messages with PREFIX for step LABEL."
   (lambda (output code)
-    (message "%s: %s step failed (exit %d): %s"
-             prefix label code (string-trim output))))
+    (logx-error :cat 'magit-dash-gh
+                :msg (format "%s: %s step failed (exit %d): %s"
+                             prefix label code (string-trim output))
+                :step label
+                :exit-code code
+                :error (string-trim output)
+                :echo t)))
 
 ;;; Collect infrastructure
 
@@ -1290,7 +1312,11 @@ escaping from the timer, so the caller always hears a final outcome."
        (let ((msg (magit-dash-gh--sanitize (error-message-string err))))
          (if on-error
              (funcall on-error msg 1)
-           (message "magit-gh: gh %s retry failed: %s" (car args) msg)))))))
+           (logx-error :cat 'magit-dash-gh
+                       :msg (format "magit-gh: gh %s retry failed: %s" (car args) msg)
+                       :command (car args)
+                       :error msg
+                       :echo t)))))))
 
 (defun magit-dash-gh--spawn-process (args dir host token on-success &optional on-error attempt cancelled-p handle)
   "Spawn async `gh' process with ARGS in DIR using HOST and TOKEN.
@@ -1338,8 +1364,11 @@ CANCELLED-P, and HANDLE semantics."
                      (let ((delay (* magit-dash-gh-retry-delay
                                      (expt 2 (1- (or attempt 1)))
                                      (+ 1.0 (/ (random 250) 1000.0)))))
-                       (message "magit-gh: gh %s hit a gateway error, retrying in %.1fs"
-                                (car args) delay)
+                       (logx-warn :cat 'magit-dash-gh
+                                  :msg (format "magit-gh: gh %s hit a gateway error, retrying in %.1fs"
+                                               (car args) delay)
+                                  :command (car args)
+                                  :delay delay)
                        (let ((timer (run-with-timer delay nil #'magit-dash-gh--retry-process
                                                     args dir on-success on-error
                                                     (1+ (or attempt 1)) cancelled-p handle)))
@@ -1348,9 +1377,13 @@ CANCELLED-P, and HANDLE semantics."
                     (on-error
                      (funcall on-error (magit-dash-gh--sanitize output) code))
                     (t
-                     (message "magit-gh: gh %s exited %d: %s"
-                              (car args) code
-                              (magit-dash-gh--sanitize (string-trim output)))))))))
+                     (logx-error :cat 'magit-dash-gh
+                                 :msg (format "magit-gh: gh %s exited %d: %s"
+                                              (car args) code
+                                              (magit-dash-gh--sanitize (string-trim output)))
+                                 :command (car args)
+                                 :exit-code code
+                                 :error (magit-dash-gh--sanitize (string-trim output)))))))))
             (proc (condition-case err
                       (make-process
                        :name "magit-gh"
@@ -1420,7 +1453,10 @@ not block.  Return the process, or nil."
     (let ((msg (format "no such directory: %s" dir)))
       (if on-error
           (funcall on-error msg 1)
-        (message "magit-gh: gh %s failed: %s" (car args) msg))
+        (logx-error :cat 'magit-dash-gh
+                    :msg (format "magit-gh: gh %s failed: %s" (car args) msg)
+                    :command (car args)
+                    :error msg))
       nil))
    (t
     (let ((account (magit-dash-gh--repo-account dir)))
@@ -1444,12 +1480,18 @@ not block.  Return the process, or nil."
                   (err
                    (if on-error
                        (funcall on-error err 1)
-                     (message "magit-gh: gh %s failed: %s" (car args) err)))
+                     (logx-error :cat 'magit-dash-gh
+                                 :msg (format "magit-gh: gh %s failed: %s" (car args) err)
+                                 :command (car args)
+                                 :error err)))
                   ((not (file-directory-p dir))
                    (let ((msg (format "no such directory: %s" dir)))
                      (if on-error
                          (funcall on-error msg 1)
-                       (message "magit-gh: gh %s failed: %s" (car args) msg))))
+                       (logx-error :cat 'magit-dash-gh
+                    :msg (format "magit-gh: gh %s failed: %s" (car args) msg)
+                    :command (car args)
+                    :error msg))))
                   (t
                    (condition-case spawn-err
                        (magit-dash-gh--spawn-process
@@ -1458,7 +1500,10 @@ not block.  Return the process, or nil."
                       (let ((msg (magit-dash-gh--sanitize (error-message-string spawn-err))))
                         (if on-error
                             (funcall on-error msg 1)
-                          (message "magit-gh: gh %s failed: %s" (car args) msg))))))))))
+                          (logx-error :cat 'magit-dash-gh
+                    :msg (format "magit-gh: gh %s failed: %s" (car args) msg)
+                    :command (car args)
+                    :error msg))))))))))
             nil)))))))
 
 (defun magit-dash-gh--handle-cancel (handle)
@@ -1619,8 +1664,12 @@ to the other configured account."
        (format "gh auth switch --hostname %s --user %s"
                (shell-quote-argument (plist-get target :host))
                (shell-quote-argument (plist-get target :user))))
-      (message "magit-gh: switched %s -> %s"
-               (plist-get current :user) (plist-get target :user)))))
+      (logx-info :cat 'magit-dash-gh
+                 :msg (format "magit-gh: switched %s -> %s"
+                              (plist-get current :user) (plist-get target :user))
+                 :from (plist-get current :user)
+                 :to (plist-get target :user)
+                 :echo t))))
 
 ;;;###autoload
 (transient-define-prefix magit-dash-gh-menu ()

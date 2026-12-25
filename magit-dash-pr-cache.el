@@ -80,6 +80,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 (require 'sprite)
 
 (declare-function hitl-plan-get-domain "hitl-plan" (name))
@@ -104,7 +105,9 @@ A non-number VALUE falls back to 30 with a message."
    ((numberp value)
     (set-default symbol (max magit-dash-pr-cache-minimum-stale-minutes value)))
    (t
-    (message "magit-dash-pr-cache: %S is not a number, using 30" value)
+    (logx-warn :cat 'magit-dash-pr
+               :msg (format "magit-dash-pr-cache: %S is not a number, using 30" value)
+               :value value)
     (set-default symbol 30))))
 
 (defcustom magit-dash-pr-cache-stale-minutes 30
@@ -273,15 +276,21 @@ Emacs instance mid-session."
                     (magit-dash-pr-cache--read-file dest))))
     (cond
      ((null theirs)
-      (message "magit-dash-pr-cache: moving malformed legacy record %s aside" src)
+      (logx-warn :cat 'magit-dash-pr
+                 :msg (format "magit-dash-pr-cache: moving malformed legacy record %s aside" src)
+                 :file src)
       (rename-file src (expand-file-name
                         (concat (file-name-nondirectory src) ".bad") canon)
                    t))
      ((not (file-exists-p dest))
       (rename-file src dest))
      ((null ours)
-      (message "magit-dash-pr-cache: canonical record %s is unreadable; replacing it with %s"
-               dest src)
+      (logx-warn :cat 'magit-dash-pr
+                 :msg (format "magit-dash-pr-cache: canonical record %s is unreadable; replacing it with %s"
+                              dest src)
+                 :dest dest
+                 :src src
+                 :echo t)
       (rename-file dest (concat dest ".bad") t)
       (rename-file src dest))
      ((magit-dash-pr-cache--better-p theirs ours)
@@ -321,8 +330,11 @@ Failures are logged and never signal.  Marks REPO as migrated."
                (ignore-errors (delete-directory
                                (file-name-directory (directory-file-name legacy)))))
            (error
-            (message "magit-dash-pr-cache: could not migrate %s: %s"
-                     legacy (error-message-string err)))))
+            (logx-warn :cat 'magit-dash-pr
+                       :msg (format "magit-dash-pr-cache: could not migrate %s: %s"
+                                    legacy (error-message-string err))
+                       :file legacy
+                       :error (error-message-string err)))))
        (magit-dash-pr-cache--legacy-dirs repo)))))
 
 (defun magit-dash-pr-cache--ensure-migrated (repo)
@@ -396,8 +408,12 @@ Recurses on the car only and iterates along lists, so a very long list
       (setq magit-dash-pr-cache--renames-logged (make-hash-table :test #'equal)))
     (unless (map-elt magit-dash-pr-cache--renames-logged (downcase repo))
       (setf (map-elt magit-dash-pr-cache--renames-logged (downcase repo)) t)
-      (message "magit-dash-pr-cache: %s is cached with a url naming %s (renamed?)"
-               repo url-repo))))
+      (logx-warn :cat 'magit-dash-pr
+                 :msg (format "magit-dash-pr-cache: %s is cached with a url naming %s (renamed?)"
+                              repo url-repo)
+                 :repo repo
+                 :url-repo url-repo
+                 :echo t))))
 
 (defun magit-dash-pr-cache--problem (record)
   "Return a string describing why RECORD is invalid, or nil when it is sound."
@@ -436,17 +452,26 @@ A malformed `:status' is dropped (with a message) but keeps the record."
                       (read (current-buffer)))))
         (cond
          ((magit-dash-pr-cache--problem record)
-          (message "magit-dash-pr-cache: skipping %s: %s"
-                   file (magit-dash-pr-cache--problem record))
+          (logx-warn :cat 'magit-dash-pr
+                     :msg (format "magit-dash-pr-cache: skipping %s: %s"
+                                  file (magit-dash-pr-cache--problem record))
+                     :file file
+                     :echo t)
           nil)
          ((let ((status (plist-get record :status)))
             (not (or (null status) (and (proper-list-p status) (plistp status)))))
-          (message "magit-dash-pr-cache: dropping malformed :status in %s" file)
+          (logx-warn :cat 'magit-dash-pr
+                     :msg (format "magit-dash-pr-cache: dropping malformed :status in %s" file)
+                     :file file)
           (plist-put record :status nil))
          (t record)))
     (error
-     (message "magit-dash-pr-cache: skipping unreadable %s: %s"
-              file (error-message-string err))
+     (logx-warn :cat 'magit-dash-pr
+                :msg (format "magit-dash-pr-cache: skipping unreadable %s: %s"
+                             file (error-message-string err))
+                :file file
+                :error (error-message-string err)
+                :echo t)
      nil)))
 
 (defun magit-dash-pr-cache-get (repo number)
@@ -513,8 +538,10 @@ unscannable directory yields nil."
                                 (magit-dash-pr-cache--subdirs
                                  (magit-dash-pr-cache--root)))))
                 (error
-                 (message "magit-dash-pr-cache: could not scan cache: %s"
-                          (error-message-string err))
+                 (logx-warn :cat 'magit-dash-pr
+                            :msg (format "magit-dash-pr-cache: could not scan cache: %s"
+                                         (error-message-string err))
+                            :error (error-message-string err))
                  nil))))
     (magit-dash-pr-cache--dedupe
      (seq-keep #'magit-dash-pr-cache--read-file
@@ -524,8 +551,11 @@ unscannable directory yields nil."
                                   (magit-dash-pr-cache--sweep-orphans dir)
                                   (directory-files dir t "\\.eld\\'"))
                               (error
-                               (message "magit-dash-pr-cache: could not scan %s: %s"
-                                        dir (error-message-string err))
+                               (logx-warn :cat 'magit-dash-pr
+                                          :msg (format "magit-dash-pr-cache: could not scan %s: %s"
+                                                       dir (error-message-string err))
+                                          :dir dir
+                                          :error (error-message-string err))
                                nil)))
                           dirs)))))
 
@@ -624,13 +654,17 @@ could not be written."
       (let ((file (magit-dash-pr-cache--file repo number)))
         (cond
          ((not file)
-          (message "magit-dash-pr-cache: not caching %S#%S: malformed repo or number"
-                   repo number)
+          (logx-warn :cat 'magit-dash-pr
+                     :msg (format "magit-dash-pr-cache: not caching %S#%S: malformed repo or number"
+                                  repo number))
           nil)
          ((let ((url-number (magit-dash-pr-cache--url-number (map-elt payload 'url))))
             (and url-number (not (eql url-number number))))
-          (message "magit-dash-pr-cache: not caching %s#%s: url names #%s"
-                   repo number (magit-dash-pr-cache--url-number (map-elt payload 'url)))
+          (logx-warn :cat 'magit-dash-pr
+                     :msg (format "magit-dash-pr-cache: not caching %s#%s: url names #%s"
+                                  repo number (magit-dash-pr-cache--url-number (map-elt payload 'url)))
+                     :repo repo
+                     :pr number)
           nil)
          (t
           (magit-dash-pr-cache--note-rename repo (map-elt payload 'url))
@@ -687,8 +721,12 @@ could not be written."
                          file repo number (cdr result) status)
                       (cdr result)))))))))))
     (error
-     (message "magit-dash-pr-cache: could not write %s#%s: %s"
-              repo number (error-message-string err))
+     (logx-error :cat 'magit-dash-pr
+                :msg (format "magit-dash-pr-cache: could not write %s#%s: %s"
+                             repo number (error-message-string err))
+                :repo repo
+                :pr number
+                :error (error-message-string err))
      nil)))
 
 (defun magit-dash-pr-cache-put-status (repo number status payload &optional prior)
@@ -713,8 +751,12 @@ nil when it could not be written."
                 record)
             (magit-dash-pr-cache-put repo number payload status))))
     (error
-     (message "magit-dash-pr-cache: could not write %s#%s: %s"
-              repo number (error-message-string err))
+     (logx-error :cat 'magit-dash-pr
+                :msg (format "magit-dash-pr-cache: could not write %s#%s: %s"
+                             repo number (error-message-string err))
+                :repo repo
+                :pr number
+                :error (error-message-string err))
      nil)))
 
 (defun magit-dash-pr-cache-delete (repo number)
@@ -725,8 +767,12 @@ nil when it could not be written."
         (delete-file file)
         t)
     (error
-     (message "magit-dash-pr-cache: could not delete %s#%s: %s"
-              repo number (error-message-string err))
+     (logx-error :cat 'magit-dash-pr
+                 :msg (format "magit-dash-pr-cache: could not delete %s#%s: %s"
+                              repo number (error-message-string err))
+                 :repo repo
+                 :pr number
+                 :error (error-message-string err))
      nil)))
 
 (defun magit-dash-pr-cache-mark-gone (repo number)
@@ -741,8 +787,12 @@ Nothing is written when there is no record or it is already flagged."
             (magit-dash-pr-cache--write file gone)
             gone)))
     (error
-     (message "magit-dash-pr-cache: could not mark %s#%s gone: %s"
-              repo number (error-message-string err))
+     (logx-error :cat 'magit-dash-pr
+                 :msg (format "magit-dash-pr-cache: could not mark %s#%s gone: %s"
+                              repo number (error-message-string err))
+                 :repo repo
+                 :pr number
+                 :error (error-message-string err))
      nil)))
 
 (defun magit-dash-pr-cache--prune-reason (record)
@@ -852,7 +902,7 @@ step-by-step review when available, otherwise falls back to `y-or-n-p'."
   (let ((records (magit-dash-pr-cache-prunable-records repo days)))
     (if (null records)
         (progn
-          (message "magit-dash-pr-cache: no gone or closed PR records to prune")
+          (logx-echo "magit-dash-pr-cache: no gone or closed PR records to prune")
           nil)
       (let ((targets
              (seq-map
@@ -912,8 +962,12 @@ step-by-step review when available, otherwise falls back to `y-or-n-p'."
                          (plist-get target :repo)
                          (plist-get target :number)))
                       targets)))
-                (message "magit-dash-pr-cache: pruned %d of %d record(s)"
-                         (length deleted) count)
+                (logx-info :cat 'magit-dash-pr
+                           :msg (format "magit-dash-pr-cache: pruned %d of %d record(s)"
+                                        (length deleted) count)
+                           :deleted (length deleted)
+                           :total count
+                           :echo t)
                 (length deleted)))))))))
 
 (provide 'magit-dash-pr-cache)

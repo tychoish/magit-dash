@@ -26,6 +26,7 @@
 
 (require 'map)
 (require 'gen)
+(require 'logx)
 (require 'magit-dash-gh)
 (require 'magit-dash-gh-actions)
 
@@ -661,7 +662,11 @@ Requires `agent-shell-workflow-dispatch' from `agent-shell-workflow'."
   (let* ((path (magit-dash-repo-path repo))
          (slug (magit-dash-ci--repo-slug repo))
          (default-directory (file-name-as-directory path)))
-    (message "Dispatching fix-CI workflow for %s (run %s)..." slug run-id)
+    (logx-info :cat 'magit-dash-gh
+               :msg (format "Dispatching fix-CI workflow for %s (run %s)..." slug run-id)
+               :repo slug
+               :run-id run-id
+               :echo t)
     (magit-dash-ci--dispatch-prompt 'fix-ci (list :repo slug :run-id run-id) default-directory)))
 
 ;;;###autoload
@@ -678,9 +683,13 @@ and passes cached failing `:run-id' if available."
          (ci-status (magit-dash-gh--cache-get path :ci-status))
          (run-id (and ci-status (plist-get ci-status :run-id)))
          (args (if run-id (list :repo slug :run-id run-id) (list :repo slug))))
-    (if run-id
-        (message "Dispatching fix-CI workflow for %s (run %s)..." slug run-id)
-      (message "Dispatching fix-CI workflow for %s..." slug))
+    (logx-info :cat 'magit-dash-gh
+               :msg (if run-id
+                        (format "Dispatching fix-CI workflow for %s (run %s)..." slug run-id)
+                      (format "Dispatching fix-CI workflow for %s..." slug))
+               :repo slug
+               :run-id run-id
+               :echo t)
     (magit-dash-ci--dispatch-prompt 'fix-ci args default-directory)))
 
 ;;; Synchronous CI failure and log fetch for MCP and workflows

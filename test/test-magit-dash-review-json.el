@@ -988,12 +988,10 @@
 (ert-deftest magit-dash-review-json/api-op-checks-the-exact-functions-it-calls ()
   (magit-dash-review-json-test/with-fake-api
     (fmakunbound 'code-review-api-analysis-available-p)
-    (let ((start (with-current-buffer (get-buffer-create "*Messages*") (point-max)))
-          (message-log-max t))
+    (magit-dash-test-capturing-warnings warnings
       (should-not (funcall magit-dash-review-json-code-review-function 'analysis '("owner/repo" . 42)))
-      (should (string-match-p "code-review-api-analysis-available-p is not available"
-                              (with-current-buffer "*Messages*"
-                                (buffer-substring-no-properties start (point-max))))))))
+      (should (seq-some (lambda (m) (string-match-p "code-review-api-analysis-available-p is not available" m))
+                        warnings)))))
 
 (ert-deftest magit-dash-review-json/api-autoloaded-entry-point-counts-as-available ()
   (let ((file (make-temp-file "mdrj-autoload-" nil ".el"
@@ -1088,21 +1086,19 @@
                                       code-review-api-viewed code-review-api-set-viewed
                                       code-review-api-analysis code-review-api-analysis-available-p)))))
     (unwind-protect
-        (let ((start (with-current-buffer (get-buffer-create "*Messages*") (point-max)))
-              (message-log-max t)
-              (magit-dash-review-json-code-review-function #'magit-dash-review-json-code-review-default))
-          (seq-do (lambda (f) (fmakunbound (car f))) saved)
-          (should-not (funcall magit-dash-review-json-code-review-function 'comments '("o/r" . 1)))
-          (should-error (funcall magit-dash-review-json-code-review-function 'write '("o/r" . 1)
-                                 (magit-dash-review-json-test/comment nil "x"))
-                        :type 'user-error)
-          (should (equal (magit-dash-review-json-test/counts
-                          (magit-dash-review-json-import
-                           (magit-dash-review-json-test/table (magit-dash-review-json-test/comment nil "x"))))
-                         '(:added 0 :updated 0 :skipped 1)))
-          (should (string-match-p "skipping comments, code-review-api-comments is not available"
-                                  (with-current-buffer "*Messages*"
-                                    (buffer-substring-no-properties start (point-max))))))
+        (magit-dash-test-capturing-warnings warnings
+          (let ((magit-dash-review-json-code-review-function #'magit-dash-review-json-code-review-default))
+            (seq-do (lambda (f) (fmakunbound (car f))) saved)
+            (should-not (funcall magit-dash-review-json-code-review-function 'comments '("o/r" . 1)))
+            (should-error (funcall magit-dash-review-json-code-review-function 'write '("o/r" . 1)
+                                   (magit-dash-review-json-test/comment nil "x"))
+                          :type 'user-error)
+            (should (equal (magit-dash-review-json-test/counts
+                            (magit-dash-review-json-import
+                             (magit-dash-review-json-test/table (magit-dash-review-json-test/comment nil "x"))))
+                           '(:added 0 :updated 0 :skipped 1)))
+            (should (seq-some (lambda (m) (string-match-p "skipping comments, code-review-api-comments is not available" m))
+                              warnings))))
       (seq-do (lambda (f) (fset (car f) (cdr f))) saved))))
 
 (ert-deftest magit-dash-review-json/api-failing-write-is-skipped-not-raised ()
@@ -1307,14 +1303,12 @@
 (ert-deftest magit-dash-review-json/api-pullreq-skips-with-message-when-unavailable ()
   (let ((old (and (fboundp 'code-review-api-pullreq) (symbol-function 'code-review-api-pullreq))))
     (unwind-protect
-        (let ((start (with-current-buffer (get-buffer-create "*Messages*") (point-max)))
-              (message-log-max t)
-              (magit-dash-review-json-code-review-function #'magit-dash-review-json-code-review-default))
-          (when old (fmakunbound 'code-review-api-pullreq))
-          (should-not (funcall magit-dash-review-json-code-review-function 'pullreq '("o/r" . 1)))
-          (should (string-match-p "skipping pullreq, code-review-api-pullreq is not available"
-                                  (with-current-buffer "*Messages*"
-                                    (buffer-substring-no-properties start (point-max))))))
+        (magit-dash-test-capturing-warnings warnings
+          (let ((magit-dash-review-json-code-review-function #'magit-dash-review-json-code-review-default))
+            (when old (fmakunbound 'code-review-api-pullreq))
+            (should-not (funcall magit-dash-review-json-code-review-function 'pullreq '("o/r" . 1)))
+            (should (seq-some (lambda (m) (string-match-p "skipping pullreq, code-review-api-pullreq is not available" m))
+                              warnings))))
       (when old (fset 'code-review-api-pullreq old)))))
 
 (ert-deftest magit-dash-review-json/real-api-pullreq-export ()

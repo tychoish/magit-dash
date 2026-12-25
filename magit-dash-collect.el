@@ -12,6 +12,7 @@
 ;;; Code:
 
 (require 'seq)
+(require 'logx)
 (require 'hitl-plan-collect)
 (require 'sprite-future)
 
@@ -33,7 +34,8 @@ Call ON-DONE with the result or ON-ERROR with a message.  Without
 `magit-dash-collect-sprite', run in this Emacs instead."
   (if (null magit-dash-collect-sprite)
       (progn
-        (message "magit-dash: no worker sprite (`magit-dash-collect-sprite'); collecting in this Emacs")
+        (logx-warn :cat 'magit-dash
+                   :msg "magit-dash: no worker sprite (`magit-dash-collect-sprite'); collecting in this Emacs")
         (hitl-plan-collect-run-inline fn args feature on-done on-error))
     (sprite-future-then
      (sprite-future-eval

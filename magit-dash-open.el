@@ -20,6 +20,7 @@
 (require 'map)
 (require 'seq)
 (require 'subr-x)
+(require 'logx)
 
 (require 'magit)
 (require 'projectile)
@@ -54,7 +55,7 @@ Keys are absolute paths.  Values are plists:
   "Clear the git info cache used by `magit-dash-open-repo'."
   (interactive)
   (setq magit-dash-open--info-cache (make-hash-table :test #'equal))
-  (message "magit-dash-open-repo: cache cleared"))
+  (logx-echo "magit-dash-open-repo: cache cleared"))
 
 ;;; Git subprocess helpers
 
