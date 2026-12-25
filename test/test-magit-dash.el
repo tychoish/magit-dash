@@ -3074,10 +3074,31 @@ A conflict (e.g. \"b\" and \"bp\" coexisting) causes transient to raise
       (should (magit-dash--repo-is-pr-p repo nil)))))
 
 (ert-deftest magit-dash/format-status-with-pr-badge ()
-  "Status indicator includes PR badge when is-pr is non-nil."
-  (let ((magit-dash-status-pr-badge "PR"))
+  "Status indicator includes PR badge and optional stack badge when is-pr is non-nil."
+  (let ((magit-dash-status-pr-badge "PR")
+        (magit-dash-status-stack-badge "←"))
     (should (equal "PR" (substring-no-properties (magit-dash--format-status 0 0 nil nil nil t))))
-    (should (equal "↑1 ! PR" (substring-no-properties (magit-dash--format-status 1 0 t nil nil t))))))
+    (should (equal "↑1 ! PR" (substring-no-properties (magit-dash--format-status 1 0 t nil nil t))))
+    (should (equal "PR ←" (substring-no-properties (magit-dash--format-status 0 0 nil nil nil t nil t))))
+    (should (equal "↑1 ! PR ←" (substring-no-properties (magit-dash--format-status 1 0 t nil nil t nil t))))
+    (should (equal "" (substring-no-properties (magit-dash--format-status 0 0 nil nil nil nil nil t))))))
+
+(ert-deftest magit-dash/repo-is-stacked-p ()
+  "Stacked PR detection checks PR base against default branch or main/master."
+  (let ((magit-dash-gh--cache (make-hash-table :test #'equal)))
+    (let ((repo (magit-dash-repo--make :name "wt" :path "/tmp/wt" :parent "/tmp/repo" :worktree t)))
+      ;; Default main/master fallback
+      (should-not (magit-dash--repo-is-stacked-p repo '(:pr-base "main")))
+      (should-not (magit-dash--repo-is-stacked-p repo '(:pr-base "master")))
+      (should (magit-dash--repo-is-stacked-p repo '(:pr-base "feat/parent")))
+      ;; Cached :status-branch-pr :base-ref
+      (magit-dash-gh--cache-set "/tmp/wt" :status-branch-pr '(:base-ref "feat/base"))
+      (should (magit-dash--repo-is-stacked-p repo nil))
+      ;; Parent repo's :default-branch overrides main/master fallback
+      (magit-dash-gh--cache-set "/tmp/repo" :default-branch "feat/base")
+      (should-not (magit-dash--repo-is-stacked-p repo nil))
+      (magit-dash-gh--cache-set "/tmp/wt" :status-branch-pr '(:base-ref "main"))
+      (should (magit-dash--repo-is-stacked-p repo nil)))))
 
 (ert-deftest magit-dash/submodule-pull-on-fetch-emacs-conf ()
   "Repo emacs<conf> is matched for submodule pull on fetch."

@@ -386,6 +386,18 @@ Common values are \"⑂\" or \"PR\"."
   :type 'string
   :group 'magit-dash)
 
+(defface magit-dash-status-stack-face
+  '((t :inherit font-lock-warning-face :weight bold))
+  "Face for stacked PR badge in repository dashboard status column."
+  :group 'magit-dash)
+
+(defcustom magit-dash-status-stack-badge "←"
+  "String for stacked PR badge shown after the PR badge.
+Displayed when a PR targets a base branch other than `main' or the
+repository's default branch."
+  :type 'string
+  :group 'magit-dash)
+
 (defcustom magit-dash-fetch-pull-submodules-repos '("emacs<conf>" "^emacs.*<conf>$")
   "List of repository names or regexes to auto-update submodules on fetch."
   :type '(repeat string)
@@ -461,6 +473,32 @@ Supports the same format specifiers as
         (string-match-p "^pull/[0-9]+" branch)
         (and (magit-dash-repo-worktree repo)
              (string-match-p "\\(?:^\\|-\\)pr-[0-9]+" (file-name-nondirectory (directory-file-name path)))))))
+
+(defun magit-dash--repo-is-stacked-p (repo stats)
+  "Return non-nil if REPO's PR targets a non-default base branch.
+Checks `:pr-base' / `:base-branch' in STATS, cached `:pr-base', and
+cached `:status-branch-pr' `:base-ref' against `:default-branch' (or
+\"main\"/\"master\" when unknown)."
+  (let* ((path (magit-dash-repo-path repo))
+         (parent (magit-dash-repo-parent repo))
+         (status-pr (and (fboundp 'magit-dash-gh--cache-get)
+                         (magit-dash-gh--cache-get path :status-branch-pr)))
+         (base (or (plist-get stats :pr-base)
+                   (plist-get stats :base-branch)
+                   (and (fboundp 'magit-dash-gh--cache-get)
+                        (magit-dash-gh--cache-get path :pr-base))
+                   (and (listp status-pr) (plist-get status-pr :base-ref))))
+         (default-branch
+          (or (plist-get stats :default-branch)
+              (and (fboundp 'magit-dash-gh--cache-get)
+                   (or (magit-dash-gh--cache-get path :default-branch)
+                       (and parent
+                            (magit-dash-gh--cache-get parent :default-branch)))))))
+    (and (stringp base)
+         (not (string-empty-p base))
+         (if (and (stringp default-branch) (not (string-empty-p default-branch)))
+             (not (equal base default-branch))
+           (not (member base '("main" "master")))))))
 
 (defvar-local magit-dash--refresh-guards nil
   "Request tokens for the refresh currently being scheduled.")
@@ -2815,13 +2853,15 @@ used when no branch is known and defaults to \"?\"."
           (magit-dash--format-age (plist-get stats :fetch-age))
           (magit-dash--format-age (plist-get stats :updated-age))))
 
-(defun magit-dash--format-status (ahead behind dirty &optional untracked submodule-dirty is-pr other-remote-behind)
+(defun magit-dash--format-status (ahead behind dirty &optional untracked submodule-dirty is-pr other-remote-behind is-stacked)
   "Format AHEAD, BEHIND, and dirty states into a compact status indicator.
 Each non-zero/non-nil value contributes a segment; segments are joined with
 a single space.  Returns an empty string when everything is clean and synced.
 DIRTY may be non-nil for uncommitted changes, or UNTRACKED and SUBMODULE-DIRTY
 can distinguish untracked files (\"?\") and submodule updates (\"S\").
 IS-PR when non-nil adds `magit-dash-status-pr-badge' (\"⑂\" by default).
+IS-STACKED when non-nil (alongside IS-PR) adds `magit-dash-status-stack-badge'
+after the PR badge.
 OTHER-REMOTE-BEHIND maps remote refs to missing commits, displayed as →N.
 The ↑/↓ counts compare @{u}; → counts compare the exact current branch on
 other remotes.  Each → tooltip names its ref; nil counts display →?."
@@ -2852,7 +2892,9 @@ other remotes.  Each → tooltip names its ref; nil counts display →?."
     (when (or submodule-dirty (and (plistp dirty) (plist-get dirty :submodule-dirty)))
       (push (propertize "S" 'face 'font-lock-builtin-face) parts))
     (when is-pr
-      (push (propertize magit-dash-status-pr-badge 'face 'magit-dash-status-pr-face) parts))
+      (push (propertize magit-dash-status-pr-badge 'face 'magit-dash-status-pr-face) parts)
+      (when is-stacked
+        (push (propertize magit-dash-status-stack-badge 'face 'magit-dash-status-stack-face) parts)))
     (mapconcat #'identity (nreverse parts) " ")))
 
 (defun magit-dash--format-worktree-name (repo)
@@ -3564,11 +3606,13 @@ until `magit-dash--populate-stats-async' updates them."
                       ('freshness
                        (magit-dash--format-freshness stats))
                       ('status
-                       (let ((uncommitted (plist-get stats :uncommitted))
-                             (untracked (plist-get stats :untracked))
-                             (sm-dirty (plist-get stats :submodule-dirty))
-                             (dirty (plist-get stats :dirty))
-                             (is-pr (magit-dash--repo-is-pr-p repo stats)))
+                       (let* ((uncommitted (plist-get stats :uncommitted))
+                              (untracked (plist-get stats :untracked))
+                              (sm-dirty (plist-get stats :submodule-dirty))
+                              (dirty (plist-get stats :dirty))
+                              (is-pr (magit-dash--repo-is-pr-p repo stats))
+                              (is-stacked (and is-pr
+                                               (magit-dash--repo-is-stacked-p repo stats))))
                          (magit-dash--format-status
                           (or (plist-get stats :ahead) 0)
                           (or (plist-get stats :behind) 0)
@@ -3578,7 +3622,8 @@ until `magit-dash--populate-stats-async' updates them."
                           untracked
                           sm-dirty
                           is-pr
-                          (plist-get stats :other-remote-behind))))
+                          (plist-get stats :other-remote-behind)
+                          is-stacked)))
                       ('worktree
                        (magit-dash--format-worktree repo stats))
                       ('sync
