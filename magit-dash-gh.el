@@ -1674,6 +1674,38 @@ for a run that has not finished is ignored."
                        v)))
               '(startedAt completedAt createdAt))))
 
+(defun magit-dash-gh--template-name-regexp (name)
+  "Return a regexp matching NAME with each ${{ ... }} expression resolved.
+Return nil when NAME has no unresolved expression."
+  (when (string-match-p "\\${{" name)
+    (concat "\\`"
+            (mapconcat #'regexp-quote
+                       (split-string name "\\${{[^}]*}}")
+                       ".*")
+            "\\'")))
+
+(defun magit-dash-gh--template-superseded-p (item items)
+  "Return non-nil when ITEM's unresolved-template name was resolved later.
+A job named with a ${{ ... }} expression reports the literal text when its
+run is cancelled before the expression is evaluated, while the replacement
+run reports the resolved name, so the two never share a check key.  ITEM is
+superseded when a later check of the same workflow matches that template."
+  (when-let* ((name (map-elt item 'name))
+              ((stringp name))
+              (regexp (magit-dash-gh--template-name-regexp name))
+              (time (magit-dash-gh--check-time item)))
+    (seq-some (lambda (other)
+                (let ((other-name (map-elt other 'name))
+                      (other-time (magit-dash-gh--check-time other)))
+                  (and (stringp other-name)
+                       other-time
+                       (not (eq other item))
+                       (equal (map-elt other 'workflowName)
+                              (map-elt item 'workflowName))
+                       (string< time other-time)
+                       (string-match-p regexp other-name))))
+              items)))
+
 (defun magit-dash-gh-latest-checks (items)
   "Return ITEMS (a list or vector of check alists) reduced to latest attempts.
 A commit's check list holds every attempt of every check, for example a
@@ -1694,7 +1726,9 @@ are.  The order of the surviving items is preserved."
                   (let ((key (magit-dash-gh--check-key item))
                         (time (magit-dash-gh--check-time item)))
                     (or (null key) (null time)
-                        (eq item (cdr (gethash key newest))))))
+                        (and (eq item (cdr (gethash key newest)))
+                             (not (magit-dash-gh--template-superseded-p
+                                   item items))))))
                 items)))
 
 (provide 'magit-dash-gh)

@@ -50,6 +50,17 @@
     (should (= 1 (length got)))
     (should (equal "SUCCESS" (alist-get 'conclusion (car got))))))
 
+(ert-deftest md-ci/latest-checks-drops-cancelled-template-name ()
+  (let ((got (magit-dash-gh-latest-checks
+              (list (md-ci/run "Koalaty" "Guide / Write PR #${{ inputs.pr }}"
+                               "CANCELLED" "2026-12-24T23:12:38Z")
+                    (md-ci/run "Koalaty" "Guide / Write PR #13399"
+                               "SUCCESS" "2026-12-24T23:16:31Z")
+                    (md-ci/run "Koalaty" "Guide / Other #${{ inputs.pr }}"
+                               "CANCELLED" "2026-12-24T23:12:38Z")))))
+    (should (equal '("SUCCESS" "CANCELLED")
+                   (seq-map (lambda (i) (alist-get 'conclusion i)) got)))))
+
 (ert-deftest md-ci/latest-checks-ignores-list-order ()
   (let ((got (magit-dash-gh-latest-checks
               (list (md-ci/run "CI" "lint" "SUCCESS" "2026-12-06T01:08:53Z")
