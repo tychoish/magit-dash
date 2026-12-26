@@ -292,7 +292,7 @@ Returns the normalized target plist when `:review-file' is valid, or nil."
     (funcall 'magit-dash-review-send-findings-to-agent findings
              (plist-get (hitl-plan-scope plan) :review-file)))
    (t
-    (logx-info :cat 'magit-dash-review
+    (logx-info :cat 'magit-dash.review
                :msg (format "magit-dash-review-hitl: collected %d finding(s) for agent dispatch"
                             (length findings))
                :count (length findings)

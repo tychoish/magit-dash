@@ -215,7 +215,7 @@ Return (CODE . OUTPUT) of the last attempt."
         (result (magit-dash-gh--call-process args dir)))
     (while (and (< attempt magit-dash-pr-status-retry-attempts)
                 (magit-dash-pr-status--transient-failure-p result))
-      (logx-warn :cat 'magit-dash-pr
+      (logx-warn :cat 'magit-dash.pr
                  :msg (format "magit-dash: gh api graphql failed transiently, retrying in %ss" delay)
                  :delay delay)
       ;; Yield (timers, sentinels, filters) instead of freezing Emacs.
@@ -251,7 +251,7 @@ Return the parsed response."
                  (thread-last (map-nested-elt response '(data search nodes))
                               (seq-filter #'magit-dash-pr-status--truncated-p)
                               (seq-map (lambda (node) (map-elt node 'number))))))
-      (logx-warn :cat 'magit-dash-pr
+      (logx-warn :cat 'magit-dash.pr
                  :msg (format "magit-dash: partial data (nested lists truncated) for PR%s %s"
                               (if (cdr truncated) "s" "")
                               (mapconcat (lambda (n) (format "#%s" n)) truncated ", "))
@@ -336,7 +336,7 @@ JOB, when non-nil, collects the process and retry timer (see
                                (condition-case err
                                    (funcall on-success response)
                                  (error
-                                  (logx-error :cat 'magit-dash-pr
+                                  (logx-error :cat 'magit-dash.pr
                                               :msg (format "magit-dash: page callback failed: %s"
                                                            (error-message-string err))
                                               :error (error-message-string err)
@@ -956,7 +956,7 @@ failures identically."
       (funcall (or on-partial
                    (lambda (notes)
                      (seq-do (lambda (note)
-                               (logx-warn :cat 'magit-dash-pr
+                               (logx-warn :cat 'magit-dash.pr
                                           :msg (format "magit-dash: PR collection: %s" note)
                                           :echo t))
                              notes)))
@@ -1005,7 +1005,7 @@ See `magit-dash-pr-status-collect-all-async' for ON-SUCCESS, ON-ERROR,
 ON-PARTIAL and ON-PROGRESS."
   (let* ((errback (or on-error
                       (lambda (err)
-                        (logx-error :cat 'magit-dash-pr
+                        (logx-error :cat 'magit-dash.pr
                                     :msg (format "magit-dash: PR collection failed: %s" err)
                                     :error err
                                     :echo t))))
@@ -1126,7 +1126,7 @@ Return the data plist from `magit-dash-pr-status-run'."
   (pcase-let* ((`(,slug . ,dir) (magit-dash-pr-status--current))
                (result (magit-dash-pr-status-run slug dir))
                (prs (plist-get result :prs)))
-    (logx-info :cat 'magit-dash-pr
+    (logx-info :cat 'magit-dash.pr
                :msg (format "magit-dash: %d open PR%s in %s%s"
                             (length prs) (magit-dash-pr-status--plural (length prs)) slug
                             (if prs
@@ -1151,7 +1151,7 @@ An optional command-line argument names the repository directory."
                     (princ (concat (magit-dash-pr-status--line pr) "\n")))
                   (plist-get result :prs)))
       (error
-       (logx-error :cat 'magit-dash-pr
+       (logx-error :cat 'magit-dash.pr
                    :msg (format "magit-dash-pr-status: %s" (error-message-string err))
                    :error (error-message-string err)
                    :echo t)

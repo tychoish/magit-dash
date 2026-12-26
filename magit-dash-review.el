@@ -324,7 +324,7 @@ VARIANT is non-nil, returns a versioned path with `--VARIANT' appended."
              (cond
               ((equal stored repo) t)
               ((member stored '(nil ""))
-               (logx-warn :cat 'magit-dash-review
+               (logx-warn :cat 'magit-dash.review
                           :msg (format "magit-dash-review: %s records no repo, so it cannot be verified for %s; ignoring it (add magit_dash.repo to adopt it)"
                                        legacy repo)
                           :file legacy
@@ -384,7 +384,7 @@ FILE is outside `.git/')."
                                         (magit-dash-review--common-dir wt-dir))))))))
     (if wt-trusted-p
         wt-dir
-      (logx-warn :cat 'magit-dash-review
+      (logx-warn :cat 'magit-dash.review
                  :msg (format "magit-dash-review: worktree %s in %s is not a worktree of this repository; using %s"
                               wt-dir file main)
                  :worktree wt-dir
@@ -855,7 +855,7 @@ OPTIONS is an optional plist supporting:
                          (list :skip-remote-comments t)))))
     (cond
      ((and live-buf (buffer-modified-p live-buf))
-      (logx-warn :cat 'magit-dash-review
+      (logx-warn :cat 'magit-dash.review
                  :msg (format "magit-dash-review-pr: %s has unsaved edits; not merging remote threads into it"
                               (buffer-name live-buf))
                  :buffer (buffer-name live-buf)
@@ -954,7 +954,7 @@ FORCE-COMMENTS is non-nil (or confirmed interactively)."
            (live-buf (find-buffer-visiting file)))
       (cond
        ((and live-buf (buffer-modified-p live-buf))
-        (logx-warn :cat 'magit-dash-review
+        (logx-warn :cat 'magit-dash.review
                    :msg (format "magit-dash-review-sync: %s has unsaved edits; save or revert it, then sync again"
                                 (buffer-name live-buf))
                    :buffer (buffer-name live-buf)
@@ -1179,7 +1179,7 @@ Stamp returned GitHub IDs onto C and mark it sent."
                   (unless comment-nodes
                     (map-elt thread 'id)))))
       (unless node
-        (logx-warn :cat 'magit-dash-review
+        (logx-warn :cat 'magit-dash.review
                    :msg (format "magit-dash-review-submit: posted %s:%s but GitHub returned no matching comment; the next sync will link it"
                                 (map-elt c "path") (map-elt c "lines"))
                    :path (map-elt c "path")))
@@ -1279,7 +1279,7 @@ the review state string."
                        (cid (map-elt node 'id))
                        (tid (map-nested-elt node '(pullRequestReviewThread id))))
                   (unless node
-                    (logx-warn :cat 'magit-dash-review
+                    (logx-warn :cat 'magit-dash.review
                                :msg (format "magit-dash-review-submit: posted %s:%s but GitHub returned no matching comment; the next sync will link it"
                                             (map-elt c "path") (map-elt c "lines"))
                                :path (map-elt c "path")))
@@ -1424,7 +1424,7 @@ The legacy body of `magit-dash-review-submit'; see there."
             (map-delete data "pending_review")
             (funcall save))
           (when (and verdict-ht (not event))
-            (logx-warn :cat 'magit-dash-review
+            (logx-warn :cat 'magit-dash.review
                        :msg (format "magit-dash-review-submit: unknown verdict state %S; no verdict sent"
                                     (map-elt verdict-ht "state"))
                        :state (map-elt verdict-ht "state")))
@@ -1475,7 +1475,7 @@ The legacy body of `magit-dash-review-submit'; see there."
                                  (not added-any-p)
                                  (magit-dash-review--stale-pending-review-error-p err))
                             (progn
-                              (logx-warn :cat 'magit-dash-review
+                              (logx-warn :cat 'magit-dash.review
                                          :msg (format "magit-dash-review-submit: stale pending review %s (%s); creating a fresh pending review"
                                                       pending-id (error-message-string err))
                                          :pending-id pending-id
@@ -1536,14 +1536,14 @@ The legacy body of `magit-dash-review-submit'; see there."
                                    (magit-dash-review--stamp-verdict verdict-ht gh-oid))
                                  (map-delete data "pending_review")
                                  (funcall save)
-                                 (logx-notice :cat 'magit-dash-review
+                                 (logx-notice :cat 'magit-dash.review
                                               :msg (format "magit-dash-review-submit: pending review %s was already submitted as %s; reconciled pending_review"
                                                            pending-id gh-state)
                                               :pending-id pending-id
                                               :state gh-state))
                              (map-delete data "pending_review")
                              (funcall save)
-                             (logx-notice :cat 'magit-dash-review
+                             (logx-notice :cat 'magit-dash.review
                                           :msg (format "magit-dash-review-submit: pending review %s was already submitted on GitHub; cleared pending_review"
                                                        pending-id)
                                           :pending-id pending-id)))
@@ -1568,7 +1568,7 @@ The legacy body of `magit-dash-review-submit'; see there."
                 ((magit-dash-review--blank-p tid) nil)
                 ((eq (map-elt c "gh_missing") t)
                  (when pending
-                   (logx-warn :cat 'magit-dash-review
+                   (logx-warn :cat 'magit-dash.review
                               :msg (format "magit-dash-review-submit: thread %s is gone on GitHub; skipping %d repl%s"
                                            tid (length pending) (if (cdr pending) "ies" "y"))
                               :thread tid
@@ -2105,7 +2105,7 @@ retried once, so two racers do not both win; otherwise `user-error'."
          ((and (not (and local (> pid 0))) (< age 3600))
           (user-error "Another submit of %s holds %s (another host, or unreadable, and only %ds old); wait, or delete the lock yourself"
                       file lock age)))
-        (logx-warn :cat 'magit-dash-review
+        (logx-warn :cat 'magit-dash.review
                    :msg (format "magit-dash-review: taking over the stale lock %s (%s)" lock
                                 (cond
                                  (local "its process is dead")
@@ -2608,7 +2608,7 @@ only what was stamped or definitely failed.  Problems go to RUN's `errors'."
                          (user-error "Cannot read the PR's current reviews and comments from GitHub (the lookup failed or timed out; a PR with a very large history can exceed the limit); nothing was sent")))
       (magit-dash-review--cr-pending-write file sending baseline head-oid
                                            (and api-event verdict-stamp)))
-    (logx-info :cat 'magit-dash-review
+    (logx-info :cat 'magit-dash.review
                :msg (format "magit-dash-review-submit: sending %s#%s through code-review; Emacs is blocked until GitHub answers"
                             slug pr-num)
                :repo slug
@@ -2676,7 +2676,7 @@ only what was stamped or definitely failed.  Problems go to RUN's `errors'."
          (setf (map-elt run 'stamp-error-p) t)
          (push (format "stamp verdict: %s" (error-message-string err)) (map-elt run 'errors)))))
     (seq-do (lambda (w)
-              (logx-warn :cat 'magit-dash-review
+              (logx-warn :cat 'magit-dash.review
                          :msg (format "magit-dash-review-submit: %s" w)
                          :echo t))
             (plist-get result :warnings))
@@ -2721,7 +2721,7 @@ only what was stamped or definitely failed.  Problems go to RUN's `errors'."
                       (string-join (seq-map (lambda (id) (format "%s" id)) left) ", "))
               (map-elt run 'errors))))
     (when (plist-get plan :empty-verdict)
-      (logx-notice :cat 'magit-dash-review
+      (logx-notice :cat 'magit-dash.review
                    :msg "magit-dash-review-submit: the pending COMMENT verdict has no summary or comments to post; marking it settled"
                    :echo t)
       (condition-case err
@@ -2744,13 +2744,13 @@ only what was stamped or definitely failed.  Problems go to RUN's `errors'."
         (condition-case err
             (code-review-api-set-verdict slug pr-num nil)
           (error
-           (logx-error :cat 'magit-dash-review
+           (logx-error :cat 'magit-dash.review
                        :msg (format "magit-dash-review-submit: could not clear code-review's verdict: %s"
                                     (error-message-string err))
                        :error (error-message-string err)
                        :echo t))))
        (t
-        (logx-warn :cat 'magit-dash-review
+        (logx-warn :cat 'magit-dash.review
                    :msg "magit-dash-review-submit: code-review-api-set-verdict is unavailable; its pending verdict was not cleared"
                    :echo t))))))
 
@@ -2797,7 +2797,7 @@ the file says after the prompt."
                 (setq quit-flag nil)
                 (setf (map-elt run 'quit-seen) t))
               (when (map-elt run 'quit-seen)
-                (logx-warn :cat 'magit-dash-review
+                (logx-warn :cat 'magit-dash.review
                            :msg (format "Quit deferred; submit %s"
                                         (cond ((map-elt run 'completed) "completed") (t "interrupted")))
                            :echo t))
@@ -2811,7 +2811,7 @@ the file says after the prompt."
                   (magit-dash-review--sync-viewed file (cons (plist-get plan :slug) (plist-get plan :pr-num))
                                                   (plist-get plan :dir) (plist-get plan :account-plist))
                 (error
-                 (logx-error :cat 'magit-dash-review
+                 (logx-error :cat 'magit-dash.review
                              :msg (format "magit-dash-review-submit: viewed sync failed: %s" (error-message-string err))
                              :error (error-message-string err)
                              :echo t))))
@@ -2879,14 +2879,14 @@ fields (never `-F', which would read local files); only the number is typed."
                                  (map-nested-elt pr '(files nodes)))
                         (eq t (map-nested-elt pr '(files pageInfo hasNextPage)))))
            (error
-            (logx-warn :cat 'magit-dash-review
+            (logx-warn :cat 'magit-dash.review
                        :msg (format "magit-dash-review: viewed state of %s#%s unavailable: %s"
                                     slug pr-num (error-message-string err))
                        :repo slug
                        :pr pr-num
                        :error (error-message-string err)))))
        (lambda (msg _code)
-         (logx-warn :cat 'magit-dash-review
+         (logx-warn :cat 'magit-dash.review
                     :msg (format "magit-dash-review: viewed state of %s#%s unavailable: %s" slug pr-num msg)
                     :repo slug
                     :pr pr-num
@@ -2912,7 +2912,7 @@ messages and the rest still run."
            (funcall on-done (car op) (cdr op))
            (funcall next))
          (lambda (msg code)
-           (logx-error :cat 'magit-dash-review
+           (logx-error :cat 'magit-dash.review
                        :msg (format "magit-dash-review: %s viewed of %s on GitHub failed: %s"
                                     (cond
                                      ((cdr op) "marking")
@@ -2976,7 +2976,7 @@ made at (`head_oid', which must be known) and a PR of at most 100 files."
      ((not (or (> (map-length agree) 0) unviewed))
       nil)
      ((magit-dash-review--blank-p reviewed)
-      (logx-notice :cat 'magit-dash-review
+      (logx-notice :cat 'magit-dash.review
                    :msg "magit-dash-review: no head_oid recorded for the review; viewed state not pushed to GitHub"))
      (t
       (magit-dash-review--gh-viewed-state
@@ -2984,10 +2984,10 @@ made at (`head_oid', which must be known) and a PR of at most 100 files."
        (lambda (pr-id head states truncated)
          (cond
           ((not (equal reviewed head))
-           (logx-notice :cat 'magit-dash-review
+           (logx-notice :cat 'magit-dash.review
                         :msg "magit-dash-review: PR head moved since the review; viewed state not pushed to GitHub"))
           (truncated
-           (logx-warn :cat 'magit-dash-review
+           (logx-warn :cat 'magit-dash.review
                       :msg (format "magit-dash-review: %s#%s has more than 100 files; viewed state not pushed to GitHub"
                                    (car key) (cdr key))
                       :repo (car key)
@@ -3044,10 +3044,10 @@ and is not imported back."
             (added 0))
        (cond
         ((not (and (stringp head) (stringp reviewed) (equal head reviewed)))
-         (logx-notice :cat 'magit-dash-review
+         (logx-notice :cat 'magit-dash.review
                       :msg "magit-dash-review: GitHub's head is not a known reviewed head; viewed state not imported"))
         ((not (hash-table-p api))
-         (logx-notice :cat 'magit-dash-review
+         (logx-notice :cat 'magit-dash.review
                       :msg (format "magit-dash-review: code-review has no stored diff for %s#%s; viewed state not imported" slug pr-num)
                       :repo slug
                       :pr pr-num))
@@ -3077,11 +3077,11 @@ failure messages."
     (condition-case err
         (if-let* ((account (magit-dash-review--cr-account dir slug)))
             (magit-dash-review--import-github-viewed file slug pr-num dir account)
-          (logx-warn :cat 'magit-dash-review
+          (logx-warn :cat 'magit-dash.review
                      :msg (format "magit-dash-review: no gh account configured for %s; viewed state not imported" slug)
                      :repo slug))
       (error
-       (logx-error :cat 'magit-dash-review
+       (logx-error :cat 'magit-dash.review
                    :msg (format "magit-dash-review: viewed import failed: %s" (error-message-string err))
                    :error (error-message-string err))))))
 

@@ -218,7 +218,7 @@ each callback while isolating errors."
               (condition-case cb-err
                   (funcall cb token err)
                 (error
-                 (logx-error :cat 'magit-dash-gh
+                 (logx-error :cat 'magit-dash.gh
                              :msg (format "magit-gh: token lookup callback failed: %s"
                                           (magit-dash-gh--sanitize (error-message-string cb-err)))
                              :error (magit-dash-gh--sanitize (error-message-string cb-err))))))
@@ -694,7 +694,7 @@ or the file is unreadable."
                         (read (current-buffer))))
              '(hash-table :test equal))
           (error
-           (logx-warn :cat 'magit-dash-gh
+           (logx-warn :cat 'magit-dash.gh
                       :msg (format "magit-gh prune: ignoring unreadable cache: %s" err)
                       :error (error-message-string err))
            empty))
@@ -1001,7 +1001,7 @@ yes-to-all for the remainder, `q' terminates the loop."
                                  ?y
                                (read-char-choice prompt-msg '(?y ?n ?q ?!))))
                      (skip (lambda (why)
-                             (logx-info :cat 'magit-dash-gh
+                             (logx-info :cat 'magit-dash.gh
                                         :msg (format "magit-gh prune: skipping %s: %s" branch why)
                                         :branch branch
                                         :reason why
@@ -1047,7 +1047,7 @@ yes-to-all for the remainder, `q' terminates the loop."
           branches
           (list :deleted 0 :skipped 0 :yes-to-all (not prompt-p) :quit nil :details nil))))
     (magit-dash-gh--prune-scan)
-    (logx-info :cat 'magit-dash-gh
+    (logx-info :cat 'magit-dash.gh
                :msg (format "magit-gh prune: deleted %d, skipped %d%s"
                             (plist-get result :deleted)
                             (plist-get result :skipped)
@@ -1108,7 +1108,7 @@ Throws `magit-dash-gh--prune-exit' to terminate the menu loop."
      ((equal label "clean worktrees & prune all branches")
       (if (fboundp 'magit-dash-pr-clean-merged-worktrees)
           (magit-dash-pr-clean-merged-worktrees path t)
-        (logx-warn :cat 'magit-dash-gh
+        (logx-warn :cat 'magit-dash.gh
                    :msg "magit-gh: magit-dash-pr-clean-merged-worktrees unavailable; skipping worktree cleanup"
                    :echo t))
       (when candidates
@@ -1213,7 +1213,7 @@ in-memory cache is already populated."
 (defun magit-dash-gh--make-error-handler (prefix label)
   "Return an on-error callback that messages with PREFIX for step LABEL."
   (lambda (output code)
-    (logx-error :cat 'magit-dash-gh
+    (logx-error :cat 'magit-dash.gh
                 :msg (format "%s: %s step failed (exit %d): %s"
                              prefix label code (string-trim output))
                 :step label
@@ -1312,7 +1312,7 @@ escaping from the timer, so the caller always hears a final outcome."
        (let ((msg (magit-dash-gh--sanitize (error-message-string err))))
          (if on-error
              (funcall on-error msg 1)
-           (logx-error :cat 'magit-dash-gh
+           (logx-error :cat 'magit-dash.gh
                        :msg (format "magit-gh: gh %s retry failed: %s" (car args) msg)
                        :command (car args)
                        :error msg
@@ -1364,7 +1364,7 @@ CANCELLED-P, and HANDLE semantics."
                      (let ((delay (* magit-dash-gh-retry-delay
                                      (expt 2 (1- (or attempt 1)))
                                      (+ 1.0 (/ (random 250) 1000.0)))))
-                       (logx-warn :cat 'magit-dash-gh
+                       (logx-warn :cat 'magit-dash.gh
                                   :msg (format "magit-gh: gh %s hit a gateway error, retrying in %.1fs"
                                                (car args) delay)
                                   :command (car args)
@@ -1377,7 +1377,7 @@ CANCELLED-P, and HANDLE semantics."
                     (on-error
                      (funcall on-error (magit-dash-gh--sanitize output) code))
                     (t
-                     (logx-error :cat 'magit-dash-gh
+                     (logx-error :cat 'magit-dash.gh
                                  :msg (format "magit-gh: gh %s exited %d: %s"
                                               (car args) code
                                               (magit-dash-gh--sanitize (string-trim output)))
@@ -1453,7 +1453,7 @@ not block.  Return the process, or nil."
     (let ((msg (format "no such directory: %s" dir)))
       (if on-error
           (funcall on-error msg 1)
-        (logx-error :cat 'magit-dash-gh
+        (logx-error :cat 'magit-dash.gh
                     :msg (format "magit-gh: gh %s failed: %s" (car args) msg)
                     :command (car args)
                     :error msg))
@@ -1480,7 +1480,7 @@ not block.  Return the process, or nil."
                   (err
                    (if on-error
                        (funcall on-error err 1)
-                     (logx-error :cat 'magit-dash-gh
+                     (logx-error :cat 'magit-dash.gh
                                  :msg (format "magit-gh: gh %s failed: %s" (car args) err)
                                  :command (car args)
                                  :error err)))
@@ -1488,7 +1488,7 @@ not block.  Return the process, or nil."
                    (let ((msg (format "no such directory: %s" dir)))
                      (if on-error
                          (funcall on-error msg 1)
-                       (logx-error :cat 'magit-dash-gh
+                       (logx-error :cat 'magit-dash.gh
                     :msg (format "magit-gh: gh %s failed: %s" (car args) msg)
                     :command (car args)
                     :error msg))))
@@ -1500,7 +1500,7 @@ not block.  Return the process, or nil."
                       (let ((msg (magit-dash-gh--sanitize (error-message-string spawn-err))))
                         (if on-error
                             (funcall on-error msg 1)
-                          (logx-error :cat 'magit-dash-gh
+                          (logx-error :cat 'magit-dash.gh
                     :msg (format "magit-gh: gh %s failed: %s" (car args) msg)
                     :command (car args)
                     :error msg))))))))))
@@ -1664,7 +1664,7 @@ to the other configured account."
        (format "gh auth switch --hostname %s --user %s"
                (shell-quote-argument (plist-get target :host))
                (shell-quote-argument (plist-get target :user))))
-      (logx-info :cat 'magit-dash-gh
+      (logx-info :cat 'magit-dash.gh
                  :msg (format "magit-gh: switched %s -> %s"
                               (plist-get current :user) (plist-get target :user))
                  :from (plist-get current :user)

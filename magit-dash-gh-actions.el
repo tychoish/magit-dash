@@ -134,7 +134,7 @@ default behaviour of `magit-dash-gh-actions-fetch'."
                                                    (plist-get f :type)))
                                                 files)))))
     (magit-dash-gh--write-index dir data)
-    (logx-info :cat 'magit-dash-gh
+    (logx-info :cat 'magit-dash.gh
                :msg (format "magit-gh-ci: done — %d file(s) in %s" (length files) dir)
                :count (length files)
                :dir dir
@@ -319,7 +319,7 @@ With prefix argument REPOSITORY-WIDE, delete all repository caches."
     (magit-dash-gh--run-process
      args dir
      (lambda (_output)
-       (logx-info :cat 'magit-dash-gh
+       (logx-info :cat 'magit-dash.gh
                   :msg (format "magit-gh: deleted caches for %s"
                                (if repository-wide dir branch))
                   :target (if repository-wide dir branch)
@@ -355,7 +355,7 @@ With prefix argument FAILED-ONLY, rerun only its failed jobs."
                   (when failed-only '("--failed")))
           dir
           (lambda (_output)
-            (logx-info :cat 'magit-dash-gh
+            (logx-info :cat 'magit-dash.gh
                        :msg (format "magit-gh: requested rerun of #%s (%s)"
                                     (map-elt run 'databaseId)
                                     (if failed-only "failed jobs" "all jobs"))
@@ -400,7 +400,7 @@ With prefix argument FAILED-ONLY, rerun only its failed jobs."
      args
      repo-path
      (lambda (_output)
-       (logx-info :cat 'magit-dash-gh
+       (logx-info :cat 'magit-dash.gh
                   :msg (format "magit-gh: triggered workflow '%s' on branch '%s'" wf-str ref)
                   :workflow wf-str
                   :ref ref
@@ -411,7 +411,7 @@ With prefix argument FAILED-ONLY, rerun only its failed jobs."
                                    (magit-dash-status-ci-refresh)))))
        (when on-complete (funcall on-complete 'ok)))
      (lambda (err code)
-       (logx-error :cat 'magit-dash-gh
+       (logx-error :cat 'magit-dash.gh
                    :msg (format "magit-gh: failed to trigger workflow '%s' (exit %d): %s"
                                 wf-str code (string-trim err))
                    :workflow wf-str
@@ -458,7 +458,7 @@ ON-COMPLETE is called with `ok' or `error' on finish."
              (setq active all-workflows))
            (cond
             ((null active)
-             (logx-info :cat 'magit-dash-gh
+             (logx-info :cat 'magit-dash.gh
                         :msg (format "magit-gh: no workflows found for %s"
                                      (file-name-nondirectory (directory-file-name repo-path)))
                         :repo repo-path
@@ -472,7 +472,7 @@ ON-COMPLETE is called with `ok' or `error' on finish."
                     (wf-target (or (map-elt selected 'path) (map-elt selected 'name))))
                (magit-dash-gh-actions--run-workflow-process repo-path wf-target target-ref inputs on-complete))))))
        (lambda (err code)
-         (logx-error :cat 'magit-dash-gh
+         (logx-error :cat 'magit-dash.gh
                      :msg (format "magit-gh: failed to list workflows (exit %d): %s" code (string-trim err))
                      :exit-code code
                      :error (string-trim err)

@@ -662,7 +662,7 @@ Requires `agent-shell-workflow-dispatch' from `agent-shell-workflow'."
   (let* ((path (magit-dash-repo-path repo))
          (slug (magit-dash-ci--repo-slug repo))
          (default-directory (file-name-as-directory path)))
-    (logx-info :cat 'magit-dash-gh
+    (logx-info :cat 'magit-dash.gh
                :msg (format "Dispatching fix-CI workflow for %s (run %s)..." slug run-id)
                :repo slug
                :run-id run-id
@@ -683,7 +683,7 @@ and passes cached failing `:run-id' if available."
          (ci-status (magit-dash-gh--cache-get path :ci-status))
          (run-id (and ci-status (plist-get ci-status :run-id)))
          (args (if run-id (list :repo slug :run-id run-id) (list :repo slug))))
-    (logx-info :cat 'magit-dash-gh
+    (logx-info :cat 'magit-dash.gh
                :msg (if run-id
                         (format "Dispatching fix-CI workflow for %s (run %s)..." slug run-id)
                       (format "Dispatching fix-CI workflow for %s..." slug))

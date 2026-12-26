@@ -342,7 +342,7 @@ otherwise, as the list may then be missing PRs."
                          slug limit state)))
         (if (equal state "open")
             (user-error "%s" msg)
-          (logx-warn :cat 'magit-dash-chain :msg msg))))
+          (logx-warn :cat 'magit-dash.chain :msg msg))))
     (seq-map (lambda (row) (magit-dash-chain--pr-plist row slug))
              (seq-remove (lambda (row) (plist-get row :isCrossRepository)) rows))))
 
@@ -703,7 +703,7 @@ Return nil (without signalling) if the agent is unavailable."
               strategy dir (magit-dash-chain--conflict-prompt target files source)
               (lambda ()
                 (condition-case err (magit-dash-chain-resume plan)
-                  (error (logx-error :cat 'magit-dash-chain
+                  (error (logx-error :cat 'magit-dash.chain
                                      :msg (format "magit-dash-chain: post-agent resume failed: %s"
                                                   (error-message-string err))
                                      :error (error-message-string err)))))))
@@ -1816,7 +1816,7 @@ plan marked `running'."
              (hitl-plan-save plan)
              (magit-dash-chain--write-record plan)
              (hitl-plan--notify plan 'failed nil)
-             (logx-error :cat 'magit-dash-chain
+             (logx-error :cat 'magit-dash.chain
                          :msg (format "Chain resume check failed for %s: %s"
                                       (hitl-plan-id plan) msg)
                          :plan (hitl-plan-id plan)
@@ -1897,7 +1897,7 @@ Return a list of \(STEP-ID ACTION REASON) entries, ACTION being `reset',
         (setf (hitl-plan-status plan) 'paused)
         (hitl-plan-save plan))
       (when (and undone refused)
-        (logx-warn :cat 'magit-dash-chain
+        (logx-warn :cat 'magit-dash.chain
                    :msg (format "Chain plan %s partially rolled back: %s undone; refused: %s.  \
 Refused branches still contain merges of the undone states"
                                 (hitl-plan-id plan)

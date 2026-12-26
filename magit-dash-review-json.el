@@ -206,7 +206,7 @@ resolved flag is read-only in code-review and never written."
                     (list :author author)))
           :dry-run magit-dash-review-json-dry-run))))
      ((null (map-elt comment "cr_id"))
-      (logx-warn :cat 'magit-dash-review
+      (logx-warn :cat 'magit-dash.review
                  :msg (format "magit-dash-review-json: %s has no cr_id in code-review; not stored"
                               (or (map-elt comment "gh_thread_id") (map-elt comment "id"))))
       nil)
@@ -287,7 +287,7 @@ be partial and look like \"no findings\".  Hunks are keyed by the raw @@
 ranges text, e.g. -1,3 +1,4."
   (cond
    ((not (code-review-api-analysis-available-p (car pr-key) (cdr pr-key)))
-    (logx-warn :cat 'magit-dash-review
+    (logx-warn :cat 'magit-dash.review
                :msg (format "magit-dash-review-json: analysis engines cannot run for %s#%s (no stored diff or worktree)"
                             (car pr-key) (cdr pr-key))
                :repo (car pr-key)
@@ -361,7 +361,7 @@ anything itself."
      ((null missing)
       (funcall (nth 1 spec) pr-key arg))
      (t
-      (logx-warn :cat 'magit-dash-review
+      (logx-warn :cat 'magit-dash.review
                  :msg (format "magit-dash-review-json: skipping %s, %s is not available (code-review API not loaded)"
                               op (mapconcat #'symbol-name missing ", "))
                  :operation op
@@ -384,13 +384,13 @@ repo is not (car PR-KEY)."
          ((equal (car (magit-dash-review-json-pr-key table)) (car pr-key))
           table)
          (t
-          (logx-warn :cat 'magit-dash-review
+          (logx-warn :cat 'magit-dash.review
                      :msg (format "magit-dash-review-json: %s is for %s, not %s; ignoring it"
                                   file (car (magit-dash-review-json-pr-key table)) (car pr-key))
                      :file file)
           nil)))
     (error
-     (logx-error :cat 'magit-dash-review
+     (logx-error :cat 'magit-dash.review
                  :msg (format "magit-dash-review-json: cannot read review file for %s: %s"
                               pr-key (error-message-string err))
                  :error (error-message-string err))
@@ -489,7 +489,7 @@ refuse to build on older data (see `magit-dash-review-json-read-for-write')."
       (error
        (if (magit-dash-review-json--parseable-p backup)
            (progn
-             (logx-warn :cat 'magit-dash-review
+             (logx-warn :cat 'magit-dash.review
                         :msg (format "magit-dash-review-json: %s is corrupt (%s); using older backup %s"
                                      review-file (error-message-string err) backup)
                         :file review-file
@@ -547,7 +547,7 @@ edits survive (saving it later asks about the newer file on disk)."
     (cond
      ((not (buffer-live-p buf)) t)
      ((buffer-modified-p buf)
-      (logx-warn :cat 'magit-dash-review
+      (logx-warn :cat 'magit-dash.review
                  :msg (format "magit-dash-review: %s has unsaved edits and was not refreshed; %s changed on disk"
                               (buffer-name buf) file)
                  :buffer (buffer-name buf)
@@ -682,7 +682,7 @@ files are left alone.  Return the number of files rewritten."
                   (magit-dash-review-json-refresh-visiting-buffer file))
                 hit)
             (error
-             (logx-error :cat 'magit-dash-review
+             (logx-error :cat 'magit-dash.review
                          :msg (format "magit-dash-review-json: cannot relocate %s: %s"
                                       file (error-message-string err))
                          :file file
@@ -757,7 +757,7 @@ Hash tables are modified in place."
   (condition-case err
       (funcall magit-dash-review-json-code-review-function op pr-key)
     (error
-     (logx-error :cat 'magit-dash-review
+     (logx-error :cat 'magit-dash.review
                  :msg (format "magit-dash-review-json: cannot read %s: %s" op (error-message-string err))
                  :operation op
                  :error (error-message-string err))
@@ -1021,7 +1021,7 @@ of EXISTING-HT and REMOTE-THREADS: mutating it changes neither."
                        (not (equal incoming-repo existing-repo))))
          (result (cond
                   (foreign
-                   (logx-warn :cat 'magit-dash-review
+                   (logx-warn :cat 'magit-dash.review
                               :msg (format "magit-dash-review-json: existing review is for %s, not %s; starting fresh"
                                            existing-repo incoming-repo)
                               :existing existing-repo
@@ -1236,7 +1236,7 @@ back, and the result carries :dry-run t."
          (remaining (condition-case err
                         (funcall fn 'comments pr-key)
                       (error
-                       (logx-error :cat 'magit-dash-review
+                       (logx-error :cat 'magit-dash.review
                                    :msg (format "magit-dash-review-json: cannot read comments: %s"
                                                 (error-message-string err))
                                    :error (error-message-string err))
@@ -1279,7 +1279,7 @@ back, and the result carries :dry-run t."
                           (setq counts (plist-put counts :deleted (1+ (plist-get counts :deleted))))
                           (setq remaining (seq-remove (lambda (c) (eq c dup)) remaining)))
                       (error
-                       (logx-error :cat 'magit-dash-review
+                       (logx-error :cat 'magit-dash.review
                                    :msg (format "magit-dash-review-json: %s" (error-message-string err))
                                    :error (error-message-string err))))))))
               dups)))
@@ -1300,7 +1300,7 @@ back, and the result carries :dry-run t."
                              (condition-case err
                                  (funcall fn 'write pr-key payload)
                                (error
-                                (logx-error :cat 'magit-dash-review
+                                (logx-error :cat 'magit-dash.review
                                             :msg (format "magit-dash-review-json: %s" (error-message-string err))
                                             :error (error-message-string err))
                                 nil)))))
@@ -1324,7 +1324,7 @@ back, and the result carries :dry-run t."
               (unless (funcall fn 'verdict pr-key verdict)
                 (error "verdict write returned nil"))))
         (error
-         (logx-error :cat 'magit-dash-review
+         (logx-error :cat 'magit-dash.review
                      :msg (format "magit-dash-review-json: %s" (error-message-string err))
                      :error (error-message-string err))
          (setq counts (plist-put counts :verdict-failed 1)))))
@@ -1365,7 +1365,7 @@ with its own message), and return the import result plist."
                   (car key) (cdr key) default-directory))
     (setq result (let ((magit-dash-review-json-dry-run t))
                    (magit-dash-review-json-import source)))
-    (logx-info :cat 'magit-dash-review
+    (logx-info :cat 'magit-dash.review
                :msg (format "Import dry run for %s#%s: would add %d, update %d, skip %d, delete %d, verdict failed %d; nothing written"
                             (car key) (cdr key) (plist-get result :added) (plist-get result :updated)
                             (plist-get result :skipped) (or (plist-get result :deleted) 0)

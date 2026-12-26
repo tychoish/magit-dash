@@ -248,7 +248,7 @@ overlays, which in a diff-review file buffer are also pushed onto
   "Report the advice failure ERR once per session, never signalling."
   (unless magit-dash-review-analysis--warned
     (setq magit-dash-review-analysis--warned t)
-    (logx-warn :cat 'magit-dash-review
+    (logx-warn :cat 'magit-dash.review
                :msg (format "magit-dash-review-analysis: decoration failed (%s); diff-review is unaffected"
                             (error-message-string err))
                :error (error-message-string err)
@@ -461,13 +461,13 @@ safe from a sentinel.  Return nil when ANALYSIS is empty (nothing written),
               (map-delete magit-dash-review-analysis--processes file))
             (cond
              (reason
-              (logx-warn :cat 'magit-dash-review
+              (logx-warn :cat 'magit-dash.review
                          :msg (format "magit-dash-review-analysis: analysis for %s %s" file reason)
                          :file file
                          :reason reason
                          :echo t))
              ((not (and (eq (process-status process) 'exit) (zerop (process-exit-status process))))
-              (logx-error :cat 'magit-dash-review
+              (logx-error :cat 'magit-dash.review
                           :msg (format "magit-dash-review-analysis: child Emacs failed for %s: %s"
                                        file (magit-dash-review-analysis--log process))
                           :file file
@@ -477,7 +477,7 @@ safe from a sentinel.  Return nil when ANALYSIS is empty (nothing written),
                          (magit-dash-review-analysis-write
                           file (magit-dash-review-json-read-file output))
                        (error
-                        (logx-error :cat 'magit-dash-review
+                        (logx-error :cat 'magit-dash.review
                                     :msg (format "magit-dash-review-analysis: could not store analysis in %s: %s"
                                                  file (error-message-string err))
                                     :file file
@@ -485,18 +485,18 @@ safe from a sentinel.  Return nil when ANALYSIS is empty (nothing written),
                                     :echo t)
                         'failed))
                 ('written
-                 (logx-info :cat 'magit-dash-review
+                 (logx-info :cat 'magit-dash.review
                             :msg (format "magit-dash-review-analysis: analysis stored in %s" file)
                             :file file
                             :echo t))
                 ('buffer-skipped
-                 (logx-warn :cat 'magit-dash-review
+                 (logx-warn :cat 'magit-dash.review
                             :msg (format "magit-dash-review-analysis: analysis stored in %s; its buffer has unsaved edits and was not refreshed" file)
                             :file file
                             :echo t))
                 ('failed nil)
                 (_
-                 (logx-warn :cat 'magit-dash-review
+                 (logx-warn :cat 'magit-dash.review
                             :msg (format "magit-dash-review-analysis: no analysis produced for %s (child output: %s)"
                                          file (magit-dash-review-analysis--log process))
                             :file file
@@ -597,7 +597,7 @@ runs with -Q, so unless code-review is on `load-path' it needs
                  (run-at-time magit-dash-review-analysis-timeout nil
                               #'magit-dash-review-analysis--timeout process))
     (setf (map-elt magit-dash-review-analysis--processes file) process)
-    (logx-info :cat 'magit-dash-review
+    (logx-info :cat 'magit-dash.review
                :msg (format "magit-dash-review-analysis: computing analysis for %s#%s in the background"
                             (car pr-key) (cdr pr-key))
                :repo (car pr-key)
