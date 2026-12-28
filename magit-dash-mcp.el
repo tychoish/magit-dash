@@ -771,6 +771,228 @@ or `pr_number' (.wt/pr-<n>)."
         tail-lines (car ctx)))
      fail)))
 
+(defconst magit-dash-mcp--ci-failing-conclusions
+  '("failure" "cancelled" "timed_out" "action_required")
+  "GitHub Actions conclusions treated as failing CI runs.")
+
+(defun magit-dash-mcp--ci-sanitize-name (str &optional max-length)
+  "Sanitize STR for use in artifact directory names.
+Strips ref prefixes, collapses separators, and caps length at MAX-LENGTH."
+  (if (or (null str) (string-empty-p (format "%s" str)))
+      ""
+    (let* ((raw (format "%s" str))
+           (no-ref (replace-regexp-in-string "\\`\\(?:refs/heads/\\|origin/\\)" "" raw))
+           (cleaned (replace-regexp-in-string "[^a-zA-Z0-9._]+" "-" no-ref))
+           (collapsed (replace-regexp-in-string "-+" "-" cleaned))
+           (trimmed (string-trim collapsed "[-._]+" "[-._]+"))
+           (limit (or max-length 30)))
+      (if (and (integerp limit) (> limit 0) (> (length trimmed) limit))
+          (string-trim-right (substring trimmed 0 limit) "[-._]+")
+        trimmed))))
+
+(defun magit-dash-mcp--ci-unique-dir (base-dir run-id branch &optional date)
+  "Create and return a unique artifact directory under BASE-DIR."
+  (let* ((d-str (or date (format-time-string "%Y%m%d")))
+         (ident (magit-dash-mcp--ci-sanitize-name (format "run-%s" run-id)))
+         (clean-branch (when branch (magit-dash-mcp--ci-sanitize-name branch 30)))
+         (parts (delq nil (list d-str ident (and clean-branch (not (string-empty-p clean-branch)) clean-branch))))
+         (base-name (mapconcat #'identity parts "-"))
+         (seq 1)
+         candidate)
+    (while (file-exists-p (setq candidate (expand-file-name (format "%s-%d" base-name seq) base-dir)))
+      (setq seq (1+ seq)))
+    (make-directory candidate t)
+    candidate))
+
+(defun magit-dash-mcp--ci-write-file (path content)
+  "Write CONTENT as UTF-8 text to PATH, creating parent directories."
+  (make-directory (file-name-directory path) t)
+  (let ((coding-system-for-write 'utf-8))
+    (with-temp-file path
+      (insert content)))
+  path)
+
+(defun magit-dash-mcp--ci-failing-run-from-list (runs branch head-sha)
+  "Return the failing run alist from RUNS matching HEAD-SHA or BRANCH, or nil."
+  (let* ((sha-run (when (and (stringp head-sha) (not (string-empty-p head-sha)))
+                    (seq-find (lambda (r)
+                                (let ((r-sha (map-elt r 'headSha)))
+                                  (and (stringp r-sha)
+                                       (or (string-prefix-p r-sha head-sha)
+                                           (string-prefix-p head-sha r-sha)))))
+                              runs)))
+         (sha-state (and sha-run (or (map-elt sha-run 'conclusion) (map-elt sha-run 'status))))
+         (branch-runs (when (and (stringp branch) (not (string-empty-p branch)))
+                        (seq-filter (lambda (r) (equal (map-elt r 'headBranch) branch)) runs)))
+         (latest (car (or branch-runs runs)))
+         (latest-state (and latest (or (map-elt latest 'conclusion) (map-elt latest 'status)))))
+    (cond
+     ((member sha-state magit-dash-mcp--ci-failing-conclusions) sha-run)
+     ((member latest-state magit-dash-mcp--ci-failing-conclusions) latest)
+     (t nil))))
+
+(defun magit-dash-mcp--ci-gh-output (dir args)
+  "Run `gh' with ARGS in DIR and return stdout text (or empty string)."
+  (condition-case _err
+      (let ((res (magit-dash-gh--call-process args dir)))
+        (if (and (consp res) (stringp (cdr res))) (cdr res) ""))
+    (error "")))
+
+(defun magit-dash-mcp--ci-head-sha (dir)
+  "Return HEAD commit SHA in DIR, or nil."
+  (let ((default-directory dir))
+    (condition-case _err
+        (with-temp-buffer
+          (when (zerop (call-process "git" nil t nil "rev-parse" "HEAD"))
+            (let ((out (string-trim (buffer-string))))
+              (unless (string-empty-p out) out))))
+      (error nil))))
+
+(defun magit-dash-mcp--worker-ci-fetch-artifacts (spec)
+  "Worker: download failing CI artifacts described by SPEC into `.agent/fix-ci/'."
+  (pcase-let* ((`(,repo-dir . ,slug) (magit-dash-mcp--worker-canonical-repo spec))
+               (root (file-name-as-directory
+                      (expand-file-name (or (plist-get spec :root) repo-dir))))
+               (branch (plist-get spec :branch))
+               (requested-id (plist-get spec :run_id)))
+    (unless (and slug (not (string-empty-p slug)))
+      (error "Cannot resolve repository slug for %S" (or (plist-get spec :repo) root)))
+    (let* ((head-sha (magit-dash-mcp--ci-head-sha root))
+           (run-id requested-id)
+           (recent-runs nil))
+      (unless run-id
+        (let* ((raw-list (magit-dash-mcp--ci-gh-output
+                          root
+                          (list "run" "list" "--repo" slug "--limit" "15"
+                                "--json" "databaseId,displayTitle,headBranch,headSha,status,conclusion,url,workflowName,updatedAt")))
+               (parsed (when (and (stringp raw-list) (not (string-empty-p raw-list)))
+                         (ignore-errors (json-parse-string raw-list :object-type 'alist :array-type 'list))))
+               (failing (when (listp parsed)
+                          (magit-dash-mcp--ci-failing-run-from-list parsed branch head-sha))))
+          (setq recent-runs (when (listp parsed)
+                              (vconcat
+                               (seq-map (lambda (r)
+                                          (list :run_id (map-elt r 'databaseId)
+                                                :title (map-elt r 'displayTitle)
+                                                :branch (map-elt r 'headBranch)
+                                                :conclusion (or (map-elt r 'conclusion) (map-elt r 'status))
+                                                :url (map-elt r 'url)))
+                                        (seq-take parsed 10)))))
+          (when failing
+            (setq run-id (map-elt failing 'databaseId))
+            (unless branch
+              (setq branch (map-elt failing 'headBranch))))))
+      (if (not run-id)
+          (list :status "no-failing-run"
+                :repo slug
+                :branch (or branch "")
+                :recent_runs (or recent-runs [])
+                :untrusted t)
+        (let* ((run-id-str (format "%s" run-id))
+               (ci-summary (magit-dash-mcp--ci-gh-output
+                            root (list "run" "view" run-id-str "--repo" slug)))
+               (ci-log (magit-dash-mcp--ci-gh-output
+                        root (list "run" "view" run-id-str "--repo" slug "--log-failed")))
+               (ci-jobs (magit-dash-mcp--ci-gh-output
+                         root (list "run" "view" run-id-str "--repo" slug
+                                    "--json" "jobs,conclusion,workflowName,url,displayTitle,headBranch")))
+               (parsed-jobs (ignore-errors (json-parse-string ci-jobs :object-type 'alist :array-type 'list)))
+               (run-branch (or branch
+                               (and (listp parsed-jobs) (alist-get 'headBranch parsed-jobs))
+                               "unknown"))
+               (conclusion (and (listp parsed-jobs) (alist-get 'conclusion parsed-jobs)))
+               (url (and (listp parsed-jobs) (alist-get 'url parsed-jobs)))
+               (failing-jobs
+                (vconcat
+                 (seq-keep (lambda (job)
+                             (when (member (alist-get 'conclusion job)
+                                           magit-dash-mcp--ci-failing-conclusions)
+                               (alist-get 'name job)))
+                           (and (listp parsed-jobs) (alist-get 'jobs parsed-jobs)))))
+               (base-ci-dir (expand-file-name ".agent/fix-ci" root))
+               (ci-dir (magit-dash-mcp--ci-unique-dir
+                        base-ci-dir run-id-str run-branch (plist-get spec :date)))
+               (log-file (expand-file-name (format "run-%s-logs.txt" run-id-str) ci-dir))
+               (jobs-file (expand-file-name (format "run-%s-jobs.json" run-id-str) ci-dir))
+               (index-file (expand-file-name "ci-triage-index.md" ci-dir))
+               (alias-log (expand-file-name "ci-logs.txt" ci-dir))
+               (alias-jobs (expand-file-name "ci-jobs.json" ci-dir))
+               (plan-file (expand-file-name "fix-plan.md" ci-dir))
+               (rel-log (file-relative-name log-file root))
+               (rel-jobs (file-relative-name jobs-file root))
+               (rel-plan (file-relative-name plan-file root))
+               (log-content (if (and (stringp ci-log) (not (string-empty-p ci-log)))
+                                ci-log
+                              (format "No failed-step logs returned for run #%s.\n\nSummary:\n%s"
+                                      run-id-str ci-summary)))
+               (jobs-content (if (and (stringp ci-jobs) (not (string-empty-p ci-jobs)))
+                                 ci-jobs
+                               "{}"))
+               (index-content
+                (format (concat "# CI Triage Index\n\n"
+                                "- **Repository**: %s\n"
+                                "- **Run ID**: %s\n"
+                                "- **Branch**: %s\n"
+                                "- **Generated**: %s\n"
+                                "- **Log File**: `%s`\n"
+                                "- **Jobs Metadata**: `%s`\n"
+                                "- **Fix Plan**: `%s`\n\n"
+                                "## Summary\n\n```\n%s\n```\n")
+                        slug run-id-str run-branch (format-time-string "%Y-%m-%dT%T%z")
+                        rel-log rel-jobs rel-plan ci-summary)))
+          (magit-dash-mcp--ci-write-file log-file log-content)
+          (magit-dash-mcp--ci-write-file jobs-file jobs-content)
+          (magit-dash-mcp--ci-write-file index-file index-content)
+          (magit-dash-mcp--ci-write-file alias-log log-content)
+          (magit-dash-mcp--ci-write-file alias-jobs jobs-content)
+          (list :status "ok"
+                :repo slug
+                :run_id (if (numberp run-id) run-id (string-to-number run-id-str))
+                :branch run-branch
+                :conclusion (or conclusion "")
+                :url (or url "")
+                :ci_dir (file-relative-name ci-dir root)
+                :log_file rel-log
+                :jobs_file rel-jobs
+                :index_file (file-relative-name index-file root)
+                :plan_file rel-plan
+                :failing_jobs failing-jobs
+                :untrusted t))))))
+
+(mcpkit-register-tool "magit_dash_ci_fetch_artifacts" 'magit-dash
+  :description "Asynchronously download failing GitHub Actions CI logs, jobs metadata, and a triage index into `.agent/fix-ci/' off the main thread (via worker sprite or detached batch Emacs) and return relative paths plus failing job names. When `run_id' is omitted, picks the failing run for HEAD SHA or `branch', or returns `status: \"no-failing-run\"' with `recent_runs'."
+  :async t
+  :input-schema
+  '(:type "object"
+    :properties (:repo (:type "string"
+                        :description "Repository path, owner/repo slug, or registered repo name.")
+                :run_id (:type "integer"
+                         :description "Optional GitHub Actions run ID.")
+                :branch (:type "string"
+                         :description "Optional branch name to filter runs when run_id is omitted.")
+                :root (:type "string"
+                       :description "Optional checkout root directory where .agent/fix-ci/ is written."))
+    :required ["repo"])
+  (let ((repo (plist-get args :repo))
+        (fail (lambda (msg) (funcall done nil (list :error msg)))))
+    (if (not (and (stringp repo) (not (string-empty-p (string-trim repo)))))
+        (funcall fail "Repository argument `repo' is required")
+      (condition-case err
+          (let* ((spec (list :repo repo
+                             :repo-dir (ignore-errors (magit-dash-mcp--resolve-repo-dir-local repo))
+                             :slug (magit-dash-mcp--resolve-repo-slug-local
+                                    repo (ignore-errors (magit-dash-mcp--resolve-repo-dir-local repo)))
+                             :run_id (plist-get args :run_id)
+                             :branch (plist-get args :branch)
+                             :root (plist-get args :root))))
+            (magit-dash-collect-run-background
+             #'magit-dash-mcp--worker-ci-fetch-artifacts
+             (list spec)
+             'magit-dash-mcp
+             (lambda (res) (funcall done nil res))
+             fail))
+        (error (funcall fail (error-message-string err)))))))
+
 ;;;; Tools 6-7: chain_plan, chain_resume
 
 (defun magit-dash-mcp--worker-chain-plan-data (spec)
