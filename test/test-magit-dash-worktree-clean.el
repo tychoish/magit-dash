@@ -377,14 +377,14 @@
                     (should (string-match-p "Progress: +0/4 done, 2 pending, 0 failed, 2 skipped" text))
                   (should (string-match-p "Progress: +0/4 done, 2 pending, 1 failed, 1 skipped" text)))
                 (should (string-match-p
-                         "\\[x\\] +2 \\[pending\\] /tmp/wt-risky +PR #8 merged \\[NEEDS CONFIRMATION: 1 ignored file(s) (keep\\.secret)\\]"
+                         "\\[ \\] +2 \\[pending\\] /tmp/wt-risky +PR #8 merged \\[NEEDS CONFIRMATION: 1 ignored file(s) (keep\\.secret)\\]"
                          text))
                 (should (string-match-p
-                         "\\[ \\] +3 \\[skipped\\] /tmp/wt-dirty +PR #9 merged \\[dirty\\] — uncommitted changes"
+                         "\\[-\\] +3 \\[skipped\\] /tmp/wt-dirty +PR #9 merged \\[dirty\\] — uncommitted changes"
                          text))
                 (if can-skip
                     (should (string-match-p
-                             "\\[ \\] +4 \\[skipped\\] /tmp/wt-stale +PR #10 merged — HEAD moved since the plan"
+                             "\\[-\\] +4 \\[skipped\\] /tmp/wt-stale +PR #10 merged — HEAD moved since the plan"
                              text))
                   (should (string-match-p
                            "\\[!] +4 \\[failed *\\] /tmp/wt-stale +PR #10 merged — HEAD moved since the plan"
