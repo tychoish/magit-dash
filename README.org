@@ -570,27 +570,27 @@ Detailed API documentation for all modules, options, and commands is available i
 
 | Symbol / Command                       | Kind     | Description                                                          |
 |----------------------------------------+----------+----------------------------------------------------------------------|
-| [[file:docs/api.org::#magit-dash-open][~magit-dash-open~]]                      | Command  | Open the primary multi-repository status dashboard buffer            |
-| [[file:docs/api.org::#magit-dash-hide-repo][~magit-dash-hide-repo~]]                 | Command  | Hide repository at point (or marked repositories) from list view     |
-| [[file:docs/api.org::#magit-dash-unhide-all][~magit-dash-unhide-all~]]                | Command  | Restore all hidden repositories to the dashboard list view           |
-| [[file:docs/api.org::#magit-dash-unhide-repo][~magit-dash-unhide-repo~]]               | Command  | Select and restore a single hidden repository via completion         |
-| [[file:docs/api.org::#magit-dash-hide-select][~magit-dash-hide-select~]]               | Command  | Interactive picker to toggle repository visibility in dashboard      |
-| [[file:docs/api.org::#magit-dash-open-repo][~magit-dash-open-repo~]]                 | Command  | Interactive fuzzy picker to jump quickly to any local git repository |
-| [[file:docs/api.org::#magit-dash-register][~magit-dash-register~]]                  | Function | Register a repository with sync rules, hooks, commands, and remotes  |
-| [[file:docs/api.org::#magit-dash-status-setup][~magit-dash-status-setup~]]              | Function | Install GitHub CI/PR section headers and dispatch key into Magit     |
-| [[file:docs/api.org::#magit-dash-sync-repo][~magit-dash-sync-repo~]]                 | Command  | Interactively execute configured sync pipeline for a repository      |
-| [[file:docs/api.org::#magit-dash-sync-all][~magit-dash-sync-all~]]                  | Command  | Run automated sync pipeline across all registered repositories       |
-| [[file:docs/api.org::#magit-dash-pr-dashboard-open][~magit-dash-pr-dashboard-open~]]      | Command  | Open dedicated tabulated dashboard for authored and review PRs       |
-| [[file:docs/api.org::#magit-dash-gh-actions-fetch][~magit-dash-gh-actions-fetch~]]          | Command  | Fetch, inspect, and fold GitHub Actions step logs and failures       |
-| [[file:docs/api.org::#magit-dash-prune-merged-branches][~magit-dash-prune-merged-branches~]]  | Command  | Interactively find and delete local branches whose PRs have merged   |
-| [[file:docs/api.org::#magit-dash-worktree-add][~magit-dash-worktree-add~]]              | Command  | Create new git worktree with automatic environment symlinking        |
-| [[file:docs/api.org::#magit-dash-bump-submodules-menu][~magit-dash-bump-submodules-menu~]]      | Command  | Transient menu to inspect and fast-forward dirty submodules          |
-| [[file:docs/api.org::#magit-dash-ci-dispatch-fix-operation][~magit-dash-ci-dispatch-fix-operation~]] | Function | Dispatch automated repair prompt for failed CI runs to agent queues  |
-| [[file:docs/api.org::#magit-dash-gh-auth-switch][~magit-dash-gh-auth-switch~]]            | Command  | Interactively switch active GitHub CLI account credentials           |
-| [[file:docs/api.org::#magit-dash-columns][~magit-dash-columns~]]                   | Option   | Control column visibility in repository dashboard table              |
-| [[file:docs/api.org::#magit-dash-status-enable][~magit-dash-status-enable~]]             | Option   | Enable real-time CI status and PR section insertion in Magit status  |
-| [[file:docs/api.org::#magit-dash-worktree-auto-symlink][~magit-dash-worktree-auto-symlink~]]     | Option   | Automatically symlink shared paths (=node_modules=, etc.) on add     |
-| [[file:docs/api.org::#magit-dash-register-sync-timer][~magit-dash-register-sync-timer~]]       | Function | Schedule periodic background repository synchronization timers       |
+| [[file:docs/api.org::#magit-dash-open][magit-dash-open]]                      | Command  | Open the primary multi-repository status dashboard buffer            |
+| [[file:docs/api.org::#magit-dash-hide-repo][magit-dash-hide-repo]]                 | Command  | Hide repository at point (or marked repositories) from list view     |
+| [[file:docs/api.org::#magit-dash-unhide-all][magit-dash-unhide-all]]                | Command  | Restore all hidden repositories to the dashboard list view           |
+| [[file:docs/api.org::#magit-dash-unhide-repo][magit-dash-unhide-repo]]               | Command  | Select and restore a single hidden repository via completion         |
+| [[file:docs/api.org::#magit-dash-hide-select][magit-dash-hide-select]]               | Command  | Interactive picker to toggle repository visibility in dashboard      |
+| [[file:docs/api.org::#magit-dash-open-repo][magit-dash-open-repo]]                 | Command  | Interactive fuzzy picker to jump quickly to any local git repository |
+| [[file:docs/api.org::#magit-dash-register][magit-dash-register]]                  | Function | Register a repository with sync rules, hooks, commands, and remotes  |
+| [[file:docs/api.org::#magit-dash-status-setup][magit-dash-status-setup]]              | Function | Install GitHub CI/PR section headers and dispatch key into Magit     |
+| [[file:docs/api.org::#magit-dash-sync-repo][magit-dash-sync-repo]]                 | Command  | Interactively execute configured sync pipeline for a repository      |
+| [[file:docs/api.org::#magit-dash-sync-all][magit-dash-sync-all]]                  | Command  | Run automated sync pipeline across all registered repositories       |
+| [[file:docs/api.org::#magit-dash-pr-dashboard-open][magit-dash-pr-dashboard-open]]      | Command  | Open dedicated tabulated dashboard for authored and review PRs       |
+| [[file:docs/api.org::#magit-dash-gh-actions-fetch][magit-dash-gh-actions-fetch]]          | Command  | Fetch, inspect, and fold GitHub Actions step logs and failures       |
+| [[file:docs/api.org::#magit-dash-prune-merged-branches][magit-dash-prune-merged-branches]]  | Command  | Interactively find and delete local branches whose PRs have merged   |
+| [[file:docs/api.org::#magit-dash-worktree-add][magit-dash-worktree-add]]              | Command  | Create new git worktree with automatic environment symlinking        |
+| [[file:docs/api.org::#magit-dash-bump-submodules-menu][magit-dash-bump-submodules-menu]]      | Command  | Transient menu to inspect and fast-forward dirty submodules          |
+| [[file:docs/api.org::#magit-dash-ci-dispatch-fix-operation][magit-dash-ci-dispatch-fix-operation]] | Function | Dispatch automated repair prompt for failed CI runs to agent queues  |
+| [[file:docs/api.org::#magit-dash-gh-auth-switch][magit-dash-gh-auth-switch]]            | Command  | Interactively switch active GitHub CLI account credentials           |
+| [[file:docs/api.org::#magit-dash-columns][magit-dash-columns]]                   | Option   | Control column visibility in repository dashboard table              |
+| [[file:docs/api.org::#magit-dash-status-enable][magit-dash-status-enable]]             | Option   | Enable real-time CI status and PR section insertion in Magit status  |
+| [[file:docs/api.org::#magit-dash-worktree-auto-symlink][magit-dash-worktree-auto-symlink]]     | Option   | Automatically symlink shared paths (=node_modules=, etc.) on add     |
+| [[file:docs/api.org::#magit-dash-register-sync-timer][magit-dash-register-sync-timer]]       | Function | Schedule periodic background repository synchronization timers       |
 
 * Related Packages
 :PROPERTIES:
