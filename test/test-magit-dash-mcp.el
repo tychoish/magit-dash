@@ -53,7 +53,10 @@ background MCP tool workers in-process."
          (expected '("manage_worktrees" "create_worktree_for_pr"
                      "clean_merged_worktrees" "prune_branches"
                      "magit_dash_pr_status" "magit_dash_pr_threads"
-                     "magit_dash_pr_ci_failures" "chain_plan" "chain_resume"
+                     "magit_dash_pr_ci_failures" "magit_dash_ci_fetch_artifacts"
+                     "magit_dash_git_context" "magit_dash_pr_review_artifacts"
+                     "magit_dash_review_context" "magit_dash_review_reply"
+                     "chain_plan" "chain_resume"
                      "stack_show" "stack_sync"
                      "branch_update" "branch_resolve" "branch_verify")))
     (dolist (name expected)
@@ -962,3 +965,85 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
               (funcall pending-done '(:status "ok" :run_id 123))
               (should (equal '(nil (:status "ok" :run_id 123)) res)))))
       (delete-directory tmp-dir t))))
+
+(ert-deftest magit-dash-mcp/git-context-worker-splits-dirty-and-clean ()
+  "Test `magit_dash_git_context' splits dirty/clean repos and writes diff artifact."
+  (let* ((tmp (make-temp-file "md-git-ctx-" t))
+         (dirty-repo (expand-file-name "dirty" tmp))
+         (clean-repo (expand-file-name "clean" tmp)))
+    (unwind-protect
+        (progn
+          (make-directory dirty-repo)
+          (make-directory clean-repo)
+          (cl-letf (((symbol-function 'magit-dash-mcp--git-output)
+                     (lambda (dir &rest args)
+                       (let ((is-dirty (string-prefix-p dirty-repo (expand-file-name dir))))
+                         (cond
+                          ((equal args '("status" "--short")) (if is-dirty " M a.el" ""))
+                          ((equal args '("diff" "HEAD")) (if is-dirty "+changed" ""))
+                          ((equal args '("rev-parse" "--abbrev-ref" "HEAD")) "main")
+                          ((equal (car args) "log") "abc123 feat: init")
+                          (t ""))))))
+            (let* ((res (magit-dash-mcp--worker-git-context
+                         (list :repo-dirs (list dirty-repo clean-repo)
+                               :root tmp
+                               :log-count 5)))
+                   (d-entry (aref (plist-get res :dirty) 0))
+                   (diff-path (expand-file-name (plist-get d-entry :diff_file) tmp)))
+              (should (equal (plist-get res :status) "ok"))
+              (should (= (plist-get res :dirty_count) 1))
+              (should (= (plist-get res :clean_count) 1))
+              (should (equal (plist-get d-entry :name) "dirty"))
+              (should (file-exists-p diff-path))
+              (should (string-match-p "+changed"
+                                      (with-temp-buffer
+                                        (insert-file-contents diff-path)
+                                        (buffer-string)))))))
+      (delete-directory tmp t))))
+
+(ert-deftest magit-dash-mcp/review-artifacts-and-reply ()
+  "Test `magit_dash_pr_review_artifacts', `magit_dash_review_context', and reply."
+  (let* ((tmp (make-temp-file "md-rev-mcp-" t))
+         (rf (expand-file-name "review.json" tmp))
+         (replied nil))
+    (unwind-protect
+        (progn
+          (with-temp-file rf
+            (insert (format "{\"root\":\"%s\",\"base\":\"main\",\"head\":\"feat\",\"comments\":[]}" tmp)))
+          (cl-letf (((symbol-function 'magit-dash-mcp--worker-canonical-repo)
+                     (lambda (_spec) (cons tmp "owner/repo")))
+                    ((symbol-function 'magit-dash-mcp--ci-gh-output)
+                     (lambda (_dir args)
+                       (if (member "api" args)
+                           "[{\"path\":\"foo.el\",\"line\":10,\"user\":{\"login\":\"rev\"},\"body\":\"fix this\"}]"
+                         "{\"number\":42,\"title\":\"Nice\",\"author\":{\"login\":\"me\"},\"headRefName\":\"feat\",\"reviews\":[],\"comments\":[]}"))))
+            (let* ((res (magit-dash-mcp--worker-pr-review-artifacts
+                         (list :repo "owner/repo" :root tmp :pr-number 42 :date "20261228")))
+                   (md-path (expand-file-name (plist-get res :comments_file) tmp)))
+              (should (equal (plist-get res :status) "ok"))
+              (should (= (plist-get res :pr_number) 42))
+              (should (file-exists-p md-path))
+              (should (string-match-p "fix this"
+                                      (with-temp-buffer
+                                        (insert-file-contents md-path)
+                                        (buffer-string))))))
+          (cl-letf (((symbol-function 'magit-dash-mcp--git-output)
+                     (lambda (_dir &rest _args) "diff --git a/x b/x")))
+            (let* ((res (magit-dash-mcp--worker-review-context
+                         (list :review-file rf :mode "draft" :root tmp)))
+                   (patch (expand-file-name (plist-get res :diff_file) tmp)))
+              (should (equal (plist-get res :status) "ok"))
+              (should (equal (plist-get res :mode) "draft"))
+              (should (file-exists-p patch))))
+          (let* ((svc (mcpkit-get-service 'magit-dash))
+                 (tools (mcpkit-service-tools svc))
+                 got)
+            (cl-letf (((symbol-function 'magit-dash-review-append-reply)
+                       (lambda (file cid author body resolve)
+                         (setq replied (list file cid author body resolve)))))
+              (funcall (mcpkit-tool-handler (gethash "magit_dash_review_reply" tools))
+                       (list :review_file rf :comment_id "c1" :body "Done" :resolve t)
+                       (lambda (e r) (setq got (list e r))))
+              (should (equal (plist-get (cadr got) :status) "ok"))
+              (should (equal replied (list rf "c1" "agent-shell" "Done" t))))))
+      (delete-directory tmp t))))

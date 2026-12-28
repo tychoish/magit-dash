@@ -50,6 +50,7 @@
 (require 'magit-dash-stack)
 (require 'magit-dash-update)
 (require 'magit-dash-collect)
+(require 'magit-dash-review)
 
 (declare-function magit-dash-repo-name "magit-dash")
 (declare-function magit-dash-repo-path "magit-dash")
@@ -992,6 +993,395 @@ Strips ref prefixes, collapses separators, and caps length at MAX-LENGTH."
              (lambda (res) (funcall done nil res))
              fail))
         (error (funcall fail (error-message-string err)))))))
+
+;;;; Tools: git context and review artifacts (tool-based ASW workflows)
+
+(defun magit-dash-mcp--git-output (dir &rest args)
+  "Run git ARGS in DIR and return trimmed stdout."
+  (let ((default-directory (file-name-as-directory (expand-file-name dir))))
+    (string-trim
+     (with-output-to-string
+       (with-current-buffer standard-output
+         (apply #'call-process "git" nil t nil args))))))
+
+(defun magit-dash-mcp--git-dirty-p (status diff)
+  "Return non-nil when git STATUS or DIFF reports uncommitted changes."
+  (or (and (stringp status) (not (string-empty-p (string-trim status))))
+      (and (stringp diff) (not (string-empty-p (string-trim diff))))))
+
+(defun magit-dash-mcp--sanitize-artifact-name (name)
+  "Return a filesystem-safe slug for artifact NAME."
+  (let ((slug (replace-regexp-in-string "[^A-Za-z0-9._-]+" "-" (or name ""))))
+    (if (string-empty-p slug) "repo" slug)))
+
+(defun magit-dash-mcp--worker-git-context (spec)
+  "Worker gathering status, branch, recent log, and diff links for SPEC.
+Splits repositories into `:dirty' and `:clean' vectors."
+  (let* ((repo-dirs (or (plist-get spec :repo-dirs)
+                        (when-let* ((d (plist-get spec :root))) (list d))))
+         (log-count (max 1 (min 50 (or (plist-get spec :log-count) 5))))
+         (artifact-root (file-name-as-directory
+                         (expand-file-name (or (plist-get spec :root)
+                                               (car repo-dirs)
+                                               default-directory))))
+         (dirty nil)
+         (clean nil))
+    (dolist (raw-dir repo-dirs)
+      (let* ((dir (file-name-as-directory (expand-file-name raw-dir)))
+             (name (file-name-nondirectory (directory-file-name dir)))
+             (status (magit-dash-mcp--git-output dir "status" "--short"))
+             (diff (magit-dash-mcp--git-output dir "diff" "HEAD"))
+             (branch (or (ignore-errors
+                           (let ((b (magit-dash-mcp--git-output
+                                     dir "rev-parse" "--abbrev-ref" "HEAD")))
+                             (unless (string-empty-p b) b)))
+                         "unknown")))
+        (if (magit-dash-mcp--git-dirty-p status diff)
+            (let* ((log (magit-dash-mcp--git-output
+                         dir "log" "--oneline" "-n" (number-to-string log-count)))
+                   (diff-file nil))
+              (when (and (stringp diff) (not (string-empty-p diff)))
+                (let* ((slug (magit-dash-mcp--sanitize-artifact-name name))
+                       (out (expand-file-name
+                             (format ".agent/git-context/%s-diff.patch" slug)
+                             artifact-root)))
+                  (magit-dash-mcp--ci-write-file out (concat diff "\n"))
+                  (setq diff-file (file-relative-name out artifact-root))))
+              (push (list :name name
+                          :root dir
+                          :branch branch
+                          :status status
+                          :log log
+                          :diff_file (or diff-file :null))
+                    dirty))
+          (push (list :name name :root dir :branch branch) clean))))
+    (setq dirty (nreverse dirty)
+          clean (nreverse clean))
+    (list :status (if dirty "ok" "all-clean")
+          :dirty_count (length dirty)
+          :clean_count (length clean)
+          :dirty (vconcat dirty)
+          :clean (vconcat clean))))
+
+(mcpkit-register-tool "magit_dash_git_context" 'magit-dash
+  :description "Asynchronously inspect git status, branch, recent log, and dirty/clean split across one or more repositories off the main thread. Writes non-empty diffs to `.agent/git-context/<name>-diff.patch' and returns relative `diff_file' links."
+  :async t
+  :input-schema
+  '(:type "object"
+    :properties (:repo (:type "string"
+                        :description "Single repository path or registered name.")
+                :repos (:type "array"
+                        :items (:type "string")
+                        :description "Optional list of repository paths or registered names.")
+                :log_count (:type "integer"
+                            :description "Number of recent commits per dirty repo (default 5, max 50).")
+                :root (:type "string"
+                       :description "Optional root directory where .agent/git-context/ is written.")))
+  (let* ((fail (lambda (msg) (funcall done nil (list :error msg))))
+         (raw-list (let ((rs (plist-get args :repos))
+                         (r (plist-get args :repo)))
+                     (cond
+                      ((and rs (or (listp rs) (vectorp rs)))
+                       (seq-into rs 'list))
+                      ((and (stringp r) (not (string-empty-p (string-trim r))))
+                       (list r))
+                      (t (list default-directory))))))
+    (condition-case err
+        (let* ((dirs (seq-map (lambda (entry)
+                                (or (ignore-errors
+                                      (magit-dash-mcp--resolve-repo-dir-local entry))
+                                    (expand-file-name entry)))
+                              raw-list))
+               (spec (list :repo-dirs dirs
+                           :log-count (plist-get args :log_count)
+                           :root (plist-get args :root))))
+          (magit-dash-collect-run-background
+           #'magit-dash-mcp--worker-git-context
+           (list spec)
+           'magit-dash-mcp
+           (lambda (res) (funcall done nil res))
+           fail))
+      (error (funcall fail (error-message-string err))))))
+
+(defun magit-dash-mcp--worker-pr-review-artifacts (spec)
+  "Worker fetching PR review comments into `.agent/pr-comments/' for SPEC."
+  (pcase-let* ((`(,repo-dir . ,slug) (magit-dash-mcp--worker-canonical-repo spec))
+               (root (file-name-as-directory
+                      (expand-file-name (or (plist-get spec :root) repo-dir))))
+               (pr-str (format "%s" (plist-get spec :pr-number)))
+               (repo-args (when (and (stringp slug) (not (string-empty-p slug)))
+                            (list "--repo" slug)))
+               (view-raw (magit-dash-mcp--ci-gh-output
+                          root (append (list "pr" "view" pr-str "--json"
+                                             "number,title,author,url,reviews,comments,headRefName")
+                                       repo-args)))
+               (api-raw (when slug
+                          (magit-dash-mcp--ci-gh-output
+                           root (list "api"
+                                      (format "repos/%s/pulls/%s/comments" slug pr-str)
+                                      "--paginate"))))
+               (view-obj (ignore-errors
+                           (json-parse-string view-raw
+                                              :object-type 'hash-table
+                                              :array-type 'array)))
+               (api-arr (ignore-errors
+                          (when (and api-raw (not (string-empty-p api-raw)))
+                            (json-parse-string api-raw
+                                               :object-type 'hash-table
+                                               :array-type 'array))))
+               (branch (or (plist-get spec :branch)
+                           (and (hash-table-p view-obj) (map-elt view-obj "headRefName"))
+                           "unknown"))
+               (base-dir (expand-file-name ".agent/pr-comments" root))
+               (pr-dir (magit-dash-mcp--ci-unique-dir
+                        base-dir (format "pr-%s" pr-str) branch (plist-get spec :date)))
+               (md-file (expand-file-name (format "pr-%s-comments.md" pr-str) pr-dir))
+               (json-file (expand-file-name (format "pr-%s-comments.json" pr-str) pr-dir))
+               (plan-file (expand-file-name "review-plan.md" pr-dir))
+               (title (if (hash-table-p view-obj) (or (map-elt view-obj "title") "") ""))
+               (author-obj (and (hash-table-p view-obj) (map-elt view-obj "author")))
+               (author (if (hash-table-p author-obj) (or (map-elt author-obj "login") "") ""))
+               (reviews (if (hash-table-p view-obj) (or (map-elt view-obj "reviews") []) []))
+               (comments (if (hash-table-p view-obj) (or (map-elt view-obj "comments") []) []))
+               (inline (or api-arr []))
+               (summary (format "PR #%s: %s (by @%s) -- %d review(s), %d comment(s), %d inline comment(s)"
+                                pr-str title author
+                                (length reviews) (length comments) (length inline)))
+               (table (make-hash-table :test #'equal))
+               (md-lines (list (format "# PR #%s Review Comments\n" pr-str)
+                               (format "- **Summary**: %s" summary)
+                               (format "- **Branch**: %s\n" branch))))
+    (setf (map-elt table "pr") (string-to-number pr-str))
+    (when slug (setf (map-elt table "repo") slug))
+    (setf (map-elt table "title") title)
+    (setf (map-elt table "reviews") reviews)
+    (setf (map-elt table "comments") comments)
+    (setf (map-elt table "inline_comments") inline)
+    (seq-do (lambda (c)
+              (let ((c-author (and (hash-table-p c) (map-elt c "user")))
+                    (path (and (hash-table-p c) (map-elt c "path")))
+                    (line (and (hash-table-p c) (map-elt c "line")))
+                    (body (and (hash-table-p c) (or (map-elt c "body") ""))))
+                (push (format "## Inline `%s%s` (@%s)\n\n%s\n"
+                              (or path "(file)")
+                              (if line (format ":%s" line) "")
+                              (if (hash-table-p c-author) (or (map-elt c-author "login") "") "")
+                              body)
+                      md-lines)))
+            (append inline nil))
+    (seq-do (lambda (c)
+              (let ((c-author (and (hash-table-p c) (map-elt c "author")))
+                    (body (and (hash-table-p c) (or (map-elt c "body") ""))))
+                (push (format "## Comment (@%s)\n\n%s\n"
+                              (if (hash-table-p c-author) (or (map-elt c-author "login") "") "")
+                              body)
+                      md-lines)))
+            (append comments nil))
+    (magit-dash-mcp--ci-write-file md-file (string-join (nreverse md-lines) "\n"))
+    (magit-dash-mcp--ci-write-file json-file (or (ignore-errors (json-serialize table)) "{}"))
+    (list :status "ok"
+          :repo (or slug "")
+          :pr_number (string-to-number pr-str)
+          :branch branch
+          :summary summary
+          :pr_dir (file-relative-name pr-dir root)
+          :comments_file (file-relative-name md-file root)
+          :json_file (file-relative-name json-file root)
+          :plan_file (file-relative-name plan-file root)
+          :untrusted t)))
+
+(mcpkit-register-tool "magit_dash_pr_review_artifacts" 'magit-dash
+  :description "Asynchronously fetch GitHub PR review comments and inline threads into `.agent/pr-comments/' off the main thread and return relative Markdown, JSON, and review plan paths."
+  :async t
+  :input-schema
+  '(:type "object"
+    :properties (:repo (:type "string"
+                        :description "Repository path, owner/repo slug, or registered repo name.")
+                :pr_number (:type "integer"
+                            :description "Pull request number.")
+                :branch (:type "string"
+                         :description "Optional branch name override.")
+                :root (:type "string"
+                       :description "Optional checkout root directory where .agent/pr-comments/ is written."))
+    :required ["repo" "pr_number"])
+  (let ((repo (plist-get args :repo))
+        (pr-num (plist-get args :pr_number))
+        (fail (lambda (msg) (funcall done nil (list :error msg)))))
+    (cond
+     ((not (and (stringp repo) (not (string-empty-p (string-trim repo)))))
+      (funcall fail "Repository argument `repo' is required"))
+     ((null pr-num)
+      (funcall fail "Argument `pr_number' is required"))
+     (t
+      (condition-case err
+          (let* ((repo-dir (ignore-errors (magit-dash-mcp--resolve-repo-dir-local repo)))
+                 (spec (list :repo repo
+                             :repo-dir repo-dir
+                             :slug (magit-dash-mcp--resolve-repo-slug-local repo repo-dir)
+                             :pr-number pr-num
+                             :branch (plist-get args :branch)
+                             :root (plist-get args :root))))
+            (magit-dash-collect-run-background
+             #'magit-dash-mcp--worker-pr-review-artifacts
+             (list spec)
+             'magit-dash-mcp
+             (lambda (res) (funcall done nil res))
+             fail))
+        (error (funcall fail (error-message-string err))))))))
+
+(defun magit-dash-mcp--format-review-findings-md (review-file findings)
+  "Render diff-review FINDINGS from REVIEW-FILE as Markdown."
+  (let* ((first-f (car findings))
+         (worktree (or (plist-get first-f :worktree) default-directory))
+         (base (or (plist-get first-f :base) "HEAD"))
+         (head (or (plist-get first-f :head) "(working tree)"))
+         (idx 0))
+    (concat
+     (format "# Diff Review Findings\n\n- **Review File**: `%s`\n- **Worktree**: `%s`\n- **Range**: `%s` -> `%s`\n- **Findings**: %d\n\n"
+             review-file worktree base head (length findings))
+     (mapconcat
+      (lambda (f)
+        (setq idx (1+ idx))
+        (let* ((id (or (plist-get f :id) "unknown"))
+               (path (or (plist-get f :path) "(review-wide)"))
+               (line (plist-get f :line))
+               (end-line (plist-get f :end-line))
+               (loc (cond
+                     ((and line end-line (/= line end-line))
+                      (format "%s:%d-%d" path line end-line))
+                     (line (format "%s:%d" path line))
+                     (t path)))
+               (author (or (plist-get f :author) "reviewer"))
+               (body (or (plist-get f :body) ""))
+               (hunk (or (plist-get f :hunk) "")))
+          (concat
+           (format "## %d. `%s` (id: `%s`, by @%s)\n\n%s\n" idx loc id author body)
+           (if (not (string-empty-p hunk))
+               (format "\n### Diff Context\n\n```diff\n%s\n```\n" hunk)
+             ""))))
+      findings
+      "\n"))))
+
+(defun magit-dash-mcp--worker-review-context (spec)
+  "Worker writing diff-review findings or draft diff patch artifact for SPEC."
+  (let* ((review-file (expand-file-name (plist-get spec :review-file)))
+         (mode (or (plist-get spec :mode) "findings"))
+         (unresolved-only (if (plist-member spec :unresolved-only)
+                              (plist-get spec :unresolved-only)
+                            t))
+         (data (with-temp-buffer
+                 (insert-file-contents review-file)
+                 (json-parse-string (buffer-string)
+                                    :object-type 'hash-table
+                                    :array-type 'array
+                                    :null-object nil
+                                    :false-object :false)))
+         (root (map-elt data "root"))
+         (base (or (map-elt data "base") "HEAD"))
+         (head (map-elt data "head"))
+         (md (map-elt data "magit_dash"))
+         (worktree (file-name-as-directory
+                    (expand-file-name
+                     (or (plist-get spec :root)
+                         (and (hash-table-p md) (map-elt md "worktree"))
+                         root
+                         default-directory))))
+         (slug (magit-dash-mcp--sanitize-artifact-name
+                (file-name-sans-extension (file-name-nondirectory review-file))))
+         (artifact-dir (expand-file-name (format ".agent/diff-review/%s" slug) worktree)))
+    (if (equal mode "draft")
+        (let* ((diff-file (expand-file-name "review-diff.patch" artifact-dir))
+               (diff-text (if (file-directory-p worktree)
+                              (if (and head (not (string-empty-p head)))
+                                  (magit-dash-mcp--git-output
+                                   worktree "diff" "-U5" (format "%s...%s" base head))
+                                (magit-dash-mcp--git-output worktree "diff" "-U5" base))
+                            "")))
+          (magit-dash-mcp--ci-write-file diff-file diff-text)
+          (list :status "ok"
+                :mode "draft"
+                :review_file review-file
+                :worktree worktree
+                :base base
+                :head (or head "WORKTREE")
+                :diff_file (file-relative-name diff-file worktree)))
+      (let* ((findings (magit-dash-review-extract-findings review-file unresolved-only))
+             (findings-file (expand-file-name "findings.md" artifact-dir))
+             (md-text (magit-dash-mcp--format-review-findings-md review-file findings)))
+        (magit-dash-mcp--ci-write-file findings-file md-text)
+        (list :status (if findings "ok" "no-findings")
+              :mode "findings"
+              :review_file review-file
+              :worktree worktree
+              :base base
+              :head (or head "WORKTREE")
+              :findings_count (length findings)
+              :findings_file (file-relative-name findings-file worktree))))))
+
+(mcpkit-register-tool "magit_dash_review_context" 'magit-dash
+  :description "Asynchronously extract diff-review findings (`mode: \"findings\"') or a unified diff patch (`mode: \"draft\"') into `.agent/diff-review/<slug>/' off the main thread and return relative artifact paths."
+  :async t
+  :input-schema
+  '(:type "object"
+    :properties (:review_file (:type "string"
+                               :description "Path to the diff-review JSON file.")
+                :mode (:type "string"
+                       :enum ["findings" "draft"]
+                       :description "Artifact mode: findings (default) or draft diff patch.")
+                :unresolved_only (:type "boolean"
+                                  :description "Include only unresolved non-draft findings (default true).")
+                :root (:type "string"
+                       :description "Optional worktree root directory override."))
+    :required ["review_file"])
+  (let ((review-file (plist-get args :review_file))
+        (fail (lambda (msg) (funcall done nil (list :error msg)))))
+    (if (not (and (stringp review-file) (not (string-empty-p (string-trim review-file)))))
+        (funcall fail "Argument `review_file' is required")
+      (let ((spec (list :review-file review-file
+                        :mode (or (plist-get args :mode) "findings")
+                        :unresolved-only (if (plist-member args :unresolved_only)
+                                             (not (memq (plist-get args :unresolved_only)
+                                                        '(nil :false :json-false)))
+                                           t)
+                        :root (plist-get args :root))))
+        (magit-dash-collect-run-background
+         #'magit-dash-mcp--worker-review-context
+         (list spec)
+         'magit-dash-mcp
+         (lambda (res) (funcall done nil res))
+         fail)))))
+
+(mcpkit-register-tool "magit_dash_review_reply" 'magit-dash
+  :description "Append a reply to a comment in a diff-review JSON store (and refresh any clean visiting buffer) without shelling out to emacsclient --eval."
+  :async t
+  :input-schema
+  '(:type "object"
+    :properties (:review_file (:type "string"
+                               :description "Path to the diff-review JSON file.")
+                :comment_id (:type "string"
+                             :description "Target comment ID inside the review JSON.")
+                :body (:type "string"
+                       :description "Concise reply text summarizing the fix or answer.")
+                :author (:type "string"
+                         :description "Reply author label (default \"agent-shell\").")
+                :resolve (:type "boolean"
+                          :description "Whether to mark the comment resolved."))
+    :required ["review_file" "comment_id" "body"])
+  (let ((review-file (plist-get args :review_file))
+        (comment-id (plist-get args :comment_id))
+        (body (plist-get args :body))
+        (author (or (plist-get args :author) "agent-shell"))
+        (resolve (when (plist-member args :resolve)
+                   (not (memq (plist-get args :resolve) '(nil :false :json-false))))))
+    (condition-case err
+        (progn
+          (magit-dash-review-append-reply review-file comment-id author body resolve)
+          (funcall done nil
+                   (list :status "ok"
+                         :review_file (expand-file-name review-file)
+                         :comment_id comment-id
+                         :author author)))
+      (error (funcall done nil (list :error (error-message-string err)))))))
 
 ;;;; Tools 6-7: chain_plan, chain_resume
 
