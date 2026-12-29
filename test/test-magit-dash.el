@@ -2861,14 +2861,82 @@ in magit-dash-repo-list, preventing duplicate rows."
     (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () nil))
               ((symbol-function 'derived-mode-p) (lambda (&rest _) t)))
       (should (null (magit-dash--repo-at-point-p)))
+      (should (null (magit-dash--repo-has-ci-p)))
+      (should (null (magit-dash--repo-has-ci-status-p)))
       (should (null (magit-dash--dirty-or-unknown-p)))
       (should (null (magit-dash--has-auto-commit-p)))
+      (should (null (magit-dash--has-auto-sync-p)))
       (should (null (magit-dash--has-commands-p)))
+      (should (null (magit-dash--repo-has-upstream-p)))
       (should (null (magit-dash--repo-has-upstream-repo-p)))
       (should (null (magit-dash--repo-at-point-behind-p)))
+      (should (null (magit-dash--repo-at-point-ahead-p)))
+      (should (null (magit-dash--agent-shell-project-buffers-p)))
       (should (null (magit-dash--at-worktree-p)))
       (should (null (magit-dash--can-add-worktree-p)))
-      (should (null (magit-dash--can-refresh-repo-p))))))
+      (should (null (magit-dash--can-refresh-repo-p)))
+      (should (null (magit-dash--can-hide-p))))))
+
+(defun test-magit-dash--all-loaded-prefixes ()
+  "Return sorted list of loaded `magit-dash-*' transient prefix symbols.
+Skips `magit-dash-diffrx-*' only when library `diff-review' is absent."
+  (let ((prefixes nil)
+        (has-diff-review (or (featurep 'diff-review)
+                             (locate-library "diff-review"))))
+    (mapatoms (lambda (sym)
+                (let ((name (symbol-name sym)))
+                  (when (and (string-prefix-p "magit-dash-" name)
+                             (get sym 'transient--layout)
+                             (or has-diff-review
+                                 (not (string-prefix-p "magit-dash-diffrx-" name))))
+                    (push sym prefixes)))))
+    (sort prefixes (lambda (a b)
+                     (string< (symbol-name a) (symbol-name b))))))
+
+(ert-deftest magit-dash/group-menu-no-key-prefix-conflicts ()
+  "No key in `magit-dash-group-menu' is a string prefix of another key."
+  (let ((keys (test-magit-dash--transient-keys 'magit-dash-group-menu)))
+    (should (> (length keys) 0))
+    (seq-do
+     (lambda (k)
+       (let ((conflict (seq-find (lambda (other)
+                                   (and (not (equal k other))
+                                        (string-prefix-p k other)))
+                                 keys)))
+         (should-not conflict)))
+     keys)))
+
+(ert-deftest magit-dash/menu-initializes-without-repo-at-point ()
+  "Every loaded `magit-dash-*' transient initializes and renders with no repo at point."
+  (let ((magit-dash-repo-list nil)
+        (magit-dash--marked-paths nil)
+        (magit-dash--hidden-paths nil)
+        (magit-dash-gh--cache (make-hash-table :test #'equal))
+        (prefixes (test-magit-dash--all-loaded-prefixes))
+        (modes '(magit-dash-mode magit-dash-pr-dashboard-mode fundamental-mode))
+        (failures nil))
+    (should (memq 'magit-dash-menu prefixes))
+    (seq-do (lambda (prefix)
+              (seq-do (lambda (mode)
+                        (with-temp-buffer
+                          (funcall mode)
+                          (let ((transient--prefix nil)
+                                (transient--layout nil)
+                                (transient--suffixes nil)
+                                (transient--transient-map nil)
+                                (transient--predicate-map nil)
+                                (transient--redisplay-map nil))
+                            (condition-case err
+                                (progn
+                                  (transient--init-objects prefix nil nil)
+                                  (transient--init-keymaps)
+                                  (with-temp-buffer
+                                    (transient--insert-menu t)))
+                              (error
+                               (push (list prefix mode err) failures))))))
+                      modes))
+            prefixes)
+    (should (null failures))))
 
 (ert-deftest magit-dash/menu-no-key-prefix-conflicts ()
   "No key in the dashboard transient menu is a string prefix of another key.

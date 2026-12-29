@@ -5474,7 +5474,7 @@ When BACKGROUND is non-nil, runs each command in background."
   [:description magit-dash--group-menu-title
    ["View & Filter"
     ("v"  "Open group view buffer" magit-dash-group-open-view)
-    ("f"  "Filter dashboard by tag" magit-dash-filter-by-tag)
+    ("nt" "Filter dashboard by tag" magit-dash-filter-by-tag)
     ("m"  "Mark all in group"      magit-dash-mark-by-tag)]
    ["Dispatch Tasks"
     ("x"  "Run command across group" magit-dash-group-run-command)
@@ -5656,12 +5656,12 @@ Prompts for agent config and session choice before creating the shell."
 
 (defun magit-dash--repo-has-ci-p ()
   "Return non-nil when the repository at point has :include-ci set."
-  (when-let* ((repo (magit-dash--repo-at-point)))
+  (when-let* ((repo (ignore-errors (magit-dash--repo-at-point))))
     (magit-dash-repo-include-ci repo)))
 
 (defun magit-dash--repo-has-ci-status-p ()
   "Return non-nil when the repository at point has cached CI status."
-  (when-let* ((repo (magit-dash--repo-at-point))
+  (when-let* ((repo (ignore-errors (magit-dash--repo-at-point)))
               (ci (magit-dash-gh--cache-get (magit-dash-repo-path repo) :ci-status)))
     (and (not (plist-get ci :none)))))
 
