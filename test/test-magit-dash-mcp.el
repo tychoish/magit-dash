@@ -1115,3 +1115,87 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
               (should (string-match-p "severity: high" md))
               (should (string-match-p "kept" md)))))
       (delete-directory tmp t))))
+
+(ert-deftest magit-dash-mcp/review-security-resolve-and-root-draft ()
+  "Reject symlinked review_file, bad patch_path, invalid kind; honor :resolve :false and root drafts."
+  (let* ((tmp (make-temp-file "md-mcp-sec-" t))
+         (repo (magit-dash-test--make-repo))
+         (patches-dir (expand-file-name "patches" tmp))
+         (outside-dir (expand-file-name "outside" tmp))
+         (outside-json (expand-file-name "evil.json" outside-dir))
+         (symlink-json (expand-file-name "link.json" patches-dir))
+         (outside-patch (expand-file-name "evil.patch" outside-dir))
+         (symlink-patch (expand-file-name "link.patch" patches-dir))
+         (rf (expand-file-name "ok.json" patches-dir))
+         (svc (mcpkit-get-service 'magit-dash))
+         (tools (mcpkit-service-tools svc))
+         (add-h (mcpkit-tool-handler (gethash "magit_dash_review_add_comment" tools)))
+         (reply-h (mcpkit-tool-handler (gethash "magit_dash_review_reply" tools)))
+         (root-sha (magit-dash-test--git repo "rev-parse" "HEAD"))
+         (empty-tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+         got)
+    (unwind-protect
+        (progn
+          (make-directory patches-dir t)
+          (make-directory outside-dir t)
+          (with-temp-file outside-json (insert "{}\n"))
+          (with-temp-file outside-patch (insert "secret\n"))
+          (make-symbolic-link outside-json symlink-json)
+          (make-symbolic-link outside-patch symlink-patch)
+          (with-temp-file rf
+            (insert "{\"format\":\"diff-review/1\",\"base\":\"patch\",\"viewed\":{},\"comments\":[]}\n"))
+          ;; Symlinked review_file rejected.
+          (let ((magit-dash-review-directory nil))
+            (funcall add-h (list :review_file symlink-json :body "x")
+                     (lambda (e r) (setq got (list e r))))
+            (should (plist-get (cadr got) :error)))
+          ;; Invalid kind rejected.
+          (funcall add-h (list :review_file rf :body "x" :kind "bogus")
+                   (lambda (e r) (setq got (list e r))))
+          (should (plist-get (cadr got) :error))
+          ;; Add valid comment, then reply with :resolve :false while auto-resolve is t.
+          (funcall add-h (list :review_file rf :body "Check this")
+                   (lambda (e r) (setq got (list e r))))
+          (let ((cid (plist-get (cadr got) :comment_id))
+                (magit-dash-review-agent-auto-resolve t))
+            (funcall reply-h (list :review_file rf :comment_id cid
+                                   :body "Not resolved yet" :resolve :false)
+                     (lambda (e r) (setq got (list e r))))
+            (should (equal (plist-get (cadr got) :status) "ok"))
+            (let* ((data (magit-dash-review-json-read-file rf))
+                   (c (aref (map-elt data "comments") 0)))
+              (should (= (length (map-elt c "replies")) 1))
+              (should-not (map-contains-key c "resolved"))))
+          ;; Unique IDs across consecutive add_comment calls.
+          (let ((ids nil))
+            (dotimes (_ 3)
+              (funcall add-h (list :review_file rf :body "same")
+                       (lambda (e r) (setq got (list e r))))
+              (push (plist-get (cadr got) :comment_id) ids))
+            (should (= (length (seq-uniq ids)) 3)))
+          ;; Symlinked, TRAMP, and outside-root patch_path rejected in review_context draft mode.
+          (dolist (bad-patch (list symlink-patch outside-patch "/ssh:host:/tmp/a.patch"))
+            (with-temp-file rf
+              (insert (format "{\"format\":\"diff-review/1\",\"base\":\"patch\",\"viewed\":{},\"diff_source\":{\"kind\":\"patch-file\",\"patch_path\":%S},\"comments\":[]}\n"
+                              bad-patch)))
+            (let ((magit-dash-review-directory nil))
+              (should-error
+               (magit-dash-mcp--worker-review-context
+                (list :review-file rf :mode "draft")))))
+          ;; Root-commit draft extraction uses two-arg git diff against empty tree.
+          (let ((root-rf (expand-file-name "review/root.json" repo)))
+            (make-directory (file-name-directory root-rf) t)
+            (with-temp-file root-rf
+              (insert (format "{\"format\":\"diff-review/1\",\"root\":%S,\"base\":%S,\"head\":%S,\"viewed\":{},\"comments\":[]}\n"
+                              repo empty-tree root-sha)))
+            (let* ((res (magit-dash-mcp--worker-review-context
+                         (list :review-file root-rf :mode "draft" :root repo)))
+                   (diff-file (expand-file-name (plist-get res :diff_file) repo)))
+              (should (equal (plist-get res :status) "ok"))
+              (should (file-exists-p diff-file))
+              (should (string-match-p "a\\.txt"
+                                      (with-temp-buffer
+                                        (insert-file-contents diff-file)
+                                        (buffer-string)))))))
+      (delete-directory tmp t)
+      (delete-directory repo t))))

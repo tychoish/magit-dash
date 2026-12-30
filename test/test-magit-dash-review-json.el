@@ -1591,3 +1591,80 @@
                "{\"format\":\"diff-review/1\",\"comments\":[]}")))
     (should-not (map-elt data "magit_dash"))))
 
+(ert-deftest magit-dash-review-json/update-cas-retry-and-exhaustion ()
+  "magit-dash-review-json-update retries on CAS conflict and signals on exhaustion."
+  (let* ((tmp (make-temp-file "md-rj-cas-" t))
+         (file (expand-file-name "review/cas.json" tmp))
+         (orig-write (symbol-function 'magit-dash-review-json-write-file))
+         (calls 0))
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory file) t)
+          (let ((init (make-hash-table :test #'equal)))
+            (setf (map-elt init "format") "diff-review/1"
+                  (map-elt init "count") 0
+                  (map-elt init "comments") [])
+            (magit-dash-review-json-write-file file init))
+          ;; Retry succeeds on second attempt.
+          (cl-letf (((symbol-function 'magit-dash-review-json-write-file)
+                     (lambda (f data &optional stamp)
+                       (setq calls (1+ calls))
+                       (if (= calls 1)
+                           (signal 'magit-dash-review-json-conflict (list f stamp stamp))
+                         (funcall orig-write f data stamp)))))
+            (let ((res (magit-dash-review-json-update
+                        file
+                        (lambda (d)
+                          (setf (map-elt d "count") (1+ (or (map-elt d "count") 0)))
+                          d))))
+              (should (= calls 2))
+              (should (= (map-elt res "count") 1))))
+          ;; Exhaustion signals magit-dash-review-json-conflict.
+          (setq calls 0)
+          (cl-letf (((symbol-function 'magit-dash-review-json-write-file)
+                     (lambda (f _data &optional stamp)
+                       (setq calls (1+ calls))
+                       (signal 'magit-dash-review-json-conflict (list f stamp stamp)))))
+            (should-error
+             (magit-dash-review-json-update file (lambda (d) d) 3)
+             :type 'magit-dash-review-json-conflict)
+            (should (= calls 3))))
+      (delete-directory tmp t))))
+
+(ert-deftest magit-dash-review-json/validate-paths-reject-symlinks-tramp-and-outside ()
+  "Truename path validators reject symlinks, TRAMP, traversal, and outside paths."
+  (let* ((tmp (make-temp-file "md-rj-path-" t))
+         (review-dir (expand-file-name "review" tmp))
+         (outside-dir (expand-file-name "outside" tmp))
+         (outside-json (expand-file-name "secret.json" outside-dir))
+         (symlink-json (expand-file-name "link.json" review-dir))
+         (outside-patch (expand-file-name "secret.patch" outside-dir))
+         (symlink-patch (expand-file-name "link.patch" review-dir))
+         (local-patch (expand-file-name "ok.patch" review-dir)))
+    (unwind-protect
+        (progn
+          (make-directory review-dir t)
+          (make-directory outside-dir t)
+          (with-temp-file outside-json (insert "{}\n"))
+          (with-temp-file outside-patch (insert "secret\n"))
+          (with-temp-file local-patch (insert "ok\n"))
+          (make-symbolic-link outside-json symlink-json)
+          (make-symbolic-link outside-patch symlink-patch)
+          (let ((magit-dash-review-directory nil))
+            (should-error (magit-dash-review-json-validate-review-file symlink-json t))
+            (should-error (magit-dash-review-json-validate-review-file
+                           "/ssh:host:/repo/review/x.json"))
+            (should-error (magit-dash-review-json-validate-patch-file
+                           symlink-patch (list review-dir) t))
+            (should-error (magit-dash-review-json-validate-patch-file
+                           outside-patch (list review-dir) t))
+            (should-error (magit-dash-review-json-validate-patch-file
+                           "/ssh:host:/tmp/a.patch" (list review-dir)))
+            (should-error (magit-dash-review-json-validate-patch-file
+                           (expand-file-name "../outside/secret.patch" review-dir)
+                           (list review-dir)))
+            (should (equal (file-truename local-patch)
+                           (magit-dash-review-json-validate-patch-file
+                            local-patch (list review-dir) t)))))
+      (delete-directory tmp t))))
+

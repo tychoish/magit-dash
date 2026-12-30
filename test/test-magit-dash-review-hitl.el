@@ -299,5 +299,46 @@
                      (hitl-plan-step-op (car (hitl-plan-steps plan)))) 'decide))
         (should (plist-get (hitl-plan-step-meta step) :verdict-decision))))))
 
+(ert-deftest magit-dash-review-hitl/sanitize-rejects-symlink-and-stage-forwards-redline ()
+  "Sanitizer rejects symlinked review files; stage-hitl forwards redline metadata."
+  (magit-dash-review-hitl-test/with-temp-dir
+    (let* ((review-dir (expand-file-name "review" default-directory))
+           (outside-dir (expand-file-name "outside" default-directory))
+           (outside-json (expand-file-name "target.json" outside-dir))
+           (symlink-json (expand-file-name "link.json" review-dir))
+           (review-file (expand-file-name "pr-redline.json" review-dir))
+           (data (make-hash-table :test #'equal))
+           (c1 (make-hash-table :test #'equal)))
+      (make-directory review-dir t)
+      (make-directory outside-dir t)
+      (with-temp-file outside-json (insert "{}\n"))
+      (make-symbolic-link outside-json symlink-json)
+      (let ((magit-dash-review-directory nil))
+        (should-error
+         (magit-dash-review-hitl-sanitize-target
+          (list :review-file symlink-json :path "foo.el"))))
+      (setf (map-elt c1 "id") "r01"
+            (map-elt c1 "path") "foo.el"
+            (map-elt c1 "lines") [5 6]
+            (map-elt c1 "diff_side") "LEFT"
+            (map-elt c1 "kind") "redline"
+            (map-elt c1 "suggestion") "keep-this"
+            (map-elt c1 "severity") "high"
+            (map-elt c1 "author") "alice"
+            (map-elt c1 "body") "Do not remove fallback"
+            (map-elt c1 "replies") []
+            (map-elt data "format") "diff-review/1"
+            (map-elt data "root") default-directory
+            (map-elt data "base") "main"
+            (map-elt data "viewed") (make-hash-table :test #'equal)
+            (map-elt data "comments") (vector c1))
+      (magit-dash-review--write-json-file review-file data)
+      (let* ((plan (magit-dash-review-stage-hitl review-file 'send-to-agent))
+             (target (hitl-plan-step-target (car (hitl-plan-steps plan)))))
+        (should (equal (plist-get target :diff-side) "LEFT"))
+        (should (equal (plist-get target :kind) "redline"))
+        (should (equal (plist-get target :suggestion) "keep-this"))
+        (should (equal (plist-get target :severity) "high"))))))
+
 (provide 'test-magit-dash-review-hitl)
 ;;; test-magit-dash-review-hitl.el ends here

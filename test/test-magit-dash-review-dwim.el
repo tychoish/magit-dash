@@ -210,5 +210,33 @@
       (delete-directory root t)
       (delete-directory storage t))))
 
+(ert-deftest magit-dash-review-dwim-log-rejects-non-contiguous-and-dedups-branch ()
+  (let* ((root (magit-dash-test--make-repo))
+         (default-directory root)
+         (first (magit-dash-test--git root "rev-parse" "HEAD"))
+         (second (magit-dash-test--commit root "second.txt"))
+         (third (magit-dash-test--commit root "third.txt")))
+    (unwind-protect
+        (with-temp-buffer
+          (magit-log-mode)
+          (setq default-directory root)
+          ;; Selecting first and third while skipping second must signal user-error.
+          (cl-letf (((symbol-function 'magit-region-values)
+                     (lambda (&rest _) (list third first))))
+            (should-error (magit-dash-diffrx--resolve-log-region) :type 'user-error))
+          ;; Branch header + commit header pointing to same SHA collapses to nil (single commit).
+          (magit-dash-test--git root "branch" "topic" second)
+          (cl-letf (((symbol-function 'magit-region-values)
+                     (lambda (&rest _) (list "topic" second))))
+            (should-not (magit-dash-diffrx--resolve-log-region)))
+          ;; Contiguous two-commit region still resolves.
+          (cl-letf (((symbol-function 'magit-region-values)
+                     (lambda (&rest _) (list third second))))
+            (let ((batch (magit-dash-diffrx--resolve-log-region)))
+              (should (equal first (plist-get batch :base)))
+              (should (equal third (plist-get batch :head)))
+              (should (equal (vector second third) (plist-get batch :commits))))))
+      (delete-directory root t))))
+
 (provide 'test-magit-dash-review-dwim)
 ;;; test-magit-dash-review-dwim.el ends here
