@@ -675,7 +675,7 @@
 (defvar magit-dash-review-json-test/fake nil
   "Fake code-review state plist.
 Keys: `:comments' (list of plists), `:verdict', `:viewed', `:analysis',
-and `:worktree'."
+and `:worktree'.")
 
 (defun magit-dash-review-json-test/fake-id-p (id)
   "Return non-nil when ID is a valid draft id."
