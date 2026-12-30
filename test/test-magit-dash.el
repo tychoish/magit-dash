@@ -6147,7 +6147,7 @@ The bug was that add-text-properties returns t, not the modified string."
                  (should (eq tag 'emacs))
                  (should all-reg)
                  (list repo)))
-              ((symbol-function 'grepx-multi-grep)
+              ((symbol-function 'grepx-multi)
                (lambda (pattern targets &rest _args)
                  (setq grep-call (list pattern targets))))
               ((symbol-function 'builder-elisp-lint-sweep-dashboard)

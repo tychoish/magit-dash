@@ -80,7 +80,7 @@
 (declare-function magit-merge-plain "magit-merge")
 (declare-function magit-git-rebase "magit-sequence")
 (declare-function magit-dash-actionable-refresh "magit-dash-actionable" ())
-(declare-function grepx-multi-grep "grepx-multi")
+(declare-function grepx-multi "grepx-multi")
 (declare-function builder-elisp-lint-sweep-dashboard "builder-elisp-lint-sweep")
 
 (defvar magit-dash--inhibit-dashux nil
@@ -5475,7 +5475,7 @@ When BACKGROUND is non-nil, runs each command in background."
 (defun magit-dash-group-grep (&optional tag pattern)
   "Search PATTERN across repositories in tag group TAG via `grepx-multi'."
   (interactive)
-  (unless (fboundp 'grepx-multi-grep)
+  (unless (fboundp 'grepx-multi)
     (user-error "`grepx-multi' is not loaded; load grepx-multi.el first"))
   (let* ((eff-tag (or tag (magit-dash--read-tag "Grep tag group: "
                                                 :require-match t)))
@@ -5484,9 +5484,9 @@ When BACKGROUND is non-nil, runs each command in background."
                     (read-string (format "Grep [%s] pattern: "
                                          (symbol-name eff-tag))
                                  (thing-at-point 'symbol)))))
-    (grepx-multi-grep query targets
-                      :buffer-name (format "*grepx[%s]: %s*"
-                                           (symbol-name eff-tag) query))))
+    (grepx-multi query targets
+                 :buffer-name (format "*grepx[%s]: %s*"
+                                      (symbol-name eff-tag) query))))
 
 ;;;###autoload
 (defun magit-dash-group-lint (&optional tag rules)
