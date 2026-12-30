@@ -1,0 +1,45 @@
+{
+  "format": "diff-review/1",
+  "root": "/tmp/patch-review/",
+  "base": "patch",
+  "viewed": {},
+  "diff_source": {
+    "kind": "patch-file",
+    "patch_path": "/tmp/patch-review/change.patch",
+    "patch_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "diff_args": ["diff", "-U3"],
+    "range_mode": "two-dot"
+  },
+  "comments": [
+    {
+      "id": "p1a2b3",
+      "path": "src/main.el",
+      "lines": [10, 10],
+      "diff_side": "LEFT",
+      "diff_hunk": "@@ -9,3 +9,3 @@\n (defun foo ()\n-  (old-call)\n+  (new-call)\n   t)",
+      "kind": "redline",
+      "severity": "medium",
+      "origin": "local",
+      "author": "reviewer",
+      "at": "2026-12-29T21:00:00-05:00",
+      "body": "Keep the fallback path when removing old-call.",
+      "replies": []
+    },
+    {
+      "id": "p4c5d6",
+      "path": "src/main.el",
+      "lines": [10, 10],
+      "diff_side": "RIGHT",
+      "diff_hunk": "@@ -9,3 +9,3 @@\n (defun foo ()\n-  (old-call)\n+  (new-call)\n   t)",
+      "kind": "suggestion",
+      "suggestion": "  (or (new-call) (old-call))",
+      "severity": "low",
+      "origin": "agent",
+      "status": "draft",
+      "author": "agent-shell",
+      "at": "2026-12-29T21:01:00-05:00",
+      "body": "Guard against nil from new-call.",
+      "replies": []
+    }
+  ]
+}

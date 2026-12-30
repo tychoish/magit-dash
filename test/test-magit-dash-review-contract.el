@@ -19,7 +19,8 @@
   (expand-file-name "fixtures" (file-name-directory (or load-file-name buffer-file-name))))
 
 (defconst magit-dash-review-contract/fixtures
-  '("review-plain.json" "review-remote-threads.json" "review-draft.json" "review-mixed.json"))
+  '("review-plain.json" "review-remote-threads.json" "review-draft.json"
+    "review-mixed.json" "review-patch.json"))
 
 (defun magit-dash-review-contract/read (name)
   "Read fixture NAME with `magit-dash-review--read-json-file'."
@@ -214,6 +215,26 @@ The hash tier only absorbs local-origin candidates for a local-origin comment."
     (should (equal "l1" (map-elt (magit-dash-review-json-find-match
                                   by-hash (magit-dash-review-json--comments existing))
                                  "id")))))
+
+(ert-deftest magit-dash-review/contract-patch-diff-source-and-redlines ()
+  "Patch review fixture preserves diff_source, LEFT/RIGHT sides, and suggestions."
+  (let* ((patch (magit-dash-review-contract/read "review-patch.json"))
+         (ds (map-elt patch "diff_source"))
+         (left (magit-dash-review-contract/comment patch "p1a2b3"))
+         (right (magit-dash-review-contract/comment patch "p4c5d6")))
+    (should (equal (map-elt ds "kind") "patch-file"))
+    (should (stringp (map-elt ds "patch_path")))
+    (should (stringp (map-elt ds "patch_sha256")))
+    (should (equal (map-elt ds "range_mode") "two-dot"))
+    (should (equal (map-elt left "diff_side") "LEFT"))
+    (should (equal (map-elt left "kind") "redline"))
+    (should (stringp (map-elt left "diff_hunk")))
+    (should-not (map-contains-key left "resolved"))
+    (should (equal (map-elt right "diff_side") "RIGHT"))
+    (should (equal (map-elt right "kind") "suggestion"))
+    (should (stringp (map-elt right "suggestion")))
+    (should (equal (map-elt right "origin") "agent"))
+    (should (equal (map-elt right "status") "draft"))))
 
 (provide 'test-magit-dash-review-contract)
 ;;; test-magit-dash-review-contract.el ends here

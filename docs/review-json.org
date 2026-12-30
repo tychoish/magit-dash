@@ -28,7 +28,7 @@ Each comment is a thread:
 | =at=       | string          | ISO 8601 timestamp.                                                        |
 | =body=     | string          |                                                                            |
 | =replies=  | array           | Optional. Flat list of =author=, =at=, =body= (plus =id=, =gh_comment_id= from magit-dash). |
-| =resolved= | boolean         | Optional. JSON =true= or =false=. Parsed with =:false-object :false=.                |
+| =resolved= | boolean         | Optional. JSON =true= or =false=. Parsed with =:false-object :false=. Writers targeting unmodified =diff-review= omit =resolved= when open (because =diff-review= serializes parsed =false= as =null=); readers treat missing, =null=, and =:false= identically as unresolved. |
 | =outdated= | boolean         | Optional; set when GitHub reports the thread outdated.                     |
 
 * magit-dash keys (already in use)
@@ -51,8 +51,13 @@ All optional.
 |--------------------------+-----------------------+----------------------------------------------------------------------|
 | top level                | =code_review=         | Object: =pullreq_id= (string), =account=, =analysis=.                |
 | top level                | =submit_pending=      | Written by the code-review submit before sending, under a lock file (=FILE.submit-lock=): =at=, =head=, =baseline= (review and comment ids GitHub already had), =verdict= and =items= (per item =id=, =kind=, =body= text and =hash=, =path=, =line=, =start_line=, =reply_to=, =event=; the review item's body is the summary). An item leaves it only when stamped from a response or definitely failed. While any item is unresolved (not found, not checkable, edited or deleted since, or already imported by a sync) the whole submit refuses and sends nothing, and the legacy path refuses too: an uncertain item is never resent automatically. Items found on GitHub by an exact per-item match are stamped. =M-x magit-dash-review-clear-submit-pending= shows what GitHub has for each item and offers mark sent, discard (resend next submit) or keep. |
+| top level                | =diff_source=         | Object describing how the diff was produced (optional; absent for ordinary branch/PR reviews): =kind= (="patch-file"=, ="buffer"=, ="stdin"=, or ="git-range"=), =patch_path= (path to immutable =.patch=/=.diff= file or snapshot), =patch_sha256= (SHA-256 of the exact diff text), =diff_args= (array of git args used to produce the diff), =range_mode= (="single-commit"=, ="batch"=, ="two-dot"=, ="three-dot"=, or ="working-tree"=), and =commits= (oldest-to-newest commit SHAs for multi-commit batches). |
 | =magit_dash=             | =viewed_synced=       | Path to blob of the viewed marks known to be on GitHub; a path here that =viewed= lacks was un-viewed locally. Changes only after GitHub confirmed. |
 | =code_review.analysis=   | by path, then by hunk | =rank= (integer), =tags= (strings such as =NO-TEST=), =criteria= (ids). |
+| each comment             | =diff_hunk=           | String; raw =@@ ... @@= header plus diff snippet so agents and patch reviews have context without a local git repository. |
+| each comment             | =kind=                | String; optional comment kind: ="comment"=, ="redline"=, ="suggestion"=, or ="summary"=. |
+| each comment             | =suggestion=          | String; optional replacement text for structured redline/suggestion blocks. |
+| each comment             | =severity=            | String; optional severity label (e.g. ="low"=, ="medium"=, ="high"=). |
 | each comment             | =cr_id=               | Integer; code-review's comment id.                                   |
 | each comment             | =remote_id=           | String; GitHub node id once sent. May differ from =gh_comment_id=.   |
 | each comment             | =status=              | =draft=, =pending= or =sent=.                                        |
