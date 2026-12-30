@@ -1442,10 +1442,8 @@ Splits repositories into `:dirty' and `:clean' vectors."
                  ((listp raw-lines) (vconcat raw-lines))
                  (t (error "`lines' must be a 2-element integer array"))))
          (now (format-time-string "%FT%T%:z"))
-         (id (substring (secure-hash 'sha1 (format "%s-%s-%S-%s-%d"
-                                                   file (or path "") lines now
-                                                   (random #xffffff)))
-                        0 12))
+         (id (magit-dash-review--unique-id
+              (format "%s-%s-%S-%s" file (or path "") lines now)))
          (comment (make-hash-table :test #'equal)))
     (unless (and (stringp body) (not (string-empty-p (string-trim body))))
       (error "Argument `body' must be a non-empty string"))
@@ -1479,22 +1477,12 @@ Splits repositories into `:dirty' and `:clean' vectors."
       (setf (map-elt comment "suggestion") suggestion))
     (when (and (stringp severity) (not (string-empty-p severity)))
       (setf (map-elt comment "severity") severity))
-    (let ((attempt 0)
-          (done nil))
-      (while (not done)
-        (setq attempt (1+ attempt))
-        (let* ((pair (magit-dash-review-json-read-with-stamp file))
-               (data (car pair))
-               (stamp (cdr pair))
-               (comments (or (map-elt data "comments") [])))
-          (setf (map-elt data "comments") (vconcat comments (vector comment)))
-          (condition-case err
-              (progn
-                (magit-dash-review-json-write-file file data stamp)
-                (setq done t))
-            (magit-dash-review-json-conflict
-             (when (>= attempt 3)
-               (signal (car err) (cdr err))))))))
+    (magit-dash-review-json-update
+     file
+     (lambda (data)
+       (setf (map-elt data "comments")
+             (vconcat (or (map-elt data "comments") []) (vector comment)))
+       data))
     (magit-dash-review-json-refresh-visiting-buffer file)
     (list :status "ok"
           :review_file file

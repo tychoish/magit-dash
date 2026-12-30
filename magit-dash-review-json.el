@@ -736,6 +736,34 @@ right before replacing the target and signal
         (delete-file temp))))
   review-file)
 
+(defun magit-dash-review-json-update (review-file mutator &optional max-attempts)
+  "Atomically read, mutate, and write REVIEW-FILE with CAS retry.
+MUTATOR receives the parsed hash table and should mutate it in place or
+return the updated hash table (when it returns a hash table, that table
+is written).  Retries up to MAX-ATTEMPTS (default 3) on
+`magit-dash-review-json-conflict'.  Returns the written hash table."
+  (let ((file (expand-file-name review-file))
+        (limit (or max-attempts 3))
+        (attempt 0)
+        (result nil)
+        (done nil))
+    (while (not done)
+      (setq attempt (1+ attempt))
+      (let* ((pair (magit-dash-review-json-read-with-stamp file))
+             (data (car pair))
+             (stamp (cdr pair))
+             (updated (funcall mutator data))
+             (to-write (if (hash-table-p updated) updated data)))
+        (condition-case err
+            (progn
+              (magit-dash-review-json-write-file file to-write stamp)
+              (setq result to-write
+                    done t))
+          (magit-dash-review-json-conflict
+           (when (>= attempt limit)
+             (signal (car err) (cdr err)))))))
+    result))
+
 (defun magit-dash-review-json--review-files (repo-dir)
   "Return all review JSON files under REPO-DIR's review directories."
   (let* ((common (with-temp-buffer

@@ -629,38 +629,28 @@ updated comment hash table."
                (map-delete target "gh_reopened"))
              (setq updated-comment target))))))
      (t
-      (let ((attempt 0)
-            (done nil))
-        (while (not done)
-          (setq attempt (1+ attempt))
-          (let* ((pair (magit-dash-review-json-read-with-stamp file))
-                 (data (car pair))
-                 (stamp (cdr pair))
-                 (comments (or (map-elt data "comments") []))
-                 (target (seq-find
-                          (lambda (c)
-                            (or (equal (map-elt c "id") comment-id)
-                                (equal (map-elt c "gh_thread_id") comment-id)))
-                          comments)))
-            (unless target
-              (error "No comment with id %s in %s" comment-id file))
-            (setf (map-elt target "replies")
-                  (vconcat (or (map-elt target "replies") [])
-                           (vector reply-ht)))
-            (when should-resolve
-              (setf (map-elt target "resolved") t)
-              (setf (map-elt target "local_resolved") t)
-              (map-delete target "gh_reopened"))
-            (setf (map-elt data "comments") comments)
-            (condition-case err
-                (progn
-                  (magit-dash-review--write-json-file file data stamp)
-                  (setq updated-comment target)
-                  (setq done t))
-              (magit-dash-review-json-conflict
-               (when (>= attempt 3)
-                 (signal (car err) (cdr err)))))))
-        (magit-dash-review--refresh-visiting-buffer file))))
+      (magit-dash-review-json-update
+       file
+       (lambda (data)
+         (let* ((comments (or (map-elt data "comments") []))
+                (target (seq-find
+                         (lambda (c)
+                           (or (equal (map-elt c "id") comment-id)
+                               (equal (map-elt c "gh_thread_id") comment-id)))
+                         comments)))
+           (unless target
+             (error "No comment with id %s in %s" comment-id file))
+           (setf (map-elt target "replies")
+                 (vconcat (or (map-elt target "replies") [])
+                          (vector reply-ht)))
+           (when should-resolve
+             (setf (map-elt target "resolved") t)
+             (setf (map-elt target "local_resolved") t)
+             (map-delete target "gh_reopened"))
+           (setf (map-elt data "comments") comments)
+           (setq updated-comment target)
+           data)))
+      (magit-dash-review--refresh-visiting-buffer file)))
     updated-comment))
 
 (defun magit-dash-review-current-hunk ()

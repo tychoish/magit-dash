@@ -641,26 +641,14 @@ Returns (:path PATH :lines [FIRST LAST] :diff-side SIDE :diff-hunk SNIPPET)."
 MUTATOR receives the current comments vector and returns the updated vector."
   (unless magit-dash-patch-review--file
     (user-error "No backing review JSON file"))
-  (let ((file magit-dash-patch-review--file)
-        (attempt 0)
-        (done nil))
-    (while (not done)
-      (setq attempt (1+ attempt))
-      (let* ((pair (magit-dash-review-json-read-with-stamp file))
-             (data (car pair))
-             (stamp (cdr pair))
-             (comments (or (map-elt data "comments") []))
-             (updated (funcall mutator comments)))
-        (setf (map-elt data "comments") updated)
-        (condition-case err
-            (progn
-              (magit-dash-review-json-write-file file data stamp)
-              (setq magit-dash-patch-review--data data
-                    done t))
-          (magit-dash-review-json-conflict
-           (when (>= attempt 3)
-             (signal (car err) (cdr err)))))))
-    (magit-dash-patch-review--refresh-overlays)))
+  (setq magit-dash-patch-review--data
+        (magit-dash-review-json-update
+         magit-dash-patch-review--file
+         (lambda (data)
+           (setf (map-elt data "comments")
+                 (funcall mutator (or (map-elt data "comments") [])))
+           data)))
+  (magit-dash-patch-review--refresh-overlays))
 
 (defun magit-dash-patch-review--read-body (prompt)
   "Read a non-empty comment or suggestion body with PROMPT."
@@ -720,7 +708,7 @@ When multiple threads share the line, uses the active thread or prompts."
   (let ((c (make-hash-table :test #'equal))
         (now (format-time-string "%FT%T%:z")))
     (setf (map-elt c "id")
-          (substring (secure-hash 'sha1 (format "%S-%s-%d" anchor now (random #xffffff))) 0 12))
+          (magit-dash-review--unique-id (format "%S-%s" anchor now)))
     (when-let* ((path (plist-get anchor :path)))
       (setf (map-elt c "path") path))
     (when-let* ((lines (plist-get anchor :lines)))
