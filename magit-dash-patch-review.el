@@ -237,6 +237,7 @@ keys `:kind' (`file-header', `hunk-header', `added', `removed', `context',
          (result (make-vector count nil))
          (current-path nil)
          (old-path nil)
+         (in-git-header nil)
          (old-rem 0)
          (new-rem 0)
          (hunk-header nil)
@@ -271,6 +272,7 @@ keys `:kind' (`file-header', `hunk-header', `added', `removed', `context',
            (let ((parsed (magit-dash-patch-review--parse-git-diff-header line buf-line)))
              (setq old-rem 0
                    new-rem 0
+                   in-git-header t
                    hunk-header nil
                    hunk-start nil
                    old-path (nth 0 parsed)
@@ -279,19 +281,24 @@ keys `:kind' (`file-header', `hunk-header', `added', `removed', `context',
           ((and (not in-hunk) (string-prefix-p "--- " line))
            (funcall finalize-hunk (max 1 idx))
            (setq old-path (magit-dash-patch-review--strip-path (substring line 4)))
-           (when (and old-path (null current-path))
+           (cond
+            ((not in-git-header)
              (setq current-path old-path))
+            ((and old-path (null current-path))
+             (setq current-path old-path)))
            (setq entry (list :kind 'file-header :path current-path :line buf-line)))
           ((and (not in-hunk) (string-prefix-p "+++ " line))
            (let ((new-path (magit-dash-patch-review--strip-path (substring line 4))))
-             (setq current-path (or new-path old-path current-path)))
+             (setq current-path (or new-path old-path current-path)
+                   in-git-header nil))
            (setq entry (list :kind 'file-header :path current-path :line buf-line)))
           ((and (not in-hunk) (string-prefix-p "Binary files " line))
            (funcall finalize-hunk (max 1 idx))
            (setq entry (list :kind 'meta :path current-path :line buf-line)))
           ((and (not in-hunk) (string-match magit-dash-patch-review--hunk-re line))
            (funcall finalize-hunk (max 1 idx))
-           (setq old-line (string-to-number (match-string 1 line))
+           (setq in-git-header nil
+                 old-line (string-to-number (match-string 1 line))
                  old-rem (if (match-string 2 line) (string-to-number (match-string 2 line)) 1)
                  new-line (string-to-number (match-string 3 line))
                  new-rem (if (match-string 4 line) (string-to-number (match-string 4 line)) 1)
@@ -1007,6 +1014,7 @@ Backed by JSON-FILE, PATCH-FILE, and parsed DATA."
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert patch-text))
+      (set-buffer-modified-p nil)
       (magit-dash-patch-review-mode)
       (setq magit-dash-patch-review--file (expand-file-name json-file)
             magit-dash-patch-review--patch-file (expand-file-name patch-file)
