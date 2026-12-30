@@ -17,7 +17,7 @@
 ;;; Helpers
 
 (defmacro magit-dash-review-hitl-test/with-temp-dir (&rest body)
-  "Execute BODY with `default-directory' and `hitl-plan-directory' in a fresh temp dir."
+  "Run BODY with `default-directory' and `hitl-plan-directory' in a temp dir."
   (declare (indent 0))
   `(let* ((dir (make-temp-file "magit-dash-review-hitl-test-" t))
           (magic-mode-alist nil)

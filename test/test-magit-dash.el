@@ -1066,9 +1066,9 @@ target directly to the repo struct."
 
 (defmacro magit-dash-test--with-refresh-stubs (&rest body)
   "Run BODY with `magit-dash-refresh' infrastructure stubbed out.
-Stubs discover-worktrees/submodules, populate-stats-async, refresh-fetch-or-sync-async,
-and the tabulated-list render functions so tests can call `magit-dash-refresh'
-without real git repos or a live dashboard buffer."
+Stubs worktree/submodule discovery, stats, fetch/sync, and table rendering
+so tests can call `magit-dash-refresh' without real git repos or a live
+dashboard buffer."
   `(cl-letf (((symbol-function 'magit-dash--discover-worktrees) (lambda (&rest _) nil))
              ((symbol-function 'magit-dash--discover-submodules) (lambda (&rest _) nil))
              ((symbol-function 'magit-dash--populate-stats-async) (lambda (&rest _) nil))
@@ -2831,7 +2831,7 @@ in magit-dash-repo-list, preventing duplicate rows."
 ;;;; Transient menu key conflict detection
 
 (defun test-magit-dash--transient-keys (prefix)
-  "Collect all key strings from transient PREFIX layout across all rows and columns."
+  "Collect all key strings from transient PREFIX layout across rows/columns."
   (when-let* ((layout (get prefix 'transient--layout))
               ((vectorp layout))
               (rows (aref layout 2)))

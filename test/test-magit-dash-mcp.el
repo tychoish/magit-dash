@@ -47,7 +47,7 @@ background MCP tool workers in-process."
      ,@body))
 
 (ert-deftest magit-dash-mcp/all-tools-are-async ()
-  "All 14 registered `magit-dash' MCP tools declare `:async t'."
+  "All 20 registered `magit-dash' MCP tools declare `:async t'."
   (let* ((svc (mcpkit-get-service 'magit-dash))
          (tools (and svc (mcpkit-service-tools svc)))
          (expected '("manage_worktrees" "create_worktree_for_pr"

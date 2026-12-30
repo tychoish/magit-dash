@@ -197,6 +197,7 @@ REPO is a local path, an `owner/name' slug, or a registered repo name."
   "Resolve REPO to (REPO-DIR . SLUG) without blocking the main thread.
 Uses in-memory state first; only falls back to background `git' resolution
 when the slug cannot be determined from REPO or `magit-dash-repo-list'.
+When REQUIRE-DIR is non-nil, fail if no local directory can be resolved.
 Calls ON-READY with (REPO-DIR . SLUG) or ON-ERROR with a message."
   (condition-case err
       (let* ((repo-dir (if require-dir
@@ -221,7 +222,8 @@ Calls ON-READY with (REPO-DIR . SLUG) or ON-ERROR with a message."
     (error (funcall on-error (error-message-string err)))))
 
 (defun magit-dash-mcp--pr-context-async (repo number on-ready on-error)
-  "Validate REPO and PR NUMBER asynchronously; call ON-READY with (DIR . SLUG)."
+  "Validate REPO and PR NUMBER asynchronously.
+Calls ON-READY with (DIR . SLUG) or ON-ERROR with a message."
   (cond
    ((not (and repo (stringp repo) (not (string-empty-p (string-trim repo)))))
     (funcall on-error "Repository argument `repo' is required"))
@@ -792,7 +794,8 @@ Strips ref prefixes, collapses separators, and caps length at MAX-LENGTH."
         trimmed))))
 
 (defun magit-dash-mcp--ci-unique-dir (base-dir run-id branch &optional date)
-  "Create and return a unique artifact directory under BASE-DIR."
+  "Create and return a unique artifact directory under BASE-DIR.
+Names the directory using RUN-ID, BRANCH, and optional DATE."
   (let* ((d-str (or date (format-time-string "%Y%m%d")))
          (ident (magit-dash-mcp--ci-sanitize-name (format "run-%s" run-id)))
          (clean-branch (when branch (magit-dash-mcp--ci-sanitize-name branch 30)))
@@ -1527,7 +1530,8 @@ Splits repositories into `:dirty' and `:clean' vectors."
 ;;;; Tools 6-7: chain_plan, chain_resume
 
 (defun magit-dash-mcp--worker-chain-plan-data (spec)
-  "Worker: discover, validate, and render a PR chain without creating a plan."
+  "Worker: discover, validate, and render a PR chain from SPEC.
+Does not create a plan."
   (pcase-let* ((`(,repo-dir . ,slug) (magit-dash-mcp--worker-canonical-repo spec))
                (base (plist-get spec :base)))
     (magit-dash-chain-plan-data
@@ -1651,7 +1655,8 @@ commit count and drift; the base line is shown once."
           :mermaid (magit-dash-stack-mermaid stack))))
 
 (defun magit-dash-mcp--worker-stack-sync-data (spec)
-  "Worker discovering and validating a branch stack without creating a plan."
+  "Worker discovering and validating a branch stack from SPEC.
+Does not create a plan."
   (pcase-let* ((`(,repo-dir . ,_slug) (magit-dash-mcp--worker-canonical-repo spec))
                (prefix (plist-get spec :prefix))
                (base (let ((b (plist-get spec :base)))
@@ -1741,7 +1746,8 @@ commit count and drift; the base line is shown once."
 ;;;; Tools 10-12: branch_update, branch_resolve, branch_verify
 
 (defun magit-dash-mcp--worktree-dir-local (args &optional key)
-  "Validate worktree args in memory and return a readable dispatch plist."
+  "Validate worktree ARGS in memory and return a readable dispatch plist.
+KEY selects the worktree parameter (default `:worktree')."
   (let ((wt (plist-get args (or key :worktree)))
         (repo (plist-get args :repo)))
     (unless (and (stringp wt) (not (string-empty-p (string-trim wt))))

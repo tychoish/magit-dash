@@ -673,7 +673,9 @@
 ;;; In-memory fake of the code-review API
 
 (defvar magit-dash-review-json-test/fake nil
-  "Fake code-review state: plist :comments (list of plists) :verdict :viewed :analysis :worktree.")
+  "Fake code-review state plist.
+Keys: `:comments' (list of plists), `:verdict', `:viewed', `:analysis',
+and `:worktree'."
 
 (defun magit-dash-review-json-test/fake-id-p (id)
   "Return non-nil when ID is a valid draft id."

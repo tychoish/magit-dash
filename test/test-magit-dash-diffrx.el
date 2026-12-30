@@ -448,7 +448,8 @@
 ;;; Experience 6: File-Only Comments (Overview, In-File, Command, code-review Deferral)
 
 (defun magit-dash-diffrx-test/write-file-only-review (repo)
-  "Create a changed file and review JSON with a file-only and review-wide comment in REPO."
+  "Write a changed file and review JSON with file-only and review comments.
+Creates fixtures inside REPO."
   (with-temp-file (expand-file-name "a.txt" repo)
     (insert "line1\nline2\nline3\n"))
   (magit-dash-diffrx-test/git repo "add" "a.txt")

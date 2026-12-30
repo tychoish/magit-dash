@@ -841,7 +841,8 @@ When A2-FAIL, o/a#2 has a failing check run."
                         (file-name-directory (or load-file-name buffer-file-name)))))
 
 (defun magit-dash-pr-status-test/emacs-eval (form)
-  "Run FORM in a fresh `emacs -Q --batch' with this tree on the load path; return stdout."
+  "Run FORM in a fresh `emacs -Q --batch' with this tree on `load-path'.
+Returns captured stdout."
   (let* ((root magit-dash-pr-status-test/root)
          (args (append '("-Q" "--batch" "-L") (list root)
                        (cl-loop for p in load-path
