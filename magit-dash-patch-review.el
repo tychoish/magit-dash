@@ -21,7 +21,6 @@
 
 ;;; Code:
 
-(require 'cl-lib)
 (require 'map)
 (require 'seq)
 (require 'subr-x)
@@ -32,15 +31,15 @@
 (require 'magit-dash-review)
 
 (defvar magit-dash-review-directory)
-(defvar magit-dash-diffrx-comment-major-mode)
 (defvar magit-buffer-diff-args)
 (defvar magit-buffer-diff-range)
 (defvar magit-buffer-revision)
 
 (declare-function diff-review-find-file "diff-review" (file &optional root base head))
+(declare-function magit-dash-diffrx--read-body-advice "magit-dash-diffrx" (orig &rest args))
 (declare-function magit-dash-review-stage-hitl "magit-dash-review-hitl" (review-file &optional default-op))
 (declare-function magit-toplevel "magit-git" (&optional directory))
-(declare-function read-string-from-buffer "subr" (prompt &optional initial))
+(declare-function read-string-from-buffer "string-edit" (prompt string))
 (declare-function sprite-state-path "sprite" (&optional subpath))
 
 ;;; Faces
@@ -81,6 +80,9 @@
 
 (defvar-local magit-dash-patch-review--mismatch-warned nil
   "Non-nil after warning about a `patch_sha256' mismatch in this buffer.")
+
+(defvar-local magit-dash-patch-review--active-comment-id nil
+  "Comment ID selected when multiple threads share the current line.")
 
 ;;; Storage Helpers
 
@@ -125,25 +127,104 @@
 
 ;;; Unified Diff Parser
 
+(defun magit-dash-patch-review--unescape-c-string (str)
+  "Decode git C-style escape sequences inside quoted string STR as UTF-8."
+  (let ((len (length str))
+        (i 0)
+        (bytes nil))
+    (while (< i len)
+      (let ((ch (aref str i)))
+        (if (and (= ch ?\\) (< (1+ i) len))
+            (let ((next (aref str (1+ i))))
+              (cond
+               ((and (>= next ?0) (<= next ?7))
+                (let ((end (min len (+ i 4)))
+                      (j (+ i 2))
+                      (val (- next ?0)))
+                  (while (and (< j end)
+                              (>= (aref str j) ?0)
+                              (<= (aref str j) ?7))
+                    (setq val (+ (* val 8) (- (aref str j) ?0))
+                          j (1+ j)))
+                  (push (logand val #xff) bytes)
+                  (setq i j)))
+               (t
+                (push (pcase next
+                        (?n ?\n) (?r ?\r) (?t ?\t) (?b ?\b)
+                        (?f ?\f) (?v ?\v) (?a ?\a) (?\\ ?\\)
+                        (?\" ?\") (_ next))
+                      bytes)
+                (setq i (+ i 2)))))
+          (if (<= ch #x7f)
+              (push ch bytes)
+            (seq-do (lambda (b) (push b bytes))
+                    (string-to-list (encode-coding-string (string ch) 'utf-8))))
+          (setq i (1+ i)))))
+    (decode-coding-string (apply #'unibyte-string (nreverse bytes)) 'utf-8)))
+
+(defun magit-dash-patch-review--read-quoted-token (str start)
+  "Read a double-quoted token in STR starting at START.
+Returns (TOKEN . END-INDEX), or nil if no closing quote exists."
+  (let ((len (length str))
+        (i (1+ start))
+        (escaped nil)
+        (done nil))
+    (while (and (< i len) (not done))
+      (let ((ch (aref str i)))
+        (cond
+         (escaped (setq escaped nil))
+         ((= ch ?\\) (setq escaped t))
+         ((= ch ?\") (setq done t)))
+        (setq i (1+ i))))
+    (when done
+      (cons (magit-dash-patch-review--unescape-c-string
+             (substring str (1+ start) (1- i)))
+            i))))
+
 (defun magit-dash-patch-review--strip-path (raw)
-  "Strip git diff `a/'/`b/' prefixes and surrounding quotes from RAW path.
+  "Strip git diff `a/'/`b/' prefixes and C quotes from RAW path.
 Returns nil for `/dev/null' or empty input."
   (when (and (stringp raw) (not (string-empty-p raw)))
-    (let* ((trimmed (car (split-string raw "\t")))
-           (unquoted (if (and (string-prefix-p "\"" trimmed)
-                              (string-suffix-p "\"" trimmed)
-                              (>= (length trimmed) 2))
-                         (substring trimmed 1 -1)
-                       trimmed)))
+    (let ((unquoted
+           (if (string-prefix-p "\"" raw)
+               (car (magit-dash-patch-review--read-quoted-token raw 0))
+             (car (split-string raw "\t")))))
       (cond
-       ((or (string-empty-p unquoted) (equal unquoted "/dev/null")) nil)
+       ((or (null unquoted) (string-empty-p unquoted) (equal unquoted "/dev/null"))
+        nil)
        ((or (string-prefix-p "a/" unquoted) (string-prefix-p "b/" unquoted))
         (substring unquoted 2))
        (t unquoted)))))
 
+(defun magit-dash-patch-review--split-diff-git-paths (rest)
+  "Split the path pair in REST (text after `diff --git ') into (OLD . NEW)."
+  (cond
+   ((string-prefix-p "\"" rest)
+    (when-let* ((first (magit-dash-patch-review--read-quoted-token rest 0))
+                (after (string-trim-left (substring rest (cdr first)))))
+      (cons (car first)
+            (if (string-prefix-p "\"" after)
+                (car (magit-dash-patch-review--read-quoted-token after 0))
+              after))))
+   ((string-match "\\`\\([^ ]+\\) \\(.+\\)\\'" rest)
+    (let ((left (match-string 1 rest))
+          (right (match-string 2 rest)))
+      (if (and (not (string-prefix-p "\"" right))
+               (string-match "\\`\\(a/.+\\) \\(b/.+\\)\\'" rest))
+          (cons (match-string 1 rest) (match-string 2 rest))
+        (cons left right))))))
+
 (defconst magit-dash-patch-review--hunk-re
   "^@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@"
   "Regexp matching unified diff hunk headers.")
+
+(defun magit-dash-patch-review--parse-git-diff-header (line buf-line)
+  "Parse a `diff --git' header LINE at BUF-LINE; return (OLD NEW ENTRY)."
+  (let* ((pair (magit-dash-patch-review--split-diff-git-paths (substring line 11)))
+         (old-path (and pair (magit-dash-patch-review--strip-path (car pair))))
+         (new-path (and pair (magit-dash-patch-review--strip-path (cdr pair))))
+         (path (or new-path old-path)))
+    (list old-path path (list :kind 'file-header :path path :line buf-line))))
 
 (defun magit-dash-patch-review-parse-diff (text)
   "Parse unified diff TEXT into a vector of per-line metadata plists.
@@ -151,17 +232,19 @@ Index N corresponds to 1-indexed line (1+ N) of TEXT.  Each plist carries
 keys `:kind' (`file-header', `hunk-header', `added', `removed', `context',
 `meta', `other'), `:path', `:side' (`LEFT' or `RIGHT' or nil), `:old-line',
 `:new-line', `:hunk-header', `:hunk-start', `:hunk-end', and `:line'."
-  (let* ((lines (split-string (or text "") "\n"))
+  (let* ((lines (split-string (or text "") "\r?\n"))
          (count (length lines))
          (result (make-vector count nil))
          (current-path nil)
          (old-path nil)
-         (in-hunk nil)
+         (old-rem 0)
+         (new-rem 0)
          (hunk-header nil)
          (hunk-start nil)
          (hunk-indices nil)
          (old-line 0)
          (new-line 0)
+         (idx 0)
          (finalize-hunk
           (lambda (end-idx)
             (when hunk-indices
@@ -170,107 +253,114 @@ keys `:kind' (`file-header', `hunk-header', `added', `removed', `context',
                               (plist-put (aref result i) :hunk-end end-idx)))
                       hunk-indices)
               (setq hunk-indices nil)))))
-    (dotimes (idx count)
-      (let* ((line (nth idx lines))
-             (buf-line (1+ idx))
-             (entry nil))
-        (cond
-         ((string-prefix-p "diff --git " line)
-          (funcall finalize-hunk (max 1 idx))
-          (setq in-hunk nil
-                hunk-header nil
-                hunk-start nil
-                old-path nil)
-          (when (string-match "\\`diff --git \\([^ ]+\\) \\(.+\\)\\'" line)
-            (setq old-path (magit-dash-patch-review--strip-path (match-string 1 line))
-                  current-path (or (magit-dash-patch-review--strip-path (match-string 2 line))
-                                   old-path)))
-          (setq entry (list :kind 'file-header :path current-path :line buf-line)))
-         ((and (not in-hunk) (string-prefix-p "--- " line))
-          (setq old-path (magit-dash-patch-review--strip-path (substring line 4)))
-          (when (and old-path (null current-path))
-            (setq current-path old-path))
-          (setq entry (list :kind 'file-header :path current-path :line buf-line)))
-         ((and (not in-hunk) (string-prefix-p "+++ " line))
-          (let ((new-path (magit-dash-patch-review--strip-path (substring line 4))))
-            (setq current-path (or new-path old-path current-path)))
-          (setq entry (list :kind 'file-header :path current-path :line buf-line)))
-         ((string-prefix-p "Binary files " line)
-          (funcall finalize-hunk (max 1 idx))
-          (setq in-hunk nil
-                entry (list :kind 'meta :path current-path :line buf-line)))
-         ((string-match magit-dash-patch-review--hunk-re line)
-          (funcall finalize-hunk (max 1 idx))
-          (setq in-hunk t
-                old-line (string-to-number (match-string 1 line))
-                new-line (string-to-number (match-string 3 line))
-                hunk-header line
-                hunk-start buf-line
-                hunk-indices (list idx)
-                entry (list :kind 'hunk-header
-                            :path current-path
-                            :hunk-header hunk-header
-                            :hunk-start hunk-start
-                            :line buf-line)))
-         ((and in-hunk (string-prefix-p "\\ No newline" line))
-          (push idx hunk-indices)
-          (setq entry (list :kind 'meta
-                            :path current-path
-                            :hunk-header hunk-header
-                            :hunk-start hunk-start
-                            :line buf-line)))
-         ((and in-hunk (string-prefix-p "-" line))
-          (push idx hunk-indices)
-          (setq entry (list :kind 'removed
-                            :path current-path
-                            :side "LEFT"
-                            :old-line old-line
-                            :new-line nil
-                            :hunk-header hunk-header
-                            :hunk-start hunk-start
-                            :line buf-line)
-                old-line (1+ old-line)))
-         ((and in-hunk (string-prefix-p "+" line))
-          (push idx hunk-indices)
-          (setq entry (list :kind 'added
-                            :path current-path
-                            :side "RIGHT"
-                            :old-line nil
-                            :new-line new-line
-                            :hunk-header hunk-header
-                            :hunk-start hunk-start
-                            :line buf-line)
-                new-line (1+ new-line)))
-         ((and in-hunk (or (string-prefix-p " " line) (string-empty-p line)))
-          (if (and (string-empty-p line) (= idx (1- count)))
-              (setq entry (list :kind 'other :path current-path :line buf-line))
-            (push idx hunk-indices)
-            (setq entry (list :kind 'context
-                              :path current-path
-                              :side "RIGHT"
-                              :old-line old-line
-                              :new-line new-line
-                              :hunk-header hunk-header
-                              :hunk-start hunk-start
-                              :line buf-line)
-                  old-line (1+ old-line)
-                  new-line (1+ new-line))))
-         (t
-          (funcall finalize-hunk (max 1 idx))
-          (setq in-hunk nil
-                entry (list :kind 'other :path current-path :line buf-line))))
-        (setf (aref result idx) entry)))
+    (seq-do
+     (lambda (line)
+       (let* ((buf-line (1+ idx))
+              (in-hunk (or (> old-rem 0) (> new-rem 0)))
+              (entry nil))
+         (cond
+          ((and hunk-indices (string-prefix-p "\\ No newline" line))
+           (push idx hunk-indices)
+           (setq entry (list :kind 'meta
+                             :path current-path
+                             :hunk-header hunk-header
+                             :hunk-start hunk-start
+                             :line buf-line)))
+          ((string-prefix-p "diff --git " line)
+           (funcall finalize-hunk (max 1 idx))
+           (let ((parsed (magit-dash-patch-review--parse-git-diff-header line buf-line)))
+             (setq old-rem 0
+                   new-rem 0
+                   hunk-header nil
+                   hunk-start nil
+                   old-path (nth 0 parsed)
+                   current-path (nth 1 parsed)
+                   entry (nth 2 parsed))))
+          ((and (not in-hunk) (string-prefix-p "--- " line))
+           (funcall finalize-hunk (max 1 idx))
+           (setq old-path (magit-dash-patch-review--strip-path (substring line 4)))
+           (when (and old-path (null current-path))
+             (setq current-path old-path))
+           (setq entry (list :kind 'file-header :path current-path :line buf-line)))
+          ((and (not in-hunk) (string-prefix-p "+++ " line))
+           (let ((new-path (magit-dash-patch-review--strip-path (substring line 4))))
+             (setq current-path (or new-path old-path current-path)))
+           (setq entry (list :kind 'file-header :path current-path :line buf-line)))
+          ((and (not in-hunk) (string-prefix-p "Binary files " line))
+           (funcall finalize-hunk (max 1 idx))
+           (setq entry (list :kind 'meta :path current-path :line buf-line)))
+          ((and (not in-hunk) (string-match magit-dash-patch-review--hunk-re line))
+           (funcall finalize-hunk (max 1 idx))
+           (setq old-line (string-to-number (match-string 1 line))
+                 old-rem (if (match-string 2 line) (string-to-number (match-string 2 line)) 1)
+                 new-line (string-to-number (match-string 3 line))
+                 new-rem (if (match-string 4 line) (string-to-number (match-string 4 line)) 1)
+                 hunk-header line
+                 hunk-start buf-line
+                 hunk-indices (list idx)
+                 entry (list :kind 'hunk-header
+                             :path current-path
+                             :hunk-header hunk-header
+                             :hunk-start hunk-start
+                             :line buf-line)))
+          ((and in-hunk (> old-rem 0) (string-prefix-p "-" line))
+           (push idx hunk-indices)
+           (setq entry (list :kind 'removed
+                             :path current-path
+                             :side "LEFT"
+                             :old-line old-line
+                             :new-line nil
+                             :hunk-header hunk-header
+                             :hunk-start hunk-start
+                             :line buf-line)
+                 old-line (1+ old-line)
+                 old-rem (1- old-rem)))
+          ((and in-hunk (> new-rem 0) (string-prefix-p "+" line))
+           (push idx hunk-indices)
+           (setq entry (list :kind 'added
+                             :path current-path
+                             :side "RIGHT"
+                             :old-line nil
+                             :new-line new-line
+                             :hunk-header hunk-header
+                             :hunk-start hunk-start
+                             :line buf-line)
+                 new-line (1+ new-line)
+                 new-rem (1- new-rem)))
+          ((and in-hunk (> old-rem 0) (> new-rem 0)
+                (or (string-prefix-p " " line) (string-empty-p line)))
+           (push idx hunk-indices)
+           (setq entry (list :kind 'context
+                             :path current-path
+                             :side "RIGHT"
+                             :old-line old-line
+                             :new-line new-line
+                             :hunk-header hunk-header
+                             :hunk-start hunk-start
+                             :line buf-line)
+                 old-line (1+ old-line)
+                 new-line (1+ new-line)
+                 old-rem (1- old-rem)
+                 new-rem (1- new-rem)))
+          (t
+           (funcall finalize-hunk (max 1 idx))
+           (setq old-rem 0
+                 new-rem 0
+                 entry (list :kind 'other :path current-path :line buf-line))))
+         (setf (aref result idx) entry)
+         (setq idx (1+ idx))))
+     lines)
     (funcall finalize-hunk count)
     result))
 
 (defun magit-dash-patch-review--slice-hunk (text start-line end-line)
   "Return lines START-LINE through END-LINE (1-indexed inclusive) of TEXT."
   (when (and (stringp text) (integerp start-line) (integerp end-line))
-    (let* ((lines (split-string text "\n"))
+    (let* ((lines (split-string text "\r?\n"))
            (lo (max 0 (1- start-line)))
            (hi (min (length lines) end-line)))
       (when (< lo hi)
-        (string-join (cl-subseq lines lo hi) "\n")))))
+        (string-join (seq-subseq lines lo hi) "\n")))))
 
 (defun magit-dash-patch-review-extract-hunk (patch-text path lines &optional side)
   "Extract the unified diff hunk snippet for PATH, LINES, and SIDE from PATCH-TEXT."
@@ -314,6 +404,24 @@ keys `:kind' (`file-header', `hunk-header', `added', `removed', `context',
              (<= line (length magit-dash-patch-review--lines)))
     (aref magit-dash-patch-review--lines (1- line))))
 
+(defun magit-dash-patch-review--validate-region-entries (beg-line end-line first)
+  "Ensure every line in BEG-LINE..END-LINE shares FIRST's file, hunk, and side."
+  (let ((path (plist-get first :path))
+        (hunk-start (plist-get first :hunk-start))
+        (side (plist-get first :side)))
+    (seq-do
+     (lambda (line)
+       (let ((entry (magit-dash-patch-review--entry-at-line line)))
+         (unless (and entry (memq (plist-get entry :kind) '(added removed context)))
+           (user-error "Region must stay within a single hunk"))
+         (unless (equal (plist-get entry :path) path)
+           (user-error "Region cannot span multiple files"))
+         (unless (equal (plist-get entry :hunk-start) hunk-start)
+           (user-error "Region cannot span multiple hunks"))
+         (unless (equal (plist-get entry :side) side)
+           (user-error "Region cannot mix LEFT and RIGHT diff lines"))))
+     (number-sequence beg-line end-line))))
+
 (defun magit-dash-patch-review--anchor-at-point ()
   "Compute comment anchor plist from point or active region in patch buffer.
 Returns (:path PATH :lines [FIRST LAST] :diff-side SIDE :diff-hunk SNIPPET)."
@@ -332,12 +440,12 @@ Returns (:path PATH :lines [FIRST LAST] :diff-side SIDE :diff-hunk SNIPPET)."
       (user-error "Point is not on a file or hunk line"))
     (cond
      ((memq (plist-get e1 :kind) '(added removed context))
+      (when (> end-line beg-line)
+        (magit-dash-patch-review--validate-region-entries beg-line end-line e1))
       (let* ((side (plist-get e1 :side))
              (line-key (if (equal side "LEFT") :old-line :new-line))
              (l1 (plist-get e1 line-key))
-             (l2 (and e2
-                      (equal (plist-get e2 :path) (plist-get e1 :path))
-                      (plist-get e2 line-key)))
+             (l2 (and e2 (plist-get e2 line-key)))
              (first-l (if (and l1 l2) (min l1 l2) l1))
              (last-l (if (and l1 l2) (max l1 l2) l1))
              (hunk (magit-dash-patch-review--slice-hunk
@@ -349,6 +457,9 @@ Returns (:path PATH :lines [FIRST LAST] :diff-side SIDE :diff-hunk SNIPPET)."
               :diff-side side
               :diff-hunk (or hunk ""))))
      (t
+      (when (and (> end-line beg-line)
+                 (or (null e2) (not (equal (plist-get e2 :path) (plist-get e1 :path)))))
+        (user-error "Region cannot span multiple files"))
       (list :path (plist-get e1 :path)
             :lines nil
             :diff-side nil
@@ -392,13 +503,26 @@ Returns (:path PATH :lines [FIRST LAST] :diff-side SIDE :diff-hunk SNIPPET)."
 
 (defun magit-dash-patch-review--comment-face (index)
   "Return alternating comment face for INDEX."
-  (if (zerop (mod index 2))
-      (if (facep 'magit-dash-diffrx-comment-even)
-          'magit-dash-diffrx-comment-even
-        'magit-dash-patch-review-comment-even)
-    (if (facep 'magit-dash-diffrx-comment-odd)
-        'magit-dash-diffrx-comment-odd
-      'magit-dash-patch-review-comment-odd)))
+  (cond
+   ((and (zerop (mod index 2)) (facep 'magit-dash-diffrx-comment-even))
+    'magit-dash-diffrx-comment-even)
+   ((zerop (mod index 2))
+    'magit-dash-patch-review-comment-even)
+   ((facep 'magit-dash-diffrx-comment-odd)
+    'magit-dash-diffrx-comment-odd)
+   (t
+    'magit-dash-patch-review-comment-odd)))
+
+(defun magit-dash-patch-review--format-reply (reply)
+  "Format REPLY hash table with hanging indentation for multiline bodies."
+  (let* ((r-author (or (map-elt reply "author") "?"))
+         (r-lines (split-string (or (map-elt reply "body") "") "\r?\n"))
+         (first (format "    ↳ %s: %s" r-author (car r-lines)))
+         (rest (cdr r-lines)))
+    (if rest
+        (concat first "\n"
+                (mapconcat (lambda (l) (concat "      " l)) rest "\n"))
+      first)))
 
 (defun magit-dash-patch-review--format-comment (comment index)
   "Format COMMENT hash table as a propertized inline thread string with INDEX."
@@ -430,26 +554,23 @@ Returns (:path PATH :lines [FIRST LAST] :diff-side SIDE :diff-hunk SNIPPET)."
                   " "))
          (header (format "  ▸ %s %s (%s)\n" badges author id))
          (body-lines (mapconcat (lambda (l) (concat "    " l))
-                                (split-string body "\n")
+                                (split-string body "\r?\n")
                                 "\n"))
          (sugg-text (when (and (stringp suggestion) (not (string-empty-p suggestion)))
                       (concat "\n    suggestion:\n"
                               (propertize
                                (mapconcat (lambda (l) (concat "    + " l))
-                                          (split-string suggestion "\n")
+                                          (split-string suggestion "\r?\n")
                                           "\n")
                                'face 'magit-dash-patch-review-suggestion))))
          (reply-text (when replies
                        (concat "\n"
-                               (mapconcat
-                                (lambda (r)
-                                  (format "    ↳ %s: %s"
-                                          (or (map-elt r "author") "?")
-                                          (or (map-elt r "body") "")))
-                                replies
-                                "\n"))))
+                               (mapconcat #'magit-dash-patch-review--format-reply
+                                          replies
+                                          "\n"))))
          (full (concat header body-lines (or sugg-text "") (or reply-text "") "\n")))
-    (propertize full 'face face)))
+    (add-face-text-property 0 (length full) face t full)
+    full))
 
 ;;; Overlay Rendering
 
@@ -543,24 +664,56 @@ MUTATOR receives the current comments vector and returns the updated vector."
 
 (defun magit-dash-patch-review--read-body (prompt)
   "Read a non-empty comment or suggestion body with PROMPT."
-  (let* ((body (if (fboundp 'read-string-from-buffer)
-                   (read-string-from-buffer prompt)
-                 (read-string prompt)))
+  (let* ((body (cond
+                ((and (fboundp 'magit-dash-diffrx--read-body-advice)
+                      (fboundp 'read-string-from-buffer))
+                 (magit-dash-diffrx--read-body-advice #'read-string-from-buffer prompt ""))
+                ((fboundp 'read-string-from-buffer)
+                 (read-string-from-buffer prompt ""))
+                (t
+                 (read-string prompt))))
          (trimmed (string-trim (or body ""))))
     (when (string-empty-p trimmed)
       (user-error "Comment body cannot be empty"))
     trimmed))
 
-(defun magit-dash-patch-review--comment-id-at-point ()
-  "Return comment ID anchored near point, or signal `user-error'."
+(defun magit-dash-patch-review--comment-ids-at-line ()
+  "Return ordered list of comment IDs anchored on the current line."
   (let* ((bol (line-beginning-position))
          (eol (min (1+ (line-end-position)) (point-max)))
          (ovs (seq-filter (lambda (ov)
-                            (overlay-get ov 'magit-dash-patch-review-comment))
-                          (overlays-in bol eol))))
-    (if ovs
-        (overlay-get (car ovs) 'magit-dash-patch-review-comment)
-      (user-error "No comment thread at point"))))
+                            (and (overlay-get ov 'magit-dash-patch-review-comment)
+                                 (>= (overlay-start ov) bol)
+                                 (< (overlay-start ov) eol)))
+                          magit-dash-patch-review--overlays)))
+    (seq-map (lambda (ov) (overlay-get ov 'magit-dash-patch-review-comment)) ovs)))
+
+(defun magit-dash-patch-review--comment-id-at-point ()
+  "Return comment ID anchored near point, or signal `user-error'.
+When multiple threads share the line, uses the active thread or prompts."
+  (let ((ids (magit-dash-patch-review--comment-ids-at-line)))
+    (cond
+     ((null ids)
+      (user-error "No comment thread at point"))
+     ((null (cdr ids))
+      (setq magit-dash-patch-review--active-comment-id (car ids)))
+     ((member magit-dash-patch-review--active-comment-id ids)
+      magit-dash-patch-review--active-comment-id)
+     (t
+      (let* ((comments (append (or (and (hash-table-p magit-dash-patch-review--data)
+                                        (map-elt magit-dash-patch-review--data "comments"))
+                                   [])
+                               nil))
+             (choices (seq-map
+                       (lambda (id)
+                         (let* ((c (seq-find (lambda (x) (equal (map-elt x "id") id)) comments))
+                                (author (or (and c (map-elt c "author")) "?"))
+                                (first-line (car (split-string (or (and c (map-elt c "body")) "") "\r?\n"))))
+                           (cons (format "%s — %s: %s" id author first-line) id)))
+                       ids))
+             (pick (completing-read "Select comment thread: " (seq-map #'car choices) nil t))
+             (chosen (cdr (assoc pick choices))))
+        (setq magit-dash-patch-review--active-comment-id chosen))))))
 
 (defun magit-dash-patch-review--make-comment (anchor body &optional kind suggestion severity)
   "Build a `diff-review/1' comment hash table from ANCHOR and BODY."
@@ -640,7 +793,7 @@ MUTATOR receives the current comments vector and returns the updated vector."
   (let* ((id (magit-dash-patch-review--comment-id-at-point))
          (body (magit-dash-patch-review--read-body (format "Reply to %s: " id))))
     (magit-dash-review-append-reply
-     magit-dash-patch-review--file id (or user-login-name "reviewer") body nil)
+     magit-dash-patch-review--file id (or user-login-name "reviewer") body 'keep)
     (magit-dash-patch-review-refresh)))
 
 (defun magit-dash-patch-review-toggle-resolved ()
@@ -667,22 +820,57 @@ Omits the `resolved' key when reopening so unmodified `diff-review' stays clean.
        (lambda (comments)
          (vconcat (seq-remove (lambda (c) (equal (map-elt c "id") id)) comments)))))))
 
+(defun magit-dash-patch-review--sorted-overlays ()
+  "Return patch-review overlays sorted by buffer start position."
+  (sort (copy-sequence magit-dash-patch-review--overlays)
+        (lambda (a b) (< (overlay-start a) (overlay-start b)))))
+
 (defun magit-dash-patch-review-next-comment ()
-  "Jump to the next inline comment thread."
+  "Jump to the next inline comment thread, cycling multiple on one line."
   (interactive)
-  (let ((next (seq-find (lambda (ov) (> (overlay-start ov) (point)))
-                        magit-dash-patch-review--overlays)))
+  (let* ((sorted (magit-dash-patch-review--sorted-overlays))
+         (bol (line-beginning-position))
+         (eol (min (1+ (line-end-position)) (point-max)))
+         (here (seq-filter (lambda (ov)
+                             (and (>= (overlay-start ov) bol) (< (overlay-start ov) eol)))
+                           sorted))
+         (here-ids (seq-map (lambda (ov) (overlay-get ov 'magit-dash-patch-review-comment)) here))
+         (cur-pos (and magit-dash-patch-review--active-comment-id
+                       (seq-position here-ids magit-dash-patch-review--active-comment-id)))
+         (next (cond
+                ((and cur-pos (< (1+ cur-pos) (length here)))
+                 (nth (1+ cur-pos) here))
+                (t
+                 (seq-find (lambda (ov) (>= (overlay-start ov) eol)) sorted)))))
     (if next
-        (goto-char (overlay-start next))
+        (let ((id (overlay-get next 'magit-dash-patch-review-comment)))
+          (goto-char (overlay-start next))
+          (setq magit-dash-patch-review--active-comment-id id)
+          (message "Comment %s" id))
       (user-error "No next comment"))))
 
 (defun magit-dash-patch-review-previous-comment ()
-  "Jump to the previous inline comment thread."
+  "Jump to the previous inline comment thread, cycling multiple on one line."
   (interactive)
-  (let ((prev (car (last (seq-filter (lambda (ov) (< (overlay-start ov) (line-beginning-position)))
-                                     magit-dash-patch-review--overlays)))))
+  (let* ((sorted (magit-dash-patch-review--sorted-overlays))
+         (bol (line-beginning-position))
+         (eol (min (1+ (line-end-position)) (point-max)))
+         (here (seq-filter (lambda (ov)
+                             (and (>= (overlay-start ov) bol) (< (overlay-start ov) eol)))
+                           sorted))
+         (here-ids (seq-map (lambda (ov) (overlay-get ov 'magit-dash-patch-review-comment)) here))
+         (cur-pos (and magit-dash-patch-review--active-comment-id
+                       (seq-position here-ids magit-dash-patch-review--active-comment-id)))
+         (prev (cond
+                ((and cur-pos (> cur-pos 0))
+                 (nth (1- cur-pos) here))
+                (t
+                 (car (last (seq-filter (lambda (ov) (< (overlay-start ov) bol)) sorted)))))))
     (if prev
-        (goto-char (overlay-start prev))
+        (let ((id (overlay-get prev 'magit-dash-patch-review-comment)))
+          (goto-char (overlay-start prev))
+          (setq magit-dash-patch-review--active-comment-id id)
+          (message "Comment %s" id))
       (user-error "No previous comment"))))
 
 (defun magit-dash-patch-review-refresh ()
@@ -727,10 +915,15 @@ Omits the `resolved' key when reopening so unmodified `diff-review' stays clean.
          (base (and (hash-table-p data) (map-elt data "base")))
          (head (and (hash-table-p data) (map-elt data "head"))))
     (unless (and (fboundp 'diff-review-find-file)
+                 (stringp magit-dash-patch-review--file)
+                 (file-readable-p magit-dash-patch-review--file)
                  (stringp root) (file-directory-p root)
                  (zerop (call-process "git" nil nil nil "-C" root
                                       "rev-parse" "--is-inside-work-tree"))
-                 (stringp base) (not (equal base "patch")))
+                 (stringp base) (not (string-empty-p base)) (not (equal base "patch"))
+                 (zerop (call-process "git" nil nil nil "-C" root
+                                      "rev-parse" "--verify" "--end-of-options"
+                                      (concat base "^{tree}"))))
       (user-error "Cannot escalate to diff-review: no matching git repository and base revision"))
     (diff-review-find-file magit-dash-patch-review--file root base head)))
 
@@ -847,12 +1040,14 @@ Review JSON is stored centrally under `magit-dash-patch-review-dir'."
                  (buffer-substring-no-properties (point-min) (point-max))))
          (sha256 (magit-dash-patch-review--sha256 text))
          (slug (file-name-sans-extension (file-name-nondirectory expanded)))
-         (json-file (magit-dash-patch-review--json-path slug sha256))
-         (data (magit-dash-patch-review--ensure-json
-                json-file expanded sha256 "patch-file" root)))
-    (magit-dash-patch-review--show-buffer
-     (format "*patch-review: %s*" (file-name-nondirectory expanded))
-     text json-file expanded data)))
+         (json-file (magit-dash-patch-review--json-path slug sha256)))
+    (when (string-empty-p (string-trim text))
+      (user-error "Patch file is empty: %s" expanded))
+    (let ((data (magit-dash-patch-review--ensure-json
+                 json-file expanded sha256 "patch-file" root)))
+      (magit-dash-patch-review--show-buffer
+       (format "*patch-review: %s <%s>*" (file-name-nondirectory expanded) (substring sha256 0 8))
+       text json-file expanded data))))
 
 ;;;###autoload
 (defun magit-dash-patch-review-buffer (&optional buffer name)
@@ -879,12 +1074,13 @@ Snapshots both the patch text and its `diff-review/1' JSON centrally under
       (user-error "Buffer has no diff content to review"))
     (make-directory (file-name-directory snap-file) t)
     (unless (file-exists-p snap-file)
-      (with-temp-file snap-file
-        (insert text)))
+      (let ((coding-system-for-write 'utf-8-unix))
+        (with-temp-file snap-file
+          (insert text))))
     (let ((data (magit-dash-patch-review--ensure-json
                  json-file snap-file sha256 "buffer" root nil nil diff-args)))
       (magit-dash-patch-review--show-buffer
-       (format "*patch-review: %s*" slug)
+       (format "*patch-review: %s <%s>*" slug (substring sha256 0 8))
        text json-file snap-file data))))
 
 ;;;###autoload
@@ -894,14 +1090,25 @@ Snapshots both the patch text and its `diff-review/1' JSON centrally under
   (let* ((expanded (expand-file-name review-file))
          (data (magit-dash-review-json-read-file expanded))
          (ds (map-elt data "diff_source"))
-         (patch-file (and (hash-table-p ds) (map-elt ds "patch_path"))))
-    (unless (and (stringp patch-file) (file-readable-p patch-file))
-      (user-error "Review file %s does not reference a readable diff_source.patch_path" expanded))
-    (let ((text (with-temp-buffer
-                  (insert-file-contents patch-file)
-                  (buffer-substring-no-properties (point-min) (point-max)))))
+         (raw-patch (and (hash-table-p ds) (map-elt ds "patch_path")))
+         (patch-file (and (stringp raw-patch)
+                          (magit-dash-review-json-validate-patch-file
+                           raw-patch
+                           (magit-dash-review-json-patch-allowed-dirs expanded data)
+                           t))))
+    (unless patch-file
+      (user-error "Review file %s does not reference a valid diff_source.patch_path" expanded))
+    (let* ((text (with-temp-buffer
+                   (insert-file-contents patch-file)
+                   (buffer-substring-no-properties (point-min) (point-max))))
+           (sha256 (or (and (stringp (map-elt ds "patch_sha256"))
+                            (>= (length (map-elt ds "patch_sha256")) 8)
+                            (map-elt ds "patch_sha256"))
+                       (magit-dash-patch-review--sha256 text))))
+      (when (string-empty-p (string-trim text))
+        (user-error "Patch file is empty: %s" patch-file))
       (magit-dash-patch-review--show-buffer
-       (format "*patch-review: %s*" (file-name-nondirectory patch-file))
+       (format "*patch-review: %s <%s>*" (file-name-nondirectory patch-file) (substring sha256 0 8))
        text expanded patch-file data))))
 
 (provide 'magit-dash-patch-review)

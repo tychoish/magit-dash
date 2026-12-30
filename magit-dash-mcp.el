@@ -1310,14 +1310,26 @@ Splits repositories into `:dirty' and `:clean' vectors."
     (if (equal mode "draft")
         (let* ((diff-file (expand-file-name "review-diff.patch" artifact-dir))
                (diff-text (cond
-                           ((and (stringp patch-path) (file-readable-p patch-path))
-                            (with-temp-buffer
-                              (insert-file-contents patch-path)
-                              (buffer-substring-no-properties (point-min) (point-max))))
+                           ((and (stringp patch-path)
+                                 (not (string-empty-p (string-trim patch-path))))
+                            (let ((safe-patch (magit-dash-review-json-validate-patch-file
+                                               patch-path
+                                               (magit-dash-review-json-patch-allowed-dirs
+                                                review-file data)
+                                               t)))
+                              (with-temp-buffer
+                                (insert-file-contents safe-patch)
+                                (buffer-substring-no-properties (point-min) (point-max)))))
                            ((file-directory-p worktree)
                             (if (and head (not (string-empty-p head)))
-                                (magit-dash-mcp--git-output
-                                 worktree "diff" "-U5" (format "%s...%s" base head))
+                                (if (equal base "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+                                    (magit-dash-mcp--git-output worktree "diff" "-U5" base head)
+                                  (condition-case nil
+                                      (magit-dash-mcp--git-output
+                                       worktree "diff" "-U5" (format "%s...%s" base head))
+                                    (error
+                                     (magit-dash-mcp--git-output
+                                      worktree "diff" "-U5" base head))))
                               (magit-dash-mcp--git-output worktree "diff" "-U5" base)))
                            (t ""))))
           (magit-dash-mcp--ci-write-file diff-file diff-text)
@@ -1395,7 +1407,9 @@ Splits repositories into `:dirty' and `:clean' vectors."
         (body (plist-get args :body))
         (author (or (plist-get args :author) "agent-shell"))
         (resolve (when (plist-member args :resolve)
-                   (not (memq (plist-get args :resolve) '(nil :false :json-false))))))
+                   (if (memq (plist-get args :resolve) '(nil :false :json-false keep))
+                       :false
+                     t))))
     (condition-case err
         (progn
           (magit-dash-review-append-reply review-file comment-id author body resolve)
@@ -1407,27 +1421,8 @@ Splits repositories into `:dirty' and `:clean' vectors."
       (error (funcall done nil (list :error (error-message-string err)))))))
 
 (defun magit-dash-mcp--validate-review-file (review-file)
-  "Validate REVIEW-FILE path for agent comment writes; return expanded path."
-  (unless (and (stringp review-file) (not (string-empty-p (string-trim review-file))))
-    (error "Argument `review_file' is required"))
-  (when (file-remote-p review-file)
-    (error "Remote `review_file' paths are not allowed: %s" review-file))
-  (when (member ".." (split-string review-file "[/\\]" t))
-    (error "Directory traversal `..' is not allowed in `review_file': %s" review-file))
-  (let* ((expanded (expand-file-name review-file))
-         (true-rf (file-truename expanded))
-         (state-dir (and (boundp 'magit-dash-review-directory)
-                         magit-dash-review-directory
-                         (file-name-as-directory
-                          (file-truename (expand-file-name magit-dash-review-directory))))))
-    (unless (and (string-suffix-p ".json" expanded)
-                 (or (string-match-p "/\\(?:review\\|patches\\)/.+\\.json\\'" expanded)
-                     (and state-dir (string-prefix-p state-dir true-rf))))
-      (error "`review_file' must reside in a review/*.json or patches/*.json directory: %s"
-             review-file))
-    (unless (file-readable-p expanded)
-      (error "Review file does not exist or is unreadable: %s" expanded))
-    expanded))
+  "Validate REVIEW-FILE path for agent comment writes; return truename path."
+  (magit-dash-review-json-validate-review-file review-file t))
 
 (defun magit-dash-mcp--add-agent-comment (args)
   "Add an agent-authored draft comment to a `diff-review/1' file from ARGS."
@@ -1465,6 +1460,8 @@ Splits repositories into `:dirty' and `:clean' vectors."
         (error "`lines' must be [START END] with 1 <= START <= END")))
     (when (and side (not (member side '("LEFT" "RIGHT"))))
       (error "`diff_side' must be \"LEFT\" or \"RIGHT\""))
+    (unless (member kind '("comment" "redline" "suggestion" "summary"))
+      (error "`kind' must be one of comment, redline, suggestion, summary: %S" kind))
     (setf (map-elt comment "id") id
           (map-elt comment "origin") "agent"
           (map-elt comment "status") "draft"

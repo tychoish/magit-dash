@@ -490,17 +490,23 @@ When LINES is a 2-element sequence [first last], narrows to matching hunks."
 
 (declare-function magit-dash-patch-review-extract-hunk "magit-dash-patch-review" (patch-text path lines &optional side))
 
-(defun magit-dash-review--read-patch-hunk (data path lines side)
-  "Extract hunk for PATH, LINES, and SIDE from DATA's `patch_path'."
+(defun magit-dash-review--read-patch-hunk (review-file data path lines side)
+  "Extract hunk for PATH, LINES, and SIDE from DATA's `patch_path'.
+Validates `patch_path' relative to REVIEW-FILE and DATA before reading."
   (let* ((ds (map-elt data "diff_source"))
-         (patch-file (and (hash-table-p ds) (map-elt ds "patch_path"))))
-    (when (and (stringp patch-file) (file-readable-p patch-file)
+         (raw-patch (and (hash-table-p ds) (map-elt ds "patch_path"))))
+    (when (and (stringp raw-patch)
+               (not (string-empty-p (string-trim raw-patch)))
                (fboundp 'magit-dash-patch-review-extract-hunk))
-      (with-temp-buffer
-        (insert-file-contents patch-file)
-        (magit-dash-patch-review-extract-hunk
-         (buffer-substring-no-properties (point-min) (point-max))
-         path lines side)))))
+      (let ((patch-file (magit-dash-review-json-validate-patch-file
+                         raw-patch
+                         (magit-dash-review-json-patch-allowed-dirs review-file data)
+                         t)))
+        (with-temp-buffer
+          (insert-file-contents patch-file)
+          (magit-dash-patch-review-extract-hunk
+           (buffer-substring-no-properties (point-min) (point-max))
+           path lines side))))))
 
 (defun magit-dash-review-extract-findings (review-file &optional unresolved-only)
   "Extract review findings from REVIEW-FILE (diff-review/1 JSON).
@@ -546,7 +552,7 @@ local git worktree is available.  Each finding is returned as a plist."
               (hunk (cond
                      ((and (stringp embedded-hunk) (not (string-empty-p embedded-hunk)))
                       embedded-hunk)
-                     ((and path (magit-dash-review--read-patch-hunk data path lines side)))
+                     ((and path (magit-dash-review--read-patch-hunk file data path lines side)))
                      (path
                       (magit-dash-review--extract-file-hunk
                        (or worktree root) base head path lines)))))
@@ -576,15 +582,18 @@ local git worktree is available.  Each finding is returned as a plist."
 
 (defun magit-dash-review-append-reply (review-file comment-id author body &optional resolve)
   "Append a reply by AUTHOR with BODY to COMMENT-ID in REVIEW-FILE.
-When RESOLVE is non-nil, or when RESOLVE is nil and
-`magit-dash-review-agent-auto-resolve' is non-nil, also marks the thread
-resolved and sets its `local_resolved' intent marker.  A buffer visiting
-FILE with unsaved edits is not refreshed.  Returns the updated comment
-hash table."
+When RESOLVE is `:false', `:json-false', or `keep', explicitly leave the
+thread open even if `magit-dash-review-agent-auto-resolve' is non-nil.
+When RESOLVE is omitted or nil, fall back to
+`magit-dash-review-agent-auto-resolve'.  Any other non-nil value marks
+the thread resolved and sets its `local_resolved' intent marker.  A
+buffer visiting FILE with unsaved edits is not refreshed.  Returns the
+updated comment hash table."
   (let* ((file (expand-file-name review-file))
-         (should-resolve (if (null resolve)
-                             magit-dash-review-agent-auto-resolve
-                           resolve))
+         (should-resolve (cond
+                          ((memq resolve '(:false :json-false keep)) nil)
+                          ((null resolve) magit-dash-review-agent-auto-resolve)
+                          (t t)))
          (timestamp (format-time-string "%FT%T%:z"))
          (reply-ht (make-hash-table :test #'equal))
          (live-buf (find-buffer-visiting file))
@@ -3141,6 +3150,17 @@ failure messages."
                (path (or (plist-get f :path) "(review-wide)"))
                (line (plist-get f :line))
                (end-line (plist-get f :end-line))
+               (side (plist-get f :diff-side))
+               (kind (plist-get f :kind))
+               (severity (plist-get f :severity))
+               (suggestion (plist-get f :suggestion))
+               (meta (string-join
+                      (delq nil
+                            (list (format "id: `%s`" id)
+                                  (and side (format "side: %s" side))
+                                  (and kind (not (equal kind "comment")) (format "kind: %s" kind))
+                                  (and severity (format "severity: %s" severity))))
+                      ", "))
                (loc (cond
                      ((and line end-line (/= line end-line))
                       (format "%s:%d-%d" path line end-line))
@@ -3149,7 +3169,10 @@ failure messages."
                (body (or (plist-get f :body) ""))
                (hunk (or (plist-get f :hunk) "")))
           (concat
-           (format "%d. `%s` (id: `%s`):\n   %s\n" idx loc id body)
+           (format "%d. `%s` (%s):\n   %s\n" idx loc meta body)
+           (if (and (stringp suggestion) (not (string-empty-p suggestion)))
+               (format "   Suggested replacement:\n```suggestion\n%s\n```\n" suggestion)
+             "")
            (if (not (string-empty-p hunk))
                (format "```diff\n%s\n```\n" hunk)
              "")

@@ -58,9 +58,10 @@ It replaces the `send-to-agent' batch dispatch.")
 
 (defun magit-dash-review-hitl-sanitize-target (target)
   "Validate and normalize a `code-review' domain TARGET plist.
-Accepts both kebab-case (:review-file, :end-line) and MCP snake_case
-(:review_file, :end_line) keys.  Signals an error if paths contain `..',
-use remote TRAMP syntax, or point outside a `review/*.json' review file."
+Accepts both kebab-case (:review-file, :end-line, :diff-side) and MCP
+snake_case (:review_file, :end_line, :diff_side) keys.  Signals an error
+if paths contain `..', use remote TRAMP syntax, or point outside a
+`review/*.json' or `patches/*.json' review file."
   (unless (and (listp target) (keywordp (car target)))
     (error "Target must be a keyword plist: %S" target))
   (let* ((id (magit-dash-review-hitl--plist-get-any target :id))
@@ -69,29 +70,15 @@ use remote TRAMP syntax, or point outside a `review/*.json' review file."
          (path (magit-dash-review-hitl--plist-get-any target :path :file))
          (line (magit-dash-review-hitl--plist-get-any target :line))
          (end-line (magit-dash-review-hitl--plist-get-any target :end-line :end_line))
+         (diff-side (magit-dash-review-hitl--plist-get-any target :diff-side :diff_side))
+         (kind (magit-dash-review-hitl--plist-get-any target :kind))
+         (suggestion (magit-dash-review-hitl--plist-get-any target :suggestion))
          (severity (magit-dash-review-hitl--plist-get-any target :severity))
          (author (magit-dash-review-hitl--plist-get-any target :author))
          (body (magit-dash-review-hitl--plist-get-any target :body))
          (snippet (magit-dash-review-hitl--plist-get-any target :snippet))
          (hunk (magit-dash-review-hitl--plist-get-any target :hunk)))
-    (unless (and (stringp review-file) (not (string-empty-p review-file)))
-      (error "Target requires a `:review-file' string"))
-    (when (file-remote-p review-file)
-      (error "Remote `:review-file' paths are not allowed: %s" review-file))
-    (when (magit-dash-review-hitl--has-dotdot-p review-file)
-      (error "Directory traversal `..' is not allowed in `:review-file': %s" review-file))
-    (let ((expanded-rf (expand-file-name review-file))
-          (state-dir (and (boundp 'magit-dash-review-directory)
-                          magit-dash-review-directory
-                          (file-name-as-directory
-                           (file-truename
-                            (expand-file-name magit-dash-review-directory))))))
-      (unless (and (string-suffix-p ".json" expanded-rf)
-                   (or (string-match-p "/\\(?:review\\|patches\\)/.+\\.json\\'" expanded-rf)
-                       (and state-dir
-                            (string-prefix-p state-dir (file-truename expanded-rf)))))
-        (error "`:review-file' must reside in a `review/*.json' or `patches/*.json' directory: %s" review-file))
-      (setq review-file expanded-rf))
+    (setq review-file (magit-dash-review-json-validate-review-file review-file))
     (when worktree
       (unless (stringp worktree)
         (error "`:worktree' must be a string: %S" worktree))
@@ -118,17 +105,21 @@ use remote TRAMP syntax, or point outside a `review/*.json' review file."
     (when body
       (unless (stringp body)
         (error "`:body' must be a string: %S" body)))
-    (list :id id
-          :review-file review-file
-          :worktree worktree
-          :path path
-          :line line
-          :end-line (or end-line line)
-          :severity (or severity "medium")
-          :author (or author "reviewer")
-          :body (or body "")
-          :snippet snippet
-          :hunk hunk)))
+    (append
+     (list :id id
+           :review-file review-file
+           :worktree worktree
+           :path path
+           :line line
+           :end-line (or end-line line)
+           :severity (or severity "medium")
+           :author (or author "reviewer")
+           :body (or body "")
+           :snippet snippet
+           :hunk hunk)
+     (when diff-side (list :diff-side diff-side))
+     (when kind (list :kind kind))
+     (when suggestion (list :suggestion suggestion)))))
 
 (defun magit-dash-review-hitl-resolve-target (target)
   "Resolve a `code-review' domain TARGET plist.
@@ -245,6 +236,10 @@ Returns the normalized target plist when `:review-file' is valid, or nil."
                               :path (plist-get f :path)
                               :line (plist-get f :line)
                               :end-line (plist-get f :end-line)
+                              :diff-side (plist-get f :diff-side)
+                              :kind (plist-get f :kind)
+                              :suggestion (plist-get f :suggestion)
+                              :severity (plist-get f :severity)
                               :author (plist-get f :author)
                               :body (plist-get f :body)
                               :hunk (plist-get f :hunk))))
@@ -548,6 +543,10 @@ interactively and returns the created `hitl-plan' struct."
                               :path (plist-get f :path)
                               :line (plist-get f :line)
                               :end-line (plist-get f :end-line)
+                              :diff-side (plist-get f :diff-side)
+                              :kind (plist-get f :kind)
+                              :suggestion (plist-get f :suggestion)
+                              :severity (plist-get f :severity)
                               :author (plist-get f :author)
                               :body (plist-get f :body)
                               :hunk (plist-get f :hunk))))

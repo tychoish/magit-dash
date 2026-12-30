@@ -32,6 +32,9 @@
 (declare-function magit-dash-review-dirs "magit-dash-review" (root))
 (declare-function magit-dash-worktree-main-dir "magit-dash-worktree" (&optional directory))
 (declare-function diff-review-refresh "diff-review" ())
+(defvar magit-dash-review-directory)
+(defvar magit-dash-patch-review--file)
+(declare-function magit-dash-patch-review-refresh "magit-dash-patch-review" ())
 (declare-function code-review-api-pullreq "code-review-api" (repo number))
 (declare-function code-review-api-comments "code-review-api" (repo number))
 (declare-function code-review-api-upsert-comment "code-review-api" (repo number plist &key dry-run))
@@ -538,12 +541,119 @@ See `magit-dash-review-json-read-with-stamp', which also returns the file
 stamp for compare-and-swap writes."
   (car (magit-dash-review-json-read-with-stamp review-file)))
 
+(defun magit-dash-review-json--has-dotdot-p (path)
+  "Return non-nil if PATH contains a `..' directory traversal segment."
+  (and (stringp path)
+       (member ".." (split-string path "[/\\]" t))))
+
+(defun magit-dash-review-json-validate-review-file (review-file &optional must-exist)
+  "Validate REVIEW-FILE path using `file-truename'; return truename path.
+Rejects empty values, remote TRAMP paths, `..' traversal segments, and
+targets outside a `review/*.json', `patches/*.json', or
+`magit-dash-review-directory' location.  When MUST-EXIST is non-nil,
+also requires REVIEW-FILE to be a readable non-directory file."
+  (unless (and (stringp review-file) (not (string-empty-p (string-trim review-file))))
+    (error "Argument `review_file' is required"))
+  (when (file-remote-p review-file)
+    (error "Remote `review_file' paths are not allowed: %s" review-file))
+  (when (magit-dash-review-json--has-dotdot-p review-file)
+    (error "Directory traversal `..' is not allowed in `review_file': %s" review-file))
+  (let* ((expanded (expand-file-name review-file))
+         (true-rf (file-truename expanded))
+         (state-dir (and (boundp 'magit-dash-review-directory)
+                         magit-dash-review-directory
+                         (file-name-as-directory
+                          (file-truename (expand-file-name magit-dash-review-directory))))))
+    (when (file-remote-p true-rf)
+      (error "Remote `review_file' target is not allowed: %s" review-file))
+    (unless (and (string-suffix-p ".json" expanded)
+                 (string-suffix-p ".json" true-rf)
+                 (or (string-match-p "/\\(?:review\\|patches\\)/.+\\.json\\'" true-rf)
+                     (and state-dir (string-prefix-p state-dir true-rf))))
+      (error "`review_file' must reside in a review/*.json or patches/*.json directory: %s"
+             review-file))
+    (when must-exist
+      (unless (and (file-readable-p true-rf) (not (file-directory-p true-rf)))
+        (error "Review file does not exist or is unreadable: %s" review-file)))
+    true-rf))
+
+(defun magit-dash-review-json-patch-allowed-dirs (review-file &optional data)
+  "Return truename'd directories allowed to contain `diff_source.patch_path'.
+Includes REVIEW-FILE's directory, `magit-dash-review-directory' (if bound),
+and any safe local `root' or `magit_dash.worktree' directory in DATA."
+  (let* ((rf-dir (and (stringp review-file)
+                      (not (file-remote-p review-file))
+                      (file-name-directory (expand-file-name review-file))))
+         (state-dir (and (boundp 'magit-dash-review-directory)
+                         magit-dash-review-directory))
+         (md (and (hash-table-p data) (map-elt data "magit_dash")))
+         (raw-dirs (list rf-dir
+                         state-dir
+                         (and (hash-table-p data) (map-elt data "root"))
+                         (and (hash-table-p md) (map-elt md "worktree")))))
+    (thread-last raw-dirs
+                 (seq-filter (lambda (d)
+                               (and (stringp d)
+                                    (not (string-empty-p (string-trim d)))
+                                    (not (file-remote-p d))
+                                    (not (magit-dash-review-json--has-dotdot-p d)))))
+                 (seq-map (lambda (d)
+                            (file-name-as-directory (file-truename (expand-file-name d)))))
+                 (seq-uniq))))
+
+(defun magit-dash-review-json-validate-patch-file (patch-file allowed-dirs &optional must-exist)
+  "Validate PATCH-FILE against ALLOWED-DIRS using `file-truename'.
+Rejects empty values, TRAMP paths, `..' segments, non-`.patch'/`.diff'
+targets, and paths whose truename lies outside ALLOWED-DIRS.  When
+MUST-EXIST is non-nil, requires a readable non-directory file.  Returns
+the validated truename path."
+  (unless (and (stringp patch-file) (not (string-empty-p (string-trim patch-file))))
+    (error "Patch file path is required"))
+  (when (file-remote-p patch-file)
+    (error "Remote `patch_path' paths are not allowed: %s" patch-file))
+  (when (magit-dash-review-json--has-dotdot-p patch-file)
+    (error "Directory traversal `..' is not allowed in `patch_path': %s" patch-file))
+  (let* ((expanded (expand-file-name patch-file))
+         (true-pf (file-truename expanded))
+         (norm-dirs (seq-map (lambda (d)
+                               (file-name-as-directory (file-truename (expand-file-name d))))
+                             (seq-filter #'stringp allowed-dirs))))
+    (when (file-remote-p true-pf)
+      (error "Remote `patch_path' target is not allowed: %s" patch-file))
+    (unless (and (string-match-p "\\.\\(?:patch\\|diff\\)\\'" expanded)
+                 (string-match-p "\\.\\(?:patch\\|diff\\)\\'" true-pf))
+      (error "`patch_path' must refer to a .patch or .diff file: %s" patch-file))
+    (unless (seq-some (lambda (dir) (string-prefix-p dir true-pf)) norm-dirs)
+      (error "`patch_path' lies outside allowed directories: %s" patch-file))
+    (when must-exist
+      (unless (and (file-readable-p true-pf) (not (file-directory-p true-pf)))
+        (error "Patch file does not exist or is unreadable: %s" patch-file)))
+    true-pf))
+
+(defun magit-dash-review-json--find-live-buffer (file)
+  "Find live buffer visiting FILE or a patch-review buffer backed by FILE."
+  (or (find-buffer-visiting file)
+      (when (and (stringp file) (not (string-empty-p file)) (not (file-remote-p file)))
+        (let ((true-file (file-truename (expand-file-name file))))
+          (seq-find
+           (lambda (buf)
+             (and (buffer-live-p buf)
+                  (with-current-buffer buf
+                    (and (derived-mode-p 'magit-dash-patch-review-mode)
+                         (boundp 'magit-dash-patch-review--file)
+                         (stringp magit-dash-patch-review--file)
+                         (not (file-remote-p magit-dash-patch-review--file))
+                         (equal (file-truename (expand-file-name magit-dash-patch-review--file))
+                                true-file)))))
+           (buffer-list))))))
+
 (defun magit-dash-review-json-refresh-visiting-buffer (file)
   "Refresh the buffer visiting FILE after FILE changed on disk.
+Also matches live `magit-dash-patch-review-mode' buffers backed by FILE.
 Return non-nil when there is no such buffer or it was refreshed.  A modified
 buffer is never reverted or refreshed: message and return nil, so unsaved
 edits survive (saving it later asks about the newer file on disk)."
-  (let ((buf (find-buffer-visiting file)))
+  (let ((buf (magit-dash-review-json--find-live-buffer file)))
     (cond
      ((not (buffer-live-p buf)) t)
      ((buffer-modified-p buf)

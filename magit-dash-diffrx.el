@@ -108,6 +108,7 @@
 (declare-function magit-file-section-p "magit-diff" (section))
 (declare-function magit-status-setup-buffer "magit-status" (&optional directory))
 (declare-function magit-dash-pr "magit-dash-pr" ())
+(declare-function magit-dash-patch-review-file "magit-dash-patch-review" (patch-file &optional root))
 (declare-function magit-dash--repo-at-point "magit-dash" ())
 (declare-function magit-dash-repo-path "magit-dash" (repo))
 (declare-function magit-dash-review-analysis-refresh "magit-dash-review-analysis" (&optional file))
@@ -573,32 +574,35 @@ contiguous commit region is active."
              (fboundp 'magit-region-values))
     (let ((raw (magit-region-values '(commit branch) t)))
       (when (cdr raw)
-        (let* ((shas (seq-map
+        (let ((shas (seq-uniq
+                     (seq-map
                       (lambda (rev)
                         (or (magit-rev-parse-safe
                              "--verify" "--end-of-options" (concat rev "^{commit}"))
                             (user-error "Invalid commit in selection: %s" rev)))
-                      raw))
-               (new (car shas))
-               (old (car (last shas))))
-          ;; Handle --reverse logs by ordering old before new via ancestry.
-          (when (zerop (magit-git-exit-code "merge-base" "--is-ancestor" new old))
-            (let ((tmp old))
-              (setq old new
-                    new tmp)))
-          (let* ((has-parent (magit-rev-parse-safe "--verify" (concat old "^")))
-                 (base (or has-parent magit-dash-diffrx--empty-tree))
-                 (rev-args (if has-parent
-                               (list new (concat "^" base))
-                             (list new)))
-                 (range (apply #'magit-git-lines "rev-list" "--reverse" rev-args)))
-            (unless (seq-every-p (lambda (sha) (member sha range)) shas)
-              (user-error "Selected commits do not form one contiguous range of history"))
-            (deactivate-mark)
-            (list :base base
-                  :head new
-                  :range-mode "batch"
-                  :commits (vconcat range))))))))
+                      raw))))
+          (when (cdr shas)
+            (let ((new (car shas))
+                  (old (car (last shas))))
+              ;; Handle --reverse logs by ordering old before new via ancestry.
+              (when (zerop (magit-git-exit-code "merge-base" "--is-ancestor" new old))
+                (let ((tmp old))
+                  (setq old new
+                        new tmp)))
+              (let* ((has-parent (magit-rev-parse-safe "--verify" (concat old "^")))
+                     (base (or has-parent magit-dash-diffrx--empty-tree))
+                     (rev-args (if has-parent
+                                   (list new (concat "^" base))
+                                 (list new)))
+                     (range (apply #'magit-git-lines "rev-list" "--reverse" rev-args)))
+                (unless (and (= (length shas) (length range))
+                             (seq-every-p (lambda (sha) (member sha range)) shas))
+                  (user-error "Selected commits do not form one contiguous range of history"))
+                (deactivate-mark)
+                (list :base base
+                      :head new
+                      :range-mode "batch"
+                      :commits (vconcat range))))))))))
 
 ;;;###autoload
 (defun magit-dash-diffrx-review-dwim (&optional revision)
