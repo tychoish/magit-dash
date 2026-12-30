@@ -550,12 +550,65 @@ Calls ORIG with ROOT, OLD, and NEW when `magit-dash-review-directory' is nil."
 
 ;;; Navigation & Session Management
 
+(defconst magit-dash-diffrx--empty-tree
+  "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+  "Git empty tree object ID used as base when reviewing a root commit.")
+
+(defun magit-dash-diffrx--current-diff-args ()
+  "Return active Magit diff arguments as a list of strings, or nil."
+  (cond
+   ((and (boundp 'magit-buffer-diff-args)
+         (listp magit-buffer-diff-args)
+         magit-buffer-diff-args)
+    (copy-sequence magit-buffer-diff-args))
+   ((fboundp 'magit-diff-arguments)
+    (let ((parsed (ignore-errors (magit-diff-arguments))))
+      (and (consp parsed) (listp (car parsed)) (car parsed))))))
+
+(defun magit-dash-diffrx--resolve-log-region ()
+  "Resolve multi-commit selection in `magit-log-mode' to a plist, or nil.
+Returns (:base SHA :head SHA :range-mode MODE :commits VECTOR) when a
+contiguous commit region is active."
+  (when (and (derived-mode-p 'magit-log-mode)
+             (fboundp 'magit-region-values))
+    (let ((raw (magit-region-values '(commit branch) t)))
+      (when (cdr raw)
+        (let* ((shas (seq-map
+                      (lambda (rev)
+                        (or (magit-rev-parse-safe
+                             "--verify" "--end-of-options" (concat rev "^{commit}"))
+                            (user-error "Invalid commit in selection: %s" rev)))
+                      raw))
+               (new (car shas))
+               (old (car (last shas))))
+          ;; Handle --reverse logs by ordering old before new via ancestry.
+          (when (zerop (magit-git-exit-code "merge-base" "--is-ancestor" new old))
+            (let ((tmp old))
+              (setq old new
+                    new tmp)))
+          (let* ((has-parent (magit-rev-parse-safe "--verify" (concat old "^")))
+                 (base (or has-parent magit-dash-diffrx--empty-tree))
+                 (rev-args (if has-parent
+                               (list new (concat "^" base))
+                             (list new)))
+                 (range (apply #'magit-git-lines "rev-list" "--reverse" rev-args)))
+            (unless (seq-every-p (lambda (sha) (member sha range)) shas)
+              (user-error "Selected commits do not form one contiguous range of history"))
+            (deactivate-mark)
+            (list :base base
+                  :head new
+                  :range-mode "batch"
+                  :commits (vconcat range))))))))
+
 ;;;###autoload
 (defun magit-dash-diffrx-review-dwim (&optional revision)
   "Review REVISION or the commit/range selected in Magit with diff-review.
-A single revision reviews that commit against its first parent.  Ranges
-follow Magit's two-dot and three-dot semantics.  Without commit context,
-prompt for a commit or range; a prefix argument always prompts.
+Reuses Magit's standard diff selection and argument machinery:
+`magit-region-values' for multi-commit batches in `magit-log-mode'
+(including root commits via the empty tree), `magit-diff--dwim' for
+commits and two-dot/three-dot ranges, and `magit-diff-arguments' /
+`magit-buffer-diff-args' for recorded diff flags.  Without commit
+context, prompt for a commit or range; a prefix argument always prompts.
 Resolved revisions identify a persistent review in the review directory,
 so reopening the same comparison preserves its comments and viewed files."
   (interactive (list (and current-prefix-arg t)))
@@ -564,38 +617,60 @@ so reopening the same comparison preserves its comments and viewed files."
                    (magit-dash-repo-path (magit-dash--repo-at-point)))
               (magit-toplevel)
               (user-error "No Git repository here")))
-         (context (unless revision (magit-diff--dwim)))
-         (revision (or (and (stringp revision) revision)
-                       (pcase context
-                         (`(commit . ,commit) commit)
-                         ((pred stringp) context))
-                       (magit-read-range "Review commit or range" "HEAD")))
-         (range-p (and (stringp revision) (string-match-p "\\.\\." revision)))
-         (range (and range-p (magit-split-range revision)))
-         (head (and (stringp revision)
-                    (magit-rev-parse-safe "--verify" "--end-of-options"
-                                          (concat (if range-p (cdr range) revision)
-                                                  "^{commit}"))))
-         (base (and head
-                    (if range-p
-                        (and (car range)
-                             (magit-rev-parse-safe "--verify" "--end-of-options"
-                                                   (concat (car range) "^{commit}")))
-                      (or (magit-rev-parse-safe "--verify" (concat head "^"))
-                          (magit-git-string "hash-object" "-t" "tree" "/dev/null"))))))
-    (unless (and base head)
-      (user-error "Invalid review commit or range: %s" revision))
+         (batch (unless revision (magit-dash-diffrx--resolve-log-region)))
+         (diff-args (magit-dash-diffrx--current-diff-args))
+         base head range-mode commits)
+    (if batch
+        (setq base (plist-get batch :base)
+              head (plist-get batch :head)
+              range-mode (plist-get batch :range-mode)
+              commits (plist-get batch :commits))
+      (let* ((context (unless revision (magit-diff--dwim)))
+             (rev (or (and (stringp revision) revision)
+                      (pcase context
+                        (`(commit . ,commit) commit)
+                        ((pred stringp) context))
+                      (magit-read-range "Review commit or range" "HEAD")))
+             (three-dot-p (and (stringp rev) (string-match-p "\\.\\.\\." rev)))
+             (range-p (and (stringp rev) (string-match-p "\\.\\." rev)))
+             (range (and range-p (magit-split-range rev))))
+        (setq head (and (stringp rev)
+                        (magit-rev-parse-safe
+                         "--verify" "--end-of-options"
+                         (concat (if range-p (cdr range) rev) "^{commit}"))))
+        (setq base (and head
+                        (if range-p
+                            (and (car range)
+                                 (magit-rev-parse-safe
+                                  "--verify" "--end-of-options"
+                                  (concat (car range) "^{commit}")))
+                          (or (magit-rev-parse-safe "--verify" (concat head "^"))
+                              magit-dash-diffrx--empty-tree))))
+        (setq range-mode (cond
+                          (three-dot-p "three-dot")
+                          (range-p "two-dot")
+                          (t "single-commit")))
+        (unless (and base head)
+          (user-error "Invalid review commit or range: %s" rev))))
     (let* ((root (magit-toplevel))
            (file (expand-file-name (format "commits-%s-%s.json" base head)
                                    (magit-dash-review-dir root))))
       (unless (file-exists-p file)
-        (let ((data (make-hash-table :test #'equal)))
+        (let ((data (make-hash-table :test #'equal))
+              (source (make-hash-table :test #'equal)))
+          (setf (map-elt source "kind") "git-range"
+                (map-elt source "range_mode") range-mode)
+          (when diff-args
+            (setf (map-elt source "diff_args") (vconcat diff-args)))
+          (when commits
+            (setf (map-elt source "commits") commits))
           (setf (map-elt data "format") "diff-review/1"
                 (map-elt data "root") root
                 (map-elt data "base") base
                 (map-elt data "head") head
                 (map-elt data "viewed") (make-hash-table :test #'equal)
-                (map-elt data "comments") [])
+                (map-elt data "comments") []
+                (map-elt data "diff_source") source)
           (magit-dash-review-json-write-file file data :missing)))
       (diff-review-find-file file))))
 
@@ -921,6 +996,7 @@ to its line) in `diff-review'."
     ("rn"  "New independent diff"   magit-dash-diffrx-new-review)
     ("rf"  "Fresh (no comments)"    magit-dash-diffrx-fresh-review)
     ("rs"  "Switch review file"     magit-dash-diffrx-switch-review)
+    ("rp"  "Review patch file"      magit-dash-patch-review-file)
     ("rj"  "View raw JSON"          diff-review-toggle-raw)]
    ["Open & Exit"
     ("b"   "Open in code-review"    magit-dash-review-open-backend)

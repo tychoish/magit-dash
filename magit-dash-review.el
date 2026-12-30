@@ -488,12 +488,25 @@ When LINES is a 2-element sequence [first last], narrows to matching hunks."
           (setq diff-out (buffer-string))))
       (magit-dash-review--filter-diff-hunks diff-out lines))))
 
+(declare-function magit-dash-patch-review-extract-hunk "magit-dash-patch-review" (patch-text path lines &optional side))
+
+(defun magit-dash-review--read-patch-hunk (data path lines side)
+  "Extract hunk for PATH, LINES, and SIDE from DATA's `patch_path'."
+  (let* ((ds (map-elt data "diff_source"))
+         (patch-file (and (hash-table-p ds) (map-elt ds "patch_path"))))
+    (when (and (stringp patch-file) (file-readable-p patch-file)
+               (fboundp 'magit-dash-patch-review-extract-hunk))
+      (with-temp-buffer
+        (insert-file-contents patch-file)
+        (magit-dash-patch-review-extract-hunk
+         (buffer-substring-no-properties (point-min) (point-max))
+         path lines side)))))
+
 (defun magit-dash-review-extract-findings (review-file &optional unresolved-only)
   "Extract review findings from REVIEW-FILE (diff-review/1 JSON).
 When UNRESOLVED-ONLY is non-nil, only unresolved non-draft threads are
-included.  Each finding is returned as a plist with keys:
-  :id :gh-thread-id :path :lines :line :end-line :blob :author :body
-  :resolved :status :replies :hunk :worktree :root :base :head :review-file."
+included.  Uses embedded `diff_hunk' or `diff_source.patch_path' when no
+local git worktree is available.  Each finding is returned as a plist."
   (let* ((file (expand-file-name review-file))
          (data (magit-dash-review--read-json-file file))
          (root (map-elt data "root"))
@@ -520,6 +533,7 @@ included.  Each finding is returned as a plist with keys:
                       (t nil)))
               (line (and lines (>= (length lines) 1) (aref lines 0)))
               (end-line (and lines (>= (length lines) 2) (aref lines 1)))
+              (side (map-elt c "diff_side"))
               (replies-vec (or (map-elt c "replies") []))
               (replies (mapcar
                         (lambda (r)
@@ -528,15 +542,24 @@ included.  Each finding is returned as a plist with keys:
                                 :at (map-elt r "at")
                                 :body (map-elt r "body")))
                         (append replies-vec nil)))
-              (hunk (and path
-                         (magit-dash-review--extract-file-hunk
-                          (or worktree root) base head path lines))))
+              (embedded-hunk (map-elt c "diff_hunk"))
+              (hunk (cond
+                     ((and (stringp embedded-hunk) (not (string-empty-p embedded-hunk)))
+                      embedded-hunk)
+                     ((and path (magit-dash-review--read-patch-hunk data path lines side)))
+                     (path
+                      (magit-dash-review--extract-file-hunk
+                       (or worktree root) base head path lines)))))
          (list :id (map-elt c "id")
                :gh-thread-id (map-elt c "gh_thread_id")
                :path path
                :lines lines
                :line line
                :end-line end-line
+               :diff-side side
+               :kind (map-elt c "kind")
+               :suggestion (map-elt c "suggestion")
+               :severity (map-elt c "severity")
                :blob (map-elt c "blob")
                :author (map-elt c "author")
                :body (map-elt c "body")
@@ -3130,7 +3153,7 @@ failure messages."
            (if (not (string-empty-p hunk))
                (format "```diff\n%s\n```\n" hunk)
              "")
-           (format "   Reply command: `emacsclient --eval '(magit-dash-review-append-reply %S %S \"agent-shell\" \"<summary>\")'`\n"
+           (format "   Reply via MCP `magit_dash_review_reply` with `review_file`: `%s`, `comment_id`: `%s`, `author`: \"agent-shell\", and a concise `body` (use `magit_dash_review_add_comment` to add new draft findings).\n"
                    review-file id))))
       findings
       "\n"))))

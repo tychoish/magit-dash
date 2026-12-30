@@ -87,10 +87,10 @@ use remote TRAMP syntax, or point outside a `review/*.json' review file."
                            (file-truename
                             (expand-file-name magit-dash-review-directory))))))
       (unless (and (string-suffix-p ".json" expanded-rf)
-                   (or (string-match-p "/review/.+\\.json\\'" expanded-rf)
+                   (or (string-match-p "/\\(?:review\\|patches\\)/.+\\.json\\'" expanded-rf)
                        (and state-dir
                             (string-prefix-p state-dir (file-truename expanded-rf)))))
-        (error "`:review-file' must reside in a `review/*.json' directory: %s" review-file))
+        (error "`:review-file' must reside in a `review/*.json' or `patches/*.json' directory: %s" review-file))
       (setq review-file expanded-rf))
     (when worktree
       (unless (stringp worktree)

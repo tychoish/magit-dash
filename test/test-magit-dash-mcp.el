@@ -56,6 +56,7 @@ background MCP tool workers in-process."
                      "magit_dash_pr_ci_failures" "magit_dash_ci_fetch_artifacts"
                      "magit_dash_git_context" "magit_dash_pr_review_artifacts"
                      "magit_dash_review_context" "magit_dash_review_reply"
+                     "magit_dash_review_add_comment"
                      "chain_plan" "chain_resume"
                      "stack_show" "stack_sync"
                      "branch_update" "branch_resolve" "branch_verify")))
@@ -1046,4 +1047,71 @@ When ALL is non-nil omit `repo' so the author-wide collection is used."
                        (lambda (e r) (setq got (list e r))))
               (should (equal (plist-get (cadr got) :status) "ok"))
               (should (equal replied (list rf "c1" "agent-shell" "Done" t))))))
+      (delete-directory tmp t))))
+
+(ert-deftest magit-dash-mcp/review-add-comment-and-patch-context ()
+  "Test `magit_dash_review_add_comment' CAS writes, sanitization, and patch context."
+  (let* ((tmp (make-temp-file "md-mcp-patch-" t))
+         (patches-dir (expand-file-name "patches" tmp))
+         (rf (expand-file-name "sample.json" patches-dir))
+         (patch-file (expand-file-name "sample.patch" patches-dir))
+         (svc (mcpkit-get-service 'magit-dash))
+         (tools (mcpkit-service-tools svc))
+         (handler (mcpkit-tool-handler (gethash "magit_dash_review_add_comment" tools)))
+         got bad-got)
+    (unwind-protect
+        (progn
+          (make-directory patches-dir t)
+          (with-temp-file patch-file
+            (insert "diff --git a/a.el b/a.el\n--- a/a.el\n+++ b/a.el\n@@ -1,1 +1,1 @@\n-old\n+new\n"))
+          (with-temp-file rf
+            (insert (format "{\"format\":\"diff-review/1\",\"base\":\"patch\",\"viewed\":{},\"diff_source\":{\"kind\":\"patch-file\",\"patch_path\":%S},\"comments\":[]}\n"
+                            patch-file)))
+          ;; Add an agent-authored redline comment on LEFT line 1.
+          (funcall handler
+                   (list :review_file rf
+                         :path "a.el"
+                         :lines [1 1]
+                         :diff_side "LEFT"
+                         :kind "redline"
+                         :suggestion "kept"
+                         :severity "high"
+                         :diff_hunk "@@ -1,1 +1,1 @@\n-old\n+new"
+                         :body "Keep old behavior")
+                   (lambda (e r) (setq got (list e r))))
+          (should (null (car got)))
+          (should (equal (plist-get (cadr got) :status) "ok"))
+          (should (equal (plist-get (cadr got) :origin) "agent"))
+          (should (equal (plist-get (cadr got) :comment_status) "draft"))
+          (let* ((data (magit-dash-review-json-read-file rf))
+                 (c (aref (map-elt data "comments") 0)))
+            (should (equal (map-elt c "origin") "agent"))
+            (should (equal (map-elt c "status") "draft"))
+            (should (equal (map-elt c "diff_side") "LEFT"))
+            (should (equal (map-elt c "kind") "redline"))
+            (should (equal (map-elt c "suggestion") "kept"))
+            (should (equal (map-elt c "severity") "high"))
+            (should-not (map-contains-key c "resolved")))
+          ;; Path traversal rejected.
+          (funcall handler
+                   (list :review_file "/tmp/../etc/passwd.json" :body "bad")
+                   (lambda (e r) (setq bad-got (list e r))))
+          (should (plist-get (cadr bad-got) :error))
+          ;; Repo-less review_context reads patch_path in draft mode and includes metadata in findings mode.
+          (let ((draft-res (magit-dash-mcp--worker-review-context
+                            (list :review-file rf :mode "draft")))
+                (findings-res (magit-dash-mcp--worker-review-context
+                               (list :review-file rf :mode "findings" :unresolved-only nil))))
+            (should (equal (plist-get draft-res :status) "ok"))
+            (should (equal (plist-get findings-res :status) "ok"))
+            (should (= (plist-get findings-res :findings_count) 1))
+            (let ((md (with-temp-buffer
+                        (insert-file-contents
+                         (expand-file-name (plist-get findings-res :findings_file)
+                                           (plist-get findings-res :worktree)))
+                        (buffer-string))))
+              (should (string-match-p "side: LEFT" md))
+              (should (string-match-p "kind: redline" md))
+              (should (string-match-p "severity: high" md))
+              (should (string-match-p "kept" md)))))
       (delete-directory tmp t))))

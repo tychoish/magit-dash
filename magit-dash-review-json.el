@@ -559,6 +559,9 @@ edits survive (saving it later asks about the newer file on disk)."
         (cond
          ((and (derived-mode-p 'diff-review-mode) (fboundp 'diff-review-refresh))
           (diff-review-refresh))
+         ((and (derived-mode-p 'magit-dash-patch-review-mode)
+               (fboundp 'magit-dash-patch-review-refresh))
+          (magit-dash-patch-review-refresh))
          (t (revert-buffer t t t))))
       t))))
 

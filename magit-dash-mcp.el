@@ -1252,10 +1252,25 @@ Splits repositories into `:dirty' and `:clean' vectors."
                      (line (format "%s:%d" path line))
                      (t path)))
                (author (or (plist-get f :author) "reviewer"))
+               (side (plist-get f :diff-side))
+               (kind (plist-get f :kind))
+               (severity (plist-get f :severity))
+               (suggestion (plist-get f :suggestion))
+               (meta (string-join
+                      (delq nil
+                            (list (format "id: `%s`" id)
+                                  (format "by @%s" author)
+                                  (and side (format "side: %s" side))
+                                  (and kind (not (equal kind "comment")) (format "kind: %s" kind))
+                                  (and severity (format "severity: %s" severity))))
+                      ", "))
                (body (or (plist-get f :body) ""))
                (hunk (or (plist-get f :hunk) "")))
           (concat
-           (format "## %d. `%s` (id: `%s`, by @%s)\n\n%s\n" idx loc id author body)
+           (format "## %d. `%s` (%s)\n\n%s\n" idx loc meta body)
+           (if (and (stringp suggestion) (not (string-empty-p suggestion)))
+               (format "\n### Suggested Replacement\n\n```suggestion\n%s\n```\n" suggestion)
+             "")
            (if (not (string-empty-p hunk))
                (format "\n### Diff Context\n\n```diff\n%s\n```\n" hunk)
              ""))))
@@ -1280,23 +1295,31 @@ Splits repositories into `:dirty' and `:clean' vectors."
          (base (or (map-elt data "base") "HEAD"))
          (head (map-elt data "head"))
          (md (map-elt data "magit_dash"))
+         (ds (map-elt data "diff_source"))
+         (patch-path (and (hash-table-p ds) (map-elt ds "patch_path")))
          (worktree (file-name-as-directory
                     (expand-file-name
                      (or (plist-get spec :root)
                          (and (hash-table-p md) (map-elt md "worktree"))
-                         root
+                         (and (stringp root) (file-directory-p root) root)
+                         (file-name-directory review-file)
                          default-directory))))
          (slug (magit-dash-mcp--sanitize-artifact-name
                 (file-name-sans-extension (file-name-nondirectory review-file))))
          (artifact-dir (expand-file-name (format ".agent/diff-review/%s" slug) worktree)))
     (if (equal mode "draft")
         (let* ((diff-file (expand-file-name "review-diff.patch" artifact-dir))
-               (diff-text (if (file-directory-p worktree)
-                              (if (and head (not (string-empty-p head)))
-                                  (magit-dash-mcp--git-output
-                                   worktree "diff" "-U5" (format "%s...%s" base head))
-                                (magit-dash-mcp--git-output worktree "diff" "-U5" base))
-                            "")))
+               (diff-text (cond
+                           ((and (stringp patch-path) (file-readable-p patch-path))
+                            (with-temp-buffer
+                              (insert-file-contents patch-path)
+                              (buffer-substring-no-properties (point-min) (point-max))))
+                           ((file-directory-p worktree)
+                            (if (and head (not (string-empty-p head)))
+                                (magit-dash-mcp--git-output
+                                 worktree "diff" "-U5" (format "%s...%s" base head))
+                              (magit-dash-mcp--git-output worktree "diff" "-U5" base)))
+                           (t ""))))
           (magit-dash-mcp--ci-write-file diff-file diff-text)
           (list :status "ok"
                 :mode "draft"
@@ -1382,6 +1405,139 @@ Splits repositories into `:dirty' and `:clean' vectors."
                          :comment_id comment-id
                          :author author)))
       (error (funcall done nil (list :error (error-message-string err)))))))
+
+(defun magit-dash-mcp--validate-review-file (review-file)
+  "Validate REVIEW-FILE path for agent comment writes; return expanded path."
+  (unless (and (stringp review-file) (not (string-empty-p (string-trim review-file))))
+    (error "Argument `review_file' is required"))
+  (when (file-remote-p review-file)
+    (error "Remote `review_file' paths are not allowed: %s" review-file))
+  (when (member ".." (split-string review-file "[/\\]" t))
+    (error "Directory traversal `..' is not allowed in `review_file': %s" review-file))
+  (let* ((expanded (expand-file-name review-file))
+         (true-rf (file-truename expanded))
+         (state-dir (and (boundp 'magit-dash-review-directory)
+                         magit-dash-review-directory
+                         (file-name-as-directory
+                          (file-truename (expand-file-name magit-dash-review-directory))))))
+    (unless (and (string-suffix-p ".json" expanded)
+                 (or (string-match-p "/\\(?:review\\|patches\\)/.+\\.json\\'" expanded)
+                     (and state-dir (string-prefix-p state-dir true-rf))))
+      (error "`review_file' must reside in a review/*.json or patches/*.json directory: %s"
+             review-file))
+    (unless (file-readable-p expanded)
+      (error "Review file does not exist or is unreadable: %s" expanded))
+    expanded))
+
+(defun magit-dash-mcp--add-agent-comment (args)
+  "Add an agent-authored draft comment to a `diff-review/1' file from ARGS."
+  (let* ((file (magit-dash-mcp--validate-review-file (plist-get args :review_file)))
+         (body (plist-get args :body))
+         (path (plist-get args :path))
+         (raw-lines (plist-get args :lines))
+         (side (plist-get args :diff_side))
+         (hunk (plist-get args :diff_hunk))
+         (kind (or (plist-get args :kind) "comment"))
+         (suggestion (plist-get args :suggestion))
+         (severity (plist-get args :severity))
+         (author (or (plist-get args :author) "agent-shell"))
+         (lines (cond
+                 ((null raw-lines) nil)
+                 ((vectorp raw-lines) raw-lines)
+                 ((listp raw-lines) (vconcat raw-lines))
+                 (t (error "`lines' must be a 2-element integer array"))))
+         (now (format-time-string "%FT%T%:z"))
+         (id (substring (secure-hash 'sha1 (format "%s-%s-%S-%s-%d"
+                                                   file (or path "") lines now
+                                                   (random #xffffff)))
+                        0 12))
+         (comment (make-hash-table :test #'equal)))
+    (unless (and (stringp body) (not (string-empty-p (string-trim body))))
+      (error "Argument `body' must be a non-empty string"))
+    (when path
+      (when (or (not (stringp path)) (file-remote-p path) (file-name-absolute-p path)
+                (member ".." (split-string path "[/\\]" t)))
+        (error "`path' must be repository-relative without `..': %S" path)))
+    (when lines
+      (unless (and (= (length lines) 2)
+                   (integerp (aref lines 0)) (> (aref lines 0) 0)
+                   (integerp (aref lines 1)) (>= (aref lines 1) (aref lines 0)))
+        (error "`lines' must be [START END] with 1 <= START <= END")))
+    (when (and side (not (member side '("LEFT" "RIGHT"))))
+      (error "`diff_side' must be \"LEFT\" or \"RIGHT\""))
+    (setf (map-elt comment "id") id
+          (map-elt comment "origin") "agent"
+          (map-elt comment "status") "draft"
+          (map-elt comment "kind") kind
+          (map-elt comment "author") author
+          (map-elt comment "at") now
+          (map-elt comment "body") body
+          (map-elt comment "replies") [])
+    (when path (setf (map-elt comment "path") path))
+    (when lines (setf (map-elt comment "lines") lines))
+    (when side (setf (map-elt comment "diff_side") side))
+    (when (and (stringp hunk) (not (string-empty-p hunk)))
+      (setf (map-elt comment "diff_hunk") hunk))
+    (when (and (stringp suggestion) (not (string-empty-p suggestion)))
+      (setf (map-elt comment "suggestion") suggestion))
+    (when (and (stringp severity) (not (string-empty-p severity)))
+      (setf (map-elt comment "severity") severity))
+    (let ((attempt 0)
+          (done nil))
+      (while (not done)
+        (setq attempt (1+ attempt))
+        (let* ((pair (magit-dash-review-json-read-with-stamp file))
+               (data (car pair))
+               (stamp (cdr pair))
+               (comments (or (map-elt data "comments") [])))
+          (setf (map-elt data "comments") (vconcat comments (vector comment)))
+          (condition-case err
+              (progn
+                (magit-dash-review-json-write-file file data stamp)
+                (setq done t))
+            (magit-dash-review-json-conflict
+             (when (>= attempt 3)
+               (signal (car err) (cdr err))))))))
+    (magit-dash-review-json-refresh-visiting-buffer file)
+    (list :status "ok"
+          :review_file file
+          :comment_id id
+          :origin "agent"
+          :comment_status "draft"
+          :author author)))
+
+(mcpkit-register-tool "magit_dash_review_add_comment" 'magit-dash
+  :description "Append an agent-authored draft comment or redline (origin \"agent\", status \"draft\") to a diff-review/1 JSON file with path sanitization, CAS writes, and visiting-buffer refresh."
+  :async t
+  :input-schema
+  '(:type "object"
+    :properties (:review_file (:type "string"
+                               :description "Path to the diff-review/1 JSON file under review/ or patches/.")
+                :body (:type "string"
+                       :description "Comment or redline rationale.")
+                :path (:type "string"
+                       :description "Optional repository-relative file path.")
+                :lines (:type "array"
+                        :items (:type "integer")
+                        :description "Optional [START END] inclusive 1-indexed line range.")
+                :diff_side (:type "string"
+                            :enum ["LEFT" "RIGHT"]
+                            :description "Optional diff side anchor (LEFT for removed, RIGHT for added/context).")
+                :diff_hunk (:type "string"
+                            :description "Optional raw @@ hunk snippet for repo-less context.")
+                :kind (:type "string"
+                       :enum ["comment" "redline" "suggestion" "summary"]
+                       :description "Optional comment kind (default \"comment\").")
+                :suggestion (:type "string"
+                             :description "Optional structured replacement text.")
+                :severity (:type "string"
+                           :description "Optional severity label.")
+                :author (:type "string"
+                         :description "Optional author label (default \"agent-shell\")."))
+    :required ["review_file" "body"])
+  (condition-case err
+      (funcall done nil (magit-dash-mcp--add-agent-comment args))
+    (error (funcall done nil (list :error (error-message-string err))))))
 
 ;;;; Tools 6-7: chain_plan, chain_resume
 
