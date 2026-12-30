@@ -80,6 +80,8 @@
 (declare-function magit-merge-plain "magit-merge")
 (declare-function magit-git-rebase "magit-sequence")
 (declare-function magit-dash-actionable-refresh "magit-dash-actionable" ())
+(declare-function grepx-multi-grep "grepx-multi")
+(declare-function builder-elisp-lint-sweep-dashboard "builder-elisp-lint-sweep")
 
 (defvar magit-dash--inhibit-dashux nil
   "Non-nil prevents `magit-dash-mode' from enabling `dashux-mode'.")
@@ -5458,6 +5460,45 @@ When BACKGROUND is non-nil, runs each command in background."
                       chosen)))
              (magit-dash--execute-command-on-repo repo cmd-entry background)))
          repos)))))
+
+(defun magit-dash--tag-target-specs (tag)
+  "Return (:name NAME :path PATH) target plists for repositories with TAG."
+  (let ((repos (magit-dash--repos-for-tag tag t)))
+    (unless repos
+      (user-error "No repositories found with tag '%s" (symbol-name tag)))
+    (seq-map (lambda (r)
+               (list :name (magit-dash-repo-name r)
+                     :path (expand-file-name (magit-dash-repo-path r))))
+             repos)))
+
+;;;###autoload
+(defun magit-dash-group-grep (&optional tag pattern)
+  "Search PATTERN across repositories in tag group TAG via `grepx-multi'."
+  (interactive)
+  (unless (fboundp 'grepx-multi-grep)
+    (user-error "`grepx-multi' is not loaded; load grepx-multi.el first"))
+  (let* ((eff-tag (or tag (magit-dash--read-tag "Grep tag group: "
+                                                :require-match t)))
+         (targets (magit-dash--tag-target-specs eff-tag))
+         (query (or pattern
+                    (read-string (format "Grep [%s] pattern: "
+                                         (symbol-name eff-tag))
+                                 (thing-at-point 'symbol)))))
+    (grepx-multi-grep query targets
+                      :buffer-name (format "*grepx[%s]: %s*"
+                                           (symbol-name eff-tag) query))))
+
+;;;###autoload
+(defun magit-dash-group-lint (&optional tag rules)
+  "Open `builder-elisp-lint-sweep-dashboard' for repositories in TAG.
+Optional RULES restricts the sweep to listed rule ID symbols."
+  (interactive)
+  (unless (fboundp 'builder-elisp-lint-sweep-dashboard)
+    (user-error "`builder-elisp-lint-sweep' is not loaded"))
+  (let* ((eff-tag (or tag (magit-dash--read-tag "Lint tag group: "
+                                                :require-match t)))
+         (targets (magit-dash--tag-target-specs eff-tag)))
+    (builder-elisp-lint-sweep-dashboard targets rules)))
 
 (defun magit-dash--group-menu-title ()
   "Title for `magit-dash-group-menu'."
