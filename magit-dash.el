@@ -6237,13 +6237,7 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--repo-has-ci-p)
     ("cw"  "Trigger workflow" magit-dash-gh-workflow-run
      :inapt-if-not magit-dash--repo-has-ci-p)]
-   ["Upstream"
-    :if magit-dash--repo-has-upstream-repo-p
-    ("um"  "Merge upstream"  magit-dash-upstream-merge)
-    ("ur"  "Rebase upstream" magit-dash-upstream-rebase)
-    ("uf"  "Fetch upstream"  magit-dash-upstream-fetch)]
-  ]
-  [["Agent Shell"
+   ["Agent Shell"
     ("av"  "Actions needing attention" magit-dash-actionable-open)
     ("as"  "Open"           magit-dash-agent-shell
      :inapt-if-not magit-dash--agent-shell-project-buffers-p)
@@ -6251,11 +6245,7 @@ Indicates whether batch operations target all repos or marked repos."
     ("aq"  "Queue"          magit-dash-agent-shell-queue)
     ("ap"  "Workflows" magit-dash-agent-shell-workflow
      :inapt-if-not magit-dash--agent-shell-workflow-available-p)]
-   ["Cache"
-    ("ci"  "Info"      magit-dash-cache-info)
-    ("cr"  "Reset"     magit-dash-cache-reset-at-point
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("ce"  "Reset all"       magit-dash-cache-reset-all)]]
+  ]
   [["Repository"
     ("!"   "Magit dispatch"  magit-dash-magit-dispatch
      :inapt-if-not magit-dash--repo-at-point-p)
@@ -6326,7 +6316,18 @@ Indicates whether batch operations target all repos or marked repos."
      :transient t)
    ]
   ]
-  [["Tags"
+  [["Upstream"
+    :if magit-dash--repo-has-upstream-repo-p
+    ("um"  "Merge upstream"  magit-dash-upstream-merge)
+    ("ur"  "Rebase upstream" magit-dash-upstream-rebase)
+    ("uf"  "Fetch upstream"  magit-dash-upstream-fetch)]
+   ["Cache"
+    ("ci"  "Info"      magit-dash-cache-info)
+    ("cr"  "Reset"     magit-dash-cache-reset-at-point
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("ce"  "Reset all"       magit-dash-cache-reset-all)]
+
+   ["Tags"
     ("tn"  "New tag"         magit-dash-add-tag)
     ("tr"  "Remove tag"      magit-dash-remove-tag)
     ("td"  "Clear tags"      magit-dash-clear-tags)
