@@ -6443,8 +6443,7 @@ Indicates whether batch operations target all repos or marked repos."
     ("oo"  "Sync PRs to Org…" magit-dash-pr-status-sync)
     ("of"  "Visit Org file"  magit-dash-pr-status-visit-file)
     ("ot"  "Start timer"     magit-dash-pr-status-start-timer)
-    ("ox"  "Stop timer"      magit-dash-pr-status-stop-timer)]]
-)
+    ("ox"  "Stop timer"      magit-dash-pr-status-stop-timer)]])
 
 (defun magit-dash-default-sync ()
   "Run safe default sync (fetch, safe pull, safe push) for target repo(s)."
