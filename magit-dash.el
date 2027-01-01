@@ -6252,18 +6252,12 @@ Indicates whether batch operations target all repos or marked repos."
     ("d"   "Diff…"           magit-dash-magit-diff
      :inapt-if-not magit-dash--dirty-or-unknown-p)
    ]
-   ["Remote"
-    ("fr"  "Fetch"           magit-dash-fetch
+   ["PR chains"
+    ("wc"  "Plan PR chain merge" magit-dash-chain-plan
      :inapt-if-not magit-dash--repo-at-point-p)
-    ("rp"  "Pull"            magit-dash-pull
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("rs"  "Push"            magit-dash-push
-     :inapt-if-not magit-dash--repo-at-point-ahead-p)
-    ("y"   "Prune branches"  magit-dash-prune-branches
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("rr"  (lambda () (if (magit-dash--has-marks-p) "Refresh marked" "Refresh row"))
-     magit-dash-refresh-repo
-     :inapt-if-not magit-dash--can-refresh-repo-p)]]
+    ("wm"  "Resume PR chain"  magit-dash-chain-resume)
+    ("wu"  "Push PR chain"    magit-dash-chain-push-plan)
+    ("wv"  "View stack"       magit-dash-stack-open)]]
   [["Worktree"
     ("wp"  "Dispatch task"   magit-dash-open-worktree-dispatch
      :inapt-if-not magit-dash--repo-at-point-p)
@@ -6276,14 +6270,21 @@ Indicates whether batch operations target all repos or marked repos."
     ("ws"  "Sync symlinks"   magit-dash-worktree-sync-symlinks
      :inapt-if-not magit-dash--repo-at-point-p)
     ("wt"  "Toggle worktrees" magit-dash-toggle-worktrees
+     :inapt-if-not magit-dash--repo-at-point-p)]
+   ["Remote"
+    ("fr"  "Fetch"           magit-dash-fetch
      :inapt-if-not magit-dash--repo-at-point-p)
-   ]
-   ["PR chains"
-    ("wc"  "Plan PR chain merge" magit-dash-chain-plan
+    ("rp"  "Pull"            magit-dash-pull
      :inapt-if-not magit-dash--repo-at-point-p)
-    ("wm"  "Resume PR chain"  magit-dash-chain-resume)
-    ("wu"  "Push PR chain"    magit-dash-chain-push-plan)
-    ("wv"  "View stack"       magit-dash-stack-open)]
+    ("rs"  "Push"            magit-dash-push
+     :inapt-if-not magit-dash--repo-at-point-ahead-p)
+    ("y"   "Prune branches"  magit-dash-prune-branches
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("rr"  (lambda () (if (magit-dash--has-marks-p) "Refresh marked" "Refresh row"))
+     magit-dash-refresh-repo
+     :inapt-if-not magit-dash--can-refresh-repo-p)]
+
+
    [:description magit-dash--batch-group-title
     ("SPC" "Toggle mark"     magit-dash-toggle-mark
      :inapt-if-not magit-dash--repo-at-point-p
