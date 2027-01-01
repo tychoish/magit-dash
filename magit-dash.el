@@ -6290,7 +6290,8 @@ Indicates whether batch operations target all repos or marked repos."
     ("rr"  (lambda () (if (magit-dash--has-marks-p) "Refresh marked" "Refresh row"))
      magit-dash-refresh-repo
      :inapt-if-not magit-dash--can-refresh-repo-p)]
-   ["Worktree"
+  ]
+  [["Worktree"
     ("wp"  "Dispatch task"   magit-dash-open-worktree-dispatch
      :inapt-if-not magit-dash--repo-at-point-p)
     ("wa"  "Add"             magit-dash-worktree-add
@@ -6323,7 +6324,8 @@ Indicates whether batch operations target all repos or marked repos."
     ("mu"  "Mark unpushed"   magit-dash-mark-unpushed
      :transient t)
    ]
-   ["Tags"
+  ]
+  [["Tags"
     ("tn"  "New tag"         magit-dash-add-tag)
     ("tr"  "Remove tag"      magit-dash-remove-tag)
     ("td"  "Clear tags"      magit-dash-clear-tags)
@@ -6353,7 +6355,8 @@ Indicates whether batch operations target all repos or marked repos."
      :if magit-dash--has-missing-bootstrap-repos-p)
     ("rm" "Refresh marked"   magit-dash-refresh-marked
      :inapt-if-not magit-dash--has-marks-p)]
-   ["Manage"
+  ]
+  [["Manage"
     ("ac"  "Auto-commit"     magit-dash-commit
      :inapt-if-not magit-dash--has-auto-commit-p)
     ("cs"  "Auto-commit only" magit-dash-auto-commit-only
@@ -6383,7 +6386,8 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--repo-at-point-p)
     ("sb"  "Bump submodules" magit-dash-bump-submodules-menu
      :inapt-if-not magit-dash--repo-at-point-p)]
-   ["PR status (Org)"
+  ]
+  [["PR status (Org)"
     ("os"  (lambda () (if (magit-dash--has-marks-p) "Sync marked" "Sync this view"))
      magit-dash-pr-status-sync-here)
     ("oo"  "Sync PRs to Org…" magit-dash-pr-status-sync)
