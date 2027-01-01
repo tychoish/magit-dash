@@ -4274,7 +4274,7 @@ The bug was that add-text-properties returns t, not the modified string."
     (should (equal "Batch (marked)" (magit-dash--name-column-title))))
   (let* ((layout (get 'magit-dash-menu 'transient--layout))
          (rows (aref layout 2))
-         (row2 (aref (nth 2 rows) 2))
+         (row2 (aref (nth 3 rows) 2))
          (batch-col (seq-find (lambda (col)
                                 (eq (plist-get (aref col 1) :description)
                                     'magit-dash--batch-group-title))
@@ -5465,13 +5465,13 @@ The bug was that add-text-properties returns t, not the modified string."
 
 ;;;; Worktree, CI, and Tag Filtering Enhancements
 
-(ert-deftest magit-dash/transient-menu-worktree-in-third-row ()
-  "Worktree group is located in the third row of `magit-dash-menu'."
+(ert-deftest magit-dash/transient-menu-worktree-in-fourth-row ()
+  "Worktree group is located in the fourth row of `magit-dash-menu'."
   (let* ((layout (get 'magit-dash-menu 'transient--layout))
          (rows (aref layout 2))
          (row1 (aref (nth 0 rows) 2))
-         (row2 (aref (nth 1 rows) 2))
-         (row3 (aref (nth 2 rows) 2))
+         (row2 (aref (nth 2 rows) 2))
+         (row3 (aref (nth 3 rows) 2))
          (row1-cols (if (vectorp row1) (append row1 nil) row1))
          (row2-cols (if (vectorp row2) (append row2 nil) row2))
          (row3-cols (if (vectorp row3) (append row3 nil) row3))

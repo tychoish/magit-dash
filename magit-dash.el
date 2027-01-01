@@ -6242,7 +6242,8 @@ Indicates whether batch operations target all repos or marked repos."
     ("um"  "Merge upstream"  magit-dash-upstream-merge)
     ("ur"  "Rebase upstream" magit-dash-upstream-rebase)
     ("uf"  "Fetch upstream"  magit-dash-upstream-fetch)]
-   ["Agent Shell"
+  ]
+  [["Agent Shell"
     ("av"  "Actions needing attention" magit-dash-actionable-open)
     ("as"  "Open"           magit-dash-agent-shell
      :inapt-if-not magit-dash--agent-shell-project-buffers-p)
