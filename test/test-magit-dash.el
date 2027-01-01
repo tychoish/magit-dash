@@ -222,18 +222,18 @@
   ":auto-fetch produces a single fetch step."
   (let ((magit-dash-repo-list nil))
     (magit-dash-register :name "r" :path "/tmp/r" :auto-fetch t)
-    (let ((steps (magit-dash--auto-sync-steps (car magit-dash-repo-list))))
+    (let ((steps (magit-dash--auto-sync-op-symbols (car magit-dash-repo-list))))
       (should (= 1 (length steps)))
-      (should (equal "fetch" (caar steps))))))
+      (should (eq :fetch (car steps))))))
 
 (ert-deftest magit-dash/auto-sync-steps-pull-implies-fetch ()
   ":auto-pull produces fetch then pull steps."
   (let ((magit-dash-repo-list nil))
     (magit-dash-register :name "r" :path "/tmp/r" :auto-pull t)
-    (let ((steps (magit-dash--auto-sync-steps (car magit-dash-repo-list))))
+    (let ((steps (magit-dash--auto-sync-op-symbols (car magit-dash-repo-list))))
       (should (= 2 (length steps)))
-      (should (equal "fetch" (caar steps)))
-      (should (equal "pull" (car (cadr steps)))))))
+      (should (eq :fetch (car steps)))
+      (should (eq :pull (cadr steps))))))
 
 (ert-deftest magit-dash/register-tags ()
   ":tags list of symbols is stored correctly."
@@ -911,14 +911,14 @@ Covers plain repos and submodules, whose module directory is self-contained."
 (ert-deftest magit-dash/sync-repo-errors-when-no-repos ()
   "Signals user-error when no repos have auto-sync configured."
   (cl-letf (((symbol-value 'magit-dash-repo-list) nil)
-            ((symbol-function 'magit-dash--auto-sync-steps) #'ignore))
+            ((symbol-function 'magit-dash--auto-sync-op-symbols) #'ignore))
     (should-error (magit-dash-sync-repo) :type 'user-error)))
 
 (ert-deftest magit-dash/sync-repo-errors-when-none-configured ()
   "Signals user-error when repos exist but none have auto-sync steps."
   (cl-letf (((symbol-value 'magit-dash-repo-list)
              (list (magit-dash-repo--make :name "fake" :path "/tmp/fake")))
-            ((symbol-function 'magit-dash--auto-sync-steps) (lambda (_) nil)))
+            ((symbol-function 'magit-dash--auto-sync-op-symbols) (lambda (_) nil)))
     (should-error (magit-dash-sync-repo) :type 'user-error)))
 
 (ert-deftest magit-dash/sync-repo-calls-async-on-selected ()
@@ -928,7 +928,7 @@ target directly to the repo struct."
   (let* ((fake-repo (magit-dash-repo--make :name "my-repo" :path "/tmp/my-repo"))
          (called-with nil))
     (cl-letf (((symbol-value 'magit-dash-repo-list) (list fake-repo))
-              ((symbol-function 'magit-dash--auto-sync-steps) (lambda (_) '(fetch)))
+              ((symbol-function 'magit-dash--auto-sync-op-symbols) (lambda (_) '(fetch)))
               ((symbol-function 'annotated-completing-read)
                (lambda (_table &rest _) fake-repo))
               ((symbol-function 'magit-dash--auto-sync-async)
@@ -1878,7 +1878,8 @@ dashboard buffer."
          (magit-dash--batch-all t)
          (batched-repos nil))
     (cl-letf (((symbol-function 'magit-dash--batch-run)
-               (lambda (repos _op _label &optional _done)
+               (lambda (repos op _label &optional _done)
+                 (should (eq op #'magit-dash--auto-commit-only-async))
                  (setq batched-repos (seq-map #'magit-dash-repo-name repos)))))
       (magit-dash-commit-all))
     (should (= 1 (length batched-repos)))

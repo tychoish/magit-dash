@@ -76,7 +76,7 @@ Skips silently when:
                                          (member (magit-dash-repo-name r) repos))
                                        magit-dash-repo-list)
                          magit-dash-repo-list))
-           (targets (seq-filter #'magit-dash--auto-sync-steps candidates)))
+           (targets (seq-filter #'magit-dash--auto-sync-op-symbols candidates)))
       (when targets
         (magit-dash--batch-run targets #'magit-dash--auto-sync-async "timer-sync")))))
 

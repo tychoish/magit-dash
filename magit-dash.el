@@ -2181,27 +2181,11 @@ status passed to ON-COMPLETE."
                      repo op :post
                      (lambda (&rest _) (funcall on-complete status text))))))))))
 
-(defun magit-dash--auto-sync-steps (repo)
-  "Return an ordered list of (LABEL . FN) pairs for REPO's configured auto ops.
-Steps are: fetch (when :auto-fetch or :auto-pull), pull (when :auto-pull),
-commit (when :auto-commit), push (when :auto-push)."
-  (seq-filter
-   #'identity
-   (list
-    (when (or (magit-dash-repo-auto-fetch repo) (magit-dash-repo-auto-pull repo))
-      (cons "fetch" (lambda (cb) (magit-dash--auto-fetch-async repo cb))))
-    (when (magit-dash-repo-auto-pull repo)
-      (cons "pull" (lambda (cb) (magit-dash--auto-pull-async repo cb))))
-    (when (magit-dash-repo-auto-commit repo)
-      (cons "commit" (lambda (cb) (magit-dash--auto-commit-async repo cb))))
-    (when (magit-dash-repo-auto-push repo)
-      (cons "push" (lambda (cb) (magit-dash--auto-push-async repo cb)))))))
-
 (defun magit-dash--has-sync-configured-p (repo)
   "Return non-nil when REPO has any sync operation configured.
 This checks for default pipeline steps (fetch/pull/commit/push) or a
 `:hooks' `:sync' `:operation' override."
-  (or (magit-dash--auto-sync-steps repo)
+  (or (magit-dash--auto-sync-op-symbols repo)
       (magit-dash--repo-operation repo :sync)))
 
 (defun magit-dash--auto-commit-or-sync-p (repo)
@@ -4860,7 +4844,7 @@ Displays a summary message and refreshes the dashboard when all complete."
       (user-error "No repositories have :auto-commit configured"))
     (magit-dash--batch-run
      repos
-     #'magit-dash--auto-commit-async
+     #'magit-dash--auto-commit-only-async
      "magit-dash commit"
      (lambda (_) (magit-dash--maybe-refresh repos)))))
 
