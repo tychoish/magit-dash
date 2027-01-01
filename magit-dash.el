@@ -6245,8 +6245,7 @@ Indicates whether batch operations target all repos or marked repos."
     ("aq"  "Queue"          magit-dash-agent-shell-queue)
     ("ap"  "Workflows" magit-dash-agent-shell-workflow
      :inapt-if-not magit-dash--agent-shell-workflow-available-p)]
-  ]
-  [["Repository"
+   ["Repository"
     ("!"   "Magit dispatch"  magit-dash-magit-dispatch
      :inapt-if-not magit-dash--repo-at-point-p)
     ("RET" "Status"          magit-dash-magit-status
@@ -6315,8 +6314,7 @@ Indicates whether batch operations target all repos or marked repos."
     ("mu"  "Mark unpushed"   magit-dash-mark-unpushed
      :transient t)
    ]
-  ]
-  [["Upstream"
+   ["Upstream"
     :if magit-dash--repo-has-upstream-repo-p
     ("um"  "Merge upstream"  magit-dash-upstream-merge)
     ("ur"  "Rebase upstream" magit-dash-upstream-rebase)
@@ -6388,8 +6386,7 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--repo-at-point-p)
     ("sb"  "Bump submodules" magit-dash-bump-submodules-menu
      :inapt-if-not magit-dash--repo-at-point-p)]
-  ]
-  [["PR status (Org)"
+   ["PR status (Org)"
     ("os"  (lambda () (if (magit-dash--has-marks-p) "Sync marked" "Sync this view"))
      magit-dash-pr-status-sync-here)
     ("oo"  "Sync PRs to Org…" magit-dash-pr-status-sync)
