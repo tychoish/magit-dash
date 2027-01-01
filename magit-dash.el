@@ -6238,7 +6238,6 @@ Indicates whether batch operations target all repos or marked repos."
     ("cw"  "Trigger workflow" magit-dash-gh-workflow-run
      :inapt-if-not magit-dash--repo-has-ci-p)]
    ["Agent Shell"
-    ("av"  "Actions needing attention" magit-dash-actionable-open)
     ("as"  "Open"           magit-dash-agent-shell
      :inapt-if-not magit-dash--agent-shell-project-buffers-p)
     ("an"  "New"            magit-dash-agent-shell-new)
@@ -6253,21 +6252,6 @@ Indicates whether batch operations target all repos or marked repos."
     ("d"   "Diff…"           magit-dash-magit-diff
      :inapt-if-not magit-dash--dirty-or-unknown-p)
    ]
-   ["Reviews"
-    ("cd"  "Review commit/range" magit-dash-diffrx-review-dwim
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("cu"  "Review uncommitted"  magit-dash-diff-review-uncommitted
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("cv"  "Recent reviews…"     magit-dash-diffrx-open-recent)
-    ("lc"  "Log (current)"   magit-dash-magit-log
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("lf"  "Log…"            magit-dash-magit-log-full
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("cc" "Commit"          magit-dash-magit-commit
-     :inapt-if-not magit-dash--dirty-or-unknown-p)
-    ("ga"  "Stage all"       magit-dash-stage-all
-     :inapt-if-not magit-dash--dirty-or-unknown-p)
-   ]
    ["Remote"
     ("fr"  "Fetch"           magit-dash-fetch
      :inapt-if-not magit-dash--repo-at-point-p)
@@ -6279,8 +6263,7 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--repo-at-point-p)
     ("rr"  (lambda () (if (magit-dash--has-marks-p) "Refresh marked" "Refresh row"))
      magit-dash-refresh-repo
-     :inapt-if-not magit-dash--can-refresh-repo-p)]
-  ]
+     :inapt-if-not magit-dash--can-refresh-repo-p)]]
   [["Worktree"
     ("wp"  "Dispatch task"   magit-dash-open-worktree-dispatch
      :inapt-if-not magit-dash--repo-at-point-p)
@@ -6324,11 +6307,25 @@ Indicates whether batch operations target all repos or marked repos."
     ("cr"  "Reset"     magit-dash-cache-reset-at-point
      :inapt-if-not magit-dash--repo-at-point-p)
     ("ce"  "Reset all"       magit-dash-cache-reset-all)]
-
    ["Tags"
     ("tn"  "New tag"         magit-dash-add-tag)
     ("tr"  "Remove tag"      magit-dash-remove-tag)
     ("td"  "Clear tags"      magit-dash-clear-tags)
+   ]]
+  [["Reviews"
+    ("cd"  "Review commit/range" magit-dash-diffrx-review-dwim
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("cu"  "Review uncommitted"  magit-dash-diff-review-uncommitted
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("cv"  "Recent reviews…"     magit-dash-diffrx-open-recent)
+    ("lc"  "Log (current)"   magit-dash-magit-log
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("lf"  "Log…"            magit-dash-magit-log-full
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("cc" "Commit"          magit-dash-magit-commit
+     :inapt-if-not magit-dash--dirty-or-unknown-p)
+    ("ga"  "Stage all"       magit-dash-stage-all
+     :inapt-if-not magit-dash--dirty-or-unknown-p)
    ]
    ["Batch actions"
     ("ad"  "Dispatch workflow" magit-dash-dispatch-workflow)
@@ -6355,7 +6352,60 @@ Indicates whether batch operations target all repos or marked repos."
      :if magit-dash--has-missing-bootstrap-repos-p)
     ("rm" "Refresh marked"   magit-dash-refresh-marked
      :inapt-if-not magit-dash--has-marks-p)]
-  ]
+   ["Dashboard"
+    ("pr"  "PR views…"       magit-dash-pr-views-menu)
+    ("nt"  (lambda () (if magit-dash--tag-filter
+                         (format "Filter by tag [%s]"
+                                 (if (listp magit-dash--tag-filter)
+                                     (mapconcat #'symbol-name magit-dash--tag-filter ", ")
+                                   magit-dash--tag-filter))
+                       "Filter by tag"))
+     magit-dash-filter-by-tag)
+    ("nu"  (lambda () (if (eq magit-dash--predicate-filter 'unpushed)
+                         "Filter unpushed [on]"
+                       "Filter unpushed"))
+     magit-dash-filter-unpushed)
+    ("nm"  "Filter marked"   magit-dash-filter-marked
+     :inapt-if-not magit-dash--has-marks-p)
+    ("av"  "Items needing attention" magit-dash-actionable-open)
+    ("nv"  "Open view buffer" magit-dash-open-view)
+    ("nx"  "Clear filters"   magit-dash-clear-filter
+     :inapt-if-not (lambda () (or magit-dash--tag-filter magit-dash--predicate-filter)))
+    ("tg"  "Group menu…"     magit-dash-group-menu)
+    ("rt"  "Refresh by tag"  magit-dash-refresh-by-tag)
+]
+   ["Visibility"
+    ("hr"  (lambda () (if (magit-dash--has-marks-p) "Hide marked" "Hide repo"))
+     magit-dash-hide-repo
+     :inapt-if-not magit-dash--can-hide-p
+     :transient t)
+    ("hc"  (lambda () (format "Hide clear%s"
+                              (if magit-dash--hidden-paths
+                                  (format " (%d)" (length magit-dash--hidden-paths))
+                                "")))
+     magit-dash-unhide-all
+     :inapt-if-not magit-dash--has-hidden-p
+     :transient t)
+    ("hu"  "Unhide repo…"
+     magit-dash-unhide-repo
+     :inapt-if-not magit-dash--has-hidden-p
+     :transient t)
+    ("hs"  "Hide/unhide (ACR)…"
+     magit-dash-hide-select
+     :transient t)
+    ("nb"  (lambda () (if magit-dash-render-branch-name-as-basename
+                          "Branch basename [on]"
+                        "Branch basename [off]"))
+     magit-dash-toggle-branch-basename
+     :transient t)
+    ("nw"  (lambda () (if magit-dash-branch-show-worktree-name
+                          "Branch worktree name [on]"
+                        "Branch worktree name [off]"))
+     magit-dash-toggle-branch-worktree-name
+     :transient t)
+    ("tc"  "Toggle column"   magit-dash-toggle-column)
+    ("gg"  "Refresh"         magit-dash-refresh)
+    ("q"   "Quit"            magit-dash-quit-window)]]
   [["Manage"
     ("ac"  "Auto-commit"     magit-dash-commit
      :inapt-if-not magit-dash--has-auto-commit-p)
@@ -6392,58 +6442,8 @@ Indicates whether batch operations target all repos or marked repos."
     ("oo"  "Sync PRs to Org…" magit-dash-pr-status-sync)
     ("of"  "Visit Org file"  magit-dash-pr-status-visit-file)
     ("ot"  "Start timer"     magit-dash-pr-status-start-timer)
-    ("ox"  "Stop timer"      magit-dash-pr-status-stop-timer)]
-   ["Dashboard"
-    ("pr"  "PR views…"       magit-dash-pr-views-menu)
-    ("nt"  (lambda () (if magit-dash--tag-filter
-                         (format "Filter by tag [%s]"
-                                 (if (listp magit-dash--tag-filter)
-                                     (mapconcat #'symbol-name magit-dash--tag-filter ", ")
-                                   magit-dash--tag-filter))
-                       "Filter by tag"))
-     magit-dash-filter-by-tag)
-    ("nu"  (lambda () (if (eq magit-dash--predicate-filter 'unpushed)
-                         "Filter unpushed [on]"
-                       "Filter unpushed"))
-     magit-dash-filter-unpushed)
-    ("nm"  "Filter marked"   magit-dash-filter-marked
-     :inapt-if-not magit-dash--has-marks-p)
-    ("nv"  "Open view buffer" magit-dash-open-view)
-    ("nx"  "Clear filters"   magit-dash-clear-filter
-     :inapt-if-not (lambda () (or magit-dash--tag-filter magit-dash--predicate-filter)))
-    ("tg"  "Group menu…"     magit-dash-group-menu)
-    ("rt"  "Refresh by tag"  magit-dash-refresh-by-tag)
-    ("hr"  (lambda () (if (magit-dash--has-marks-p) "Hide marked" "Hide repo"))
-     magit-dash-hide-repo
-     :inapt-if-not magit-dash--can-hide-p
-     :transient t)
-    ("hc"  (lambda () (format "Hide clear%s"
-                              (if magit-dash--hidden-paths
-                                  (format " (%d)" (length magit-dash--hidden-paths))
-                                "")))
-     magit-dash-unhide-all
-     :inapt-if-not magit-dash--has-hidden-p
-     :transient t)
-    ("hu"  "Unhide repo…"
-     magit-dash-unhide-repo
-     :inapt-if-not magit-dash--has-hidden-p
-     :transient t)
-    ("hs"  "Hide/unhide (ACR)…"
-     magit-dash-hide-select
-     :transient t)
-    ("nb"  (lambda () (if magit-dash-render-branch-name-as-basename
-                          "Branch basename [on]"
-                        "Branch basename [off]"))
-     magit-dash-toggle-branch-basename
-     :transient t)
-    ("nw"  (lambda () (if magit-dash-branch-show-worktree-name
-                          "Branch worktree name [on]"
-                        "Branch worktree name [off]"))
-     magit-dash-toggle-branch-worktree-name
-     :transient t)
-    ("tc"  "Toggle column"   magit-dash-toggle-column)
-    ("gg"  "Refresh"         magit-dash-refresh)
-    ("q"   "Quit"            magit-dash-quit-window)]])
+    ("ox"  "Stop timer"      magit-dash-pr-status-stop-timer)]]
+)
 
 (defun magit-dash-default-sync ()
   "Run safe default sync (fetch, safe pull, safe push) for target repo(s)."
