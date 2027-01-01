@@ -752,5 +752,132 @@ Creates fixtures inside REPO."
       (when (buffer-live-p file-buf) (kill-buffer file-buf))
       (delete-directory repo t))))
 
+;;; Experience 7: Uncommitted and/or Unpushed Review
+
+(defun magit-dash-diffrx-test/make-repo-with-origin ()
+  "Create a throwaway git repo with a bare origin and tracking main branch.
+Returns (REPO . ORIGIN)."
+  (let* ((origin (file-name-as-directory (make-temp-file "mdtest-origin-" t)))
+         (repo (magit-dash-diffrx-test/make-repo)))
+    (magit-dash-diffrx-test/git origin "init" "-q" "--bare" "-b" "main")
+    (magit-dash-diffrx-test/git repo "remote" "add" "origin" origin)
+    (magit-dash-diffrx-test/git repo "push" "-q" "-u" "origin" "main")
+    (cons repo origin)))
+
+(ert-deftest magit-dash-diffrx-test/uncommitted-clean-and-untracked-errors ()
+  "Command signals clear `user-error' messages when nothing is diffable."
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((repo (magit-dash-diffrx-test/make-repo))
+           (pair (magit-dash-diffrx-test/make-repo-with-origin))
+           (tracked-repo (car pair))
+           (origin (cdr pair))
+           (state-dir (expand-file-name "state/diff-review/" default-directory))
+           (magit-dash-review-directory state-dir))
+      (unwind-protect
+          (progn
+            ;; Clean repo with no upstream.
+            (let ((err (should-error
+                        (magit-dash-diff-review-uncommitted nil repo)
+                        :type 'user-error)))
+              (should (string-match-p "no upstream" (error-message-string err))))
+            ;; Untracked file only.
+            (with-temp-file (expand-file-name "new.txt" repo) (insert "hi\n"))
+            (let ((err (should-error
+                        (magit-dash-diff-review-uncommitted nil repo)
+                        :type 'user-error)))
+              (should (string-match-p "1 untracked file" (error-message-string err))))
+            ;; Clean repo up to date with upstream.
+            (let ((err (should-error
+                        (magit-dash-diff-review-uncommitted nil tracked-repo)
+                        :type 'user-error)))
+              (should (string-match-p "up to date with origin/main"
+                                      (error-message-string err))))
+            ;; Explicit unpushed scope without upstream.
+            (let ((err (should-error
+                        (magit-dash-diff-review-uncommitted 'unpushed repo)
+                        :type 'user-error)))
+              (should (string-match-p "no upstream" (error-message-string err)))))
+        (delete-directory repo t)
+        (delete-directory tracked-repo t)
+        (delete-directory origin t)))))
+
+(ert-deftest magit-dash-diffrx-test/uncommitted-and-unpushed-scopes ()
+  "Command writes the expected review JSON for worktree, unpushed, and both."
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((pair (magit-dash-diffrx-test/make-repo-with-origin))
+           (repo (car pair))
+           (origin (cdr pair))
+           (state-dir (expand-file-name "state/diff-review/" default-directory))
+           (magit-dash-review-directory state-dir)
+           (opened nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'diff-review-find-file)
+                     (lambda (f &rest _) (push f opened) f)))
+            ;; 1. Uncommitted tracked change only (staged + unstaged).
+            (with-temp-file (expand-file-name "a.txt" repo) (insert "staged\n"))
+            (magit-dash-diffrx-test/git repo "add" "a.txt")
+            (let* ((f (magit-dash-diff-review-uncommitted nil repo))
+                   (d (magit-dash-review-json-read-file f))
+                   (ds (map-elt d "diff_source")))
+              (should (equal (map-elt d "base") "HEAD"))
+              (should-not (map-contains-key d "head"))
+              (should (equal (map-elt ds "kind") "worktree")))
+            ;; 2. Commit it -> unpushed only.
+            (magit-dash-diffrx-test/git repo "commit" "-q" "-m" "local commit")
+            (let* ((f (magit-dash-diff-review-uncommitted nil repo))
+                   (d (magit-dash-review-json-read-file f))
+                   (ds (map-elt d "diff_source")))
+              (should (equal (map-elt d "base") "origin/main"))
+              (should (equal (map-elt d "head") "HEAD"))
+              (should (equal (map-elt ds "kind") "unpushed"))
+              (should (equal (map-elt ds "upstream") "origin/main")))
+            ;; 3. Add unstaged change -> both uncommitted and unpushed.
+            (with-temp-file (expand-file-name "a.txt" repo) (insert "wip\n"))
+            (let* ((f (magit-dash-diff-review-uncommitted nil repo))
+                   (d (magit-dash-review-json-read-file f))
+                   (ds (map-elt d "diff_source"))
+                   (c (make-hash-table :test #'equal)))
+              (should (equal (map-elt d "base") "origin/main"))
+              (should-not (map-contains-key d "head"))
+              (should (equal (map-elt ds "kind") "worktree+unpushed"))
+              (should (equal (map-elt ds "upstream") "origin/main"))
+              ;; Reopening preserves existing comments and viewed entries.
+              (setf (map-elt c "id") "keep1")
+              (setf (map-elt c "body") "Keep me")
+              (setf (map-elt d "comments") (vector c))
+              (setf (map-elt (map-elt d "viewed") "a.txt") "abc")
+              (magit-dash-review-json-write-file f d (cdr (magit-dash-review-json-read-with-stamp f)))
+              (let* ((f2 (magit-dash-diff-review-uncommitted 'both repo))
+                     (d2 (magit-dash-review-json-read-file f2)))
+                (should (equal f f2))
+                (should (= (length (map-elt d2 "comments")) 1))
+                (should (equal (map-elt (map-elt d2 "viewed") "a.txt") "abc"))))
+            ;; 4. Explicit uncommitted scope ignores unpushed commits.
+            (let* ((f (magit-dash-diff-review-uncommitted 'uncommitted repo))
+                   (d (magit-dash-review-json-read-file f)))
+              (should (equal (map-elt d "base") "HEAD"))
+              (should-not (map-contains-key d "head"))
+              (should (equal (map-elt (map-elt d "diff_source") "kind") "worktree")))
+            (should (= (length opened) 5)))
+        (delete-directory repo t)
+        (delete-directory origin t)))))
+
+(ert-deftest magit-dash-diffrx-test/uncommitted-bindings ()
+  "`magit-dash-diff-review-uncommitted' is wired into menus and keymaps."
+  (should (member "ru" (magit-dash-diffrx-test/transient-keys
+                        'magit-dash-diffrx-overview-menu)))
+  (should (member "gu" (magit-dash-diffrx-test/transient-keys
+                        'magit-dash-diffrx-file-menu)))
+  (when (locate-library "diff-review")
+    (require 'diff-review)
+    (unwind-protect
+        (progn
+          (magit-dash-diffrx-mode 1)
+          (should (eq (keymap-lookup diff-review-mode-map "r u")
+                      #'magit-dash-diff-review-uncommitted))
+          (should (eq (keymap-lookup diff-review-file-command-map "g u")
+                      #'magit-dash-diff-review-uncommitted)))
+      (magit-dash-diffrx-mode -1))))
+
 (provide 'test-magit-dash-diffrx)
 ;;; test-magit-dash-diffrx.el ends here

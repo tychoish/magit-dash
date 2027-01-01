@@ -3299,6 +3299,7 @@ right-aligned."
     (keymap-set m "c o" #'magit-dash-commit)
     (keymap-set m "c s" #'magit-dash-auto-commit-only)
     (keymap-set m "c d" #'magit-dash-diffrx-review-dwim)
+    (keymap-set m "c u" #'magit-dash-diff-review-uncommitted)
     (keymap-set m "c f" #'magit-dash-gh-ci-fetch-at-point)
     (keymap-set m "c x" #'magit-dash-gh-ci-fix-at-point)
     (keymap-set m "c w" #'magit-dash-gh-workflow-run)
@@ -6277,6 +6278,8 @@ Indicates whether batch operations target all repos or marked repos."
     ("d"   "Diff…"           magit-dash-magit-diff
      :inapt-if-not magit-dash--dirty-or-unknown-p)
     ("cd"  "Review commit/range" magit-dash-diffrx-review-dwim
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("cu"  "Review uncommitted"  magit-dash-diff-review-uncommitted
      :inapt-if-not magit-dash--repo-at-point-p)
     ("lc"  "Log (current)"   magit-dash-magit-log
      :inapt-if-not magit-dash--repo-at-point-p)

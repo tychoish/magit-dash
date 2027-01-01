@@ -678,6 +678,205 @@ so reopening the same comparison preserves its comments and viewed files."
           (magit-dash-review-json-write-file file data :missing)))
       (diff-review-find-file file))))
 
+(defun magit-dash-diffrx--git-output (dir &rest args)
+  "Run git ARGS in DIR and return (EXIT-CODE . TRIMMED-OUTPUT)."
+  (with-temp-buffer
+    (let ((code (apply #'call-process "git" nil t nil
+                       "-C" (expand-file-name dir) args)))
+      (cons code (string-trim (buffer-string))))))
+
+(defun magit-dash-diffrx--uncommitted-state (dir)
+  "Inspect git working tree and upstream state for DIR.
+Returns a plist with `:root', `:has-head', `:dirty-tracked',
+`:untracked', `:upstream', and `:ahead'."
+  (let ((top-res (magit-dash-diffrx--git-output
+                  dir "rev-parse" "--show-toplevel")))
+    (unless (zerop (car top-res))
+      (user-error "Not a git repository: %s" dir))
+    (let* ((root (file-name-as-directory (cdr top-res)))
+           (head-res (magit-dash-diffrx--git-output
+                      root "rev-parse" "--verify" "--quiet" "HEAD^{commit}"))
+           (has-head (zerop (car head-res)))
+           (status-res (magit-dash-diffrx--git-output
+                        root "status" "--porcelain=v1"))
+           (status-lines (if (and (zerop (car status-res))
+                                  (not (string-empty-p (cdr status-res))))
+                             (split-string (cdr status-res) "\n" t)
+                           nil))
+           (untracked (seq-count (lambda (l) (string-prefix-p "??" l))
+                                 status-lines))
+           (dirty-tracked (- (length status-lines) untracked))
+           (up-res (when has-head
+                     (magit-dash-diffrx--git-output
+                      root "rev-parse" "--abbrev-ref"
+                      "--symbolic-full-name" "@{upstream}")))
+           (upstream (and up-res
+                          (zerop (car up-res))
+                          (not (string-empty-p (cdr up-res)))
+                          (cdr up-res)))
+           (ahead-res (when upstream
+                        (magit-dash-diffrx--git-output
+                         root "rev-list" "--count"
+                         (concat upstream "..HEAD"))))
+           (ahead (if (and ahead-res (zerop (car ahead-res)))
+                      (string-to-number (cdr ahead-res))
+                    0)))
+      (list :root root
+            :has-head has-head
+            :dirty-tracked dirty-tracked
+            :untracked untracked
+            :upstream upstream
+            :ahead ahead))))
+
+(defun magit-dash-diffrx--uncommitted-resolve-target (state scope)
+  "Resolve review target plist from git STATE and SCOPE.
+SCOPE is one of `auto' (or nil), `both', `uncommitted', or `unpushed'.
+Signals `user-error' when there is nothing matching to review."
+  (let* ((root (plist-get state :root))
+         (has-head (plist-get state :has-head))
+         (dirty (plist-get state :dirty-tracked))
+         (untracked (plist-get state :untracked))
+         (upstream (plist-get state :upstream))
+         (ahead (plist-get state :ahead))
+         (dirty-p (> dirty 0))
+         (ahead-p (> ahead 0))
+         (untracked-note (if (> untracked 0)
+                             (format " (%d untracked file%s not in git diff)"
+                                     untracked (if (= untracked 1) "" "s"))
+                           ""))
+         (eff-scope (or scope 'auto)))
+    (unless has-head
+      (user-error "Repository has no commits yet: %s" root))
+    (pcase eff-scope
+      ('uncommitted
+       (unless dirty-p
+         (user-error "No uncommitted tracked changes in %s%s"
+                     root untracked-note))
+       (list :base "HEAD" :head nil :kind "worktree" :stem-prefix "worktree"
+             :summary (format "uncommitted changes vs HEAD (%d file%s)%s"
+                              dirty (if (= dirty 1) "" "s")
+                              (if upstream "" " [no upstream]"))))
+      ('unpushed
+       (unless upstream
+         (user-error "Branch has no upstream configured in %s" root))
+       (unless ahead-p
+         (user-error "No unpushed commits ahead of %s in %s" upstream root))
+       (list :base upstream :head "HEAD" :kind "unpushed" :stem-prefix "unpushed"
+             :summary (format "%d unpushed commit%s vs %s"
+                              ahead (if (= ahead 1) "" "s") upstream)))
+      ('both
+       (unless (or dirty-p ahead-p)
+         (user-error "No uncommitted or unpushed changes in %s%s"
+                     root untracked-note))
+       (list :base (or upstream "HEAD") :head nil
+             :kind (if upstream "worktree+unpushed" "worktree")
+             :stem-prefix (if upstream "uncommitted-unpushed" "worktree")
+             :summary (if upstream
+                          (format "uncommitted (%d) + unpushed (%d) vs %s%s"
+                                  dirty ahead upstream untracked-note)
+                        (format "uncommitted changes vs HEAD (%d file%s)%s"
+                                dirty (if (= dirty 1) "" "s") untracked-note))))
+      ('auto
+       (cond
+        ((and dirty-p ahead-p)
+         (list :base upstream :head nil :kind "worktree+unpushed"
+               :stem-prefix "uncommitted-unpushed"
+               :summary (format "uncommitted (%d) + unpushed (%d) vs %s%s"
+                                dirty ahead upstream untracked-note)))
+        (ahead-p
+         (list :base upstream :head "HEAD" :kind "unpushed"
+               :stem-prefix "unpushed"
+               :summary (format "%d unpushed commit%s vs %s"
+                                ahead (if (= ahead 1) "" "s") upstream)))
+        (dirty-p
+         (list :base "HEAD" :head nil :kind "worktree"
+               :stem-prefix "worktree"
+               :summary (format "uncommitted changes vs HEAD (%d file%s)%s"
+                                dirty (if (= dirty 1) "" "s")
+                                (if upstream "" " [no upstream]"))))
+        (t
+         (cond
+          ((> untracked 0)
+           (user-error "No uncommitted tracked or unpushed changes in %s%s"
+                       root untracked-note))
+          (upstream
+           (user-error "No uncommitted or unpushed changes in %s (up to date with %s)"
+                       root upstream))
+          (t
+           (user-error "No uncommitted changes in %s (no upstream configured)"
+                       root))))))
+      (_ (user-error "Unknown review scope: %S" eff-scope)))))
+
+(defconst magit-dash-diffrx--uncommitted-scopes
+  '(("auto"        auto        "Uncommitted and/or unpushed automatically")
+    ("both"        both        "Combined working tree + unpushed vs upstream")
+    ("uncommitted" uncommitted "Working tree changes (staged + unstaged) vs HEAD")
+    ("unpushed"    unpushed    "Unpushed commits (upstream..HEAD)"))
+  "Interactive scope choices for `magit-dash-diff-review-uncommitted'.")
+
+;;;###autoload
+(defun magit-dash-diff-review-uncommitted (&optional scope dir)
+  "Open `diff-review' for uncommitted and/or unpushed changes in DIR.
+When SCOPE is nil or `auto', picks combined uncommitted+unpushed when both
+exist, unpushed commits when only ahead of upstream, or working tree
+changes against HEAD when dirty.  With a prefix argument, prompt for
+SCOPE (`auto', `both', `uncommitted', or `unpushed').  DIR defaults to
+the repo at point in `magit-dash-mode' or the current git toplevel."
+  (interactive
+   (list (when current-prefix-arg
+           (let* ((table (seq-map (lambda (e) (cons (car e) (nth 2 e)))
+                                  magit-dash-diffrx--uncommitted-scopes))
+                  (choice (if (fboundp 'annotated-completing-read)
+                              (annotated-completing-read
+                               table
+                               :prompt "Review scope: "
+                               :require-match t
+                               :sort-fn #'identity)
+                            (completing-read "Review scope: " table nil t))))
+             (nth 1 (assoc choice magit-dash-diffrx--uncommitted-scopes))))))
+  (let* ((target-dir (or (and dir (expand-file-name dir))
+                         (and (derived-mode-p 'magit-dash-mode)
+                              (magit-dash-repo-path (magit-dash--repo-at-point)))
+                         (and (fboundp 'magit-toplevel) (magit-toplevel))
+                         (user-error "No Git repository here")))
+         (state (magit-dash-diffrx--uncommitted-state target-dir))
+         (target (magit-dash-diffrx--uncommitted-resolve-target state scope))
+         (root (plist-get state :root))
+         (base (plist-get target :base))
+         (head (plist-get target :head))
+         (kind (plist-get target :kind))
+         (upstream (plist-get state :upstream))
+         (wt-name (file-name-nondirectory (directory-file-name root)))
+         (stem (format "%s-%s" (plist-get target :stem-prefix) wt-name))
+         (file (expand-file-name (format "%s.json" stem)
+                                 (magit-dash-review-dir root)))
+         (pair (when (file-exists-p file)
+                 (magit-dash-review-json-read-with-stamp file)))
+         (data (or (car pair) (make-hash-table :test #'equal)))
+         (stamp (if pair (cdr pair) :missing))
+         (source (make-hash-table :test #'equal)))
+    (setf (map-elt source "kind") kind)
+    (when upstream
+      (setf (map-elt source "upstream") upstream))
+    (setf (map-elt data "format") "diff-review/1"
+          (map-elt data "root") root
+          (map-elt data "base") base
+          (map-elt data "diff_source") source)
+    (if head
+        (setf (map-elt data "head") head)
+      (map-delete data "head"))
+    (unless (hash-table-p (map-elt data "viewed"))
+      (setf (map-elt data "viewed") (make-hash-table :test #'equal)))
+    (unless (vectorp (map-elt data "comments"))
+      (setf (map-elt data "comments") []))
+    (magit-dash-review-json-write-file file data stamp)
+    (when (fboundp 'magit-dash-review--refresh-visiting-buffer)
+      (magit-dash-review--refresh-visiting-buffer file))
+    (logx-echo "diff-review: %s" (plist-get target :summary))
+    (if (fboundp 'diff-review-find-file)
+        (diff-review-find-file file)
+      (find-file file))))
+
 (defun magit-dash-diffrx--current-root ()
   "Return the git repository root for the current diff-review context."
   (let* ((review (and (fboundp 'diff-review--review-buffer)
@@ -998,6 +1197,7 @@ to its line) in `diff-review'."
     ("at"  "Toggle analysis mode"   magit-dash-review-analysis-mode)]]
   [["Sessions"
     ("rn"  "New independent diff"   magit-dash-diffrx-new-review)
+    ("ru"  "Uncommitted / unpushed" magit-dash-diff-review-uncommitted)
     ("rf"  "Fresh (no comments)"    magit-dash-diffrx-fresh-review)
     ("rs"  "Switch review file"     magit-dash-diffrx-switch-review)
     ("rp"  "Review patch file"      magit-dash-patch-review-file)
@@ -1039,6 +1239,7 @@ to its line) in `diff-review'."
     ("s"   "Submit to GitHub"       magit-dash-review-submit)]]
   [["Sessions"
     ("gn"  "New independent diff"   magit-dash-diffrx-new-review)
+    ("gu"  "Uncommitted / unpushed" magit-dash-diff-review-uncommitted)
     ("gf"  "Fresh (no comments)"    magit-dash-diffrx-fresh-review)
     ("gs"  "Switch review file"     magit-dash-diffrx-switch-review)]
    ["Open & Exit"
@@ -1123,6 +1324,7 @@ to its line) in `diff-review'."
       (magit-dash-diffrx--bind-key diff-review-mode-map "r"
                                    (make-sparse-keymap))
       (magit-dash-diffrx--bind-key diff-review-mode-map "r n" #'magit-dash-diffrx-new-review)
+      (magit-dash-diffrx--bind-key diff-review-mode-map "r u" #'magit-dash-diff-review-uncommitted)
       (magit-dash-diffrx--bind-key diff-review-mode-map "r f" #'magit-dash-diffrx-fresh-review)
       (magit-dash-diffrx--bind-key diff-review-mode-map "r s" #'magit-dash-diffrx-switch-review)
       (magit-dash-diffrx--bind-key diff-review-mode-map "r j" #'diff-review-toggle-raw))
@@ -1133,6 +1335,7 @@ to its line) in `diff-review'."
       (magit-dash-diffrx--bind-key diff-review-file-command-map "f" #'magit-dash-diffrx-comment-file)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g m" #'magit-dash-diffrx-open-magit)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g n" #'magit-dash-diffrx-new-review)
+      (magit-dash-diffrx--bind-key diff-review-file-command-map "g u" #'magit-dash-diff-review-uncommitted)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g f" #'magit-dash-diffrx-fresh-review)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g s" #'magit-dash-diffrx-switch-review)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g h" #'magit-dash-diffrx-toggle-comments))
