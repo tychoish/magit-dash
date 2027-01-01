@@ -3490,25 +3490,38 @@ review-wide summary comment thread (`id: \"ears-criteria\"')."
 
 ;;; ACR Unified Review Selector
 
+(defun magit-dash-review-files-in-dirs (dirs)
+  "Return readable review JSON files in DIRS, newest first.
+Search recursively, excluding dotfiles and worktrees subdirectories at
+any depth.  Return canonical paths, deduplicated across directories."
+  (let ((seen (make-hash-table :test #'equal))
+        (files nil))
+    (seq-do
+     (lambda (dir)
+       (seq-do
+        (lambda (jf)
+          (let ((rel (file-relative-name jf dir)))
+            (unless (or (string-prefix-p "." (file-name-nondirectory jf))
+                        (string-match-p "\\(?:\\`\\|/\\)worktrees/" rel)
+                        (not (file-regular-p jf))
+                        (not (file-readable-p jf)))
+              (let ((true (file-truename jf)))
+                (unless (map-elt seen true)
+                  (setf (map-elt seen true) t)
+                  (push (cons (float-time
+                               (file-attribute-modification-time
+                                (file-attributes true)))
+                              true)
+                        files))))))
+        (ignore-errors (directory-files-recursively dir "\\.json\\'"))))
+     dirs)
+    (thread-last files
+                 (seq-sort-by #'car #'>)
+                 (seq-map #'cdr))))
+
 (defun magit-dash-review-list-files (root)
   "Return existing review JSON files for repository at ROOT, newest first."
-  (let ((files nil))
-    (seq-do
-     (lambda (rdir)
-       (when (and rdir (file-directory-p rdir))
-         (seq-do
-          (lambda (jf)
-            (let ((rel (file-relative-name jf rdir)))
-              (unless (or (string-prefix-p "." (file-name-nondirectory jf))
-                          (string-prefix-p "worktrees/" rel))
-                (push jf files))))
-          (directory-files-recursively rdir "\\.json\\'"))))
-     (magit-dash-review-dirs root))
-    (thread-last
-      (seq-uniq files #'equal)
-      (seq-sort-by (lambda (f)
-                     (float-time (file-attribute-modification-time (file-attributes f))))
-                   #'>))))
+  (magit-dash-review-files-in-dirs (magit-dash-review-dirs root)))
 
 (defun magit-dash-review--collect-candidates (&optional root fetch-remote)
   "Collect unified review candidates for repository at ROOT.

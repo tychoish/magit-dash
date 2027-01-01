@@ -1034,5 +1034,37 @@ Returns (REPO . ORIGIN)."
                       #'magit-dash-diffrx-open-recent)))
       (magit-dash-diffrx-mode -1))))
 
+(ert-deftest magit-dash-diffrx/review-discovery-shared-filter ()
+  "Both collectors exclude nested worktrees and return unique newest files."
+  (magit-dash-diffrx-test/with-temp-dir
+    (let* ((old (expand-file-name "repo/old.json" dir))
+           (new (expand-file-name "repo/new.json" dir))
+           (alias (expand-file-name "alias.json" dir)))
+      (seq-do (lambda (name)
+                (let ((file (expand-file-name name dir)))
+                  (make-directory (file-name-directory file) t)
+                  (write-region "{}" nil file nil 'silent)))
+              '("repo/old.json" "repo/new.json" "repo/.hidden.json"
+                "worktrees/top.json" "repo/worktrees/nested.json"
+                "repo/other.txt"))
+      (set-file-times old (seconds-to-time 100))
+      (set-file-times new (seconds-to-time 200))
+      (make-symbolic-link new alias)
+      (cl-letf (((symbol-function 'magit-dash-review-dirs)
+                 (lambda (_) (list dir (expand-file-name "repo" dir))))
+                ((symbol-function 'magit-dash-diffrx--all-review-dirs)
+                 (lambda (&optional _) (list dir dir))))
+        (should (equal (magit-dash-review-list-files dir) (list new old)))
+        (should (equal (magit-dash-diffrx--list-all-review-files)
+                       (list new old)))))))
+
+(ert-deftest magit-dash-diffrx/analysis-commands-available ()
+  "Analysis commands are interactive even before their library is loaded."
+  (cl-letf (((symbol-function 'magit-dash-review-analysis-refresh) nil)
+            ((symbol-function 'magit-dash-review-analysis-mode) nil))
+    (load "magit-dash-diffrx" nil t)
+    (should (commandp 'magit-dash-review-analysis-refresh))
+    (should (commandp 'magit-dash-review-analysis-mode))))
+
 (provide 'test-magit-dash-diffrx)
 ;;; test-magit-dash-diffrx.el ends here

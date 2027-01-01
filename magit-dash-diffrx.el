@@ -114,8 +114,8 @@
 (autoload 'magit-dash-patch-review-open "magit-dash-patch-review" nil t)
 (declare-function magit-dash--repo-at-point "magit-dash" ())
 (declare-function magit-dash-repo-path "magit-dash" (repo))
-(declare-function magit-dash-review-analysis-refresh "magit-dash-review-analysis" (&optional file))
-(declare-function magit-dash-review-analysis-mode "magit-dash-review-analysis" (&optional arg))
+(autoload 'magit-dash-review-analysis-refresh "magit-dash-review-analysis" nil t)
+(autoload 'magit-dash-review-analysis-mode "magit-dash-review-analysis" nil t)
 (declare-function annotated-completing-read "annotated-completing-read" (collection &rest args))
 (declare-function code-review-db-get-pullreq "code-review-db" ())
 (declare-function code-review--resolve-worktree-position "code-review-actions" ())
@@ -1116,30 +1116,8 @@ directory, the current repository's review directories, and
   "Return all saved review JSON files sorted most-recent first.
 Scans all directories from `magit-dash-diffrx--all-review-dirs',
 including EXTRA-DIRS, skipping dotfiles and `worktrees/' subdirs."
-  (let ((seen (make-hash-table :test #'equal))
-        (files nil))
-    (seq-do
-     (lambda (dir)
-       (seq-do
-        (lambda (jf)
-          (let ((rel (file-relative-name jf dir)))
-            (unless (or (string-prefix-p "." (file-name-nondirectory jf))
-                        (string-match-p "\\(?:\\`\\|/\\)worktrees/" rel)
-                        (not (file-regular-p jf))
-                        (not (file-readable-p jf)))
-              (let ((true (file-truename jf)))
-                (unless (map-elt seen true)
-                  (setf (map-elt seen true) t)
-                  (push (cons (float-time
-                               (file-attribute-modification-time
-                                (file-attributes true)))
-                              true)
-                        files))))))
-        (ignore-errors (directory-files-recursively dir "\\.json\\'"))))
-     (magit-dash-diffrx--all-review-dirs extra-dirs))
-    (thread-last files
-                 (seq-sort-by #'car #'>)
-                 (seq-map #'cdr))))
+  (magit-dash-review-files-in-dirs
+   (magit-dash-diffrx--all-review-dirs extra-dirs)))
 
 (defun magit-dash-diffrx--short-ref (ref)
   "Shorten 40-char git commit SHAs in REF to 8 characters."
