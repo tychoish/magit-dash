@@ -819,7 +819,7 @@ Signals `user-error' when there is nothing matching to review."
 
 ;;;###autoload
 (defun magit-dash-diff-review-uncommitted (&optional scope dir)
-  "Open `diff-review' for uncommitted and/or unpushed changes in DIR.
+  "Open `diff-review' for uncommitted and/or unpushed changes.
 When SCOPE is nil or `auto', picks combined uncommitted+unpushed when both
 exist, unpushed commits when only ahead of upstream, or working tree
 changes against HEAD when dirty.  With a prefix argument, prompt for
