@@ -3300,6 +3300,7 @@ right-aligned."
     (keymap-set m "c s" #'magit-dash-auto-commit-only)
     (keymap-set m "c d" #'magit-dash-diffrx-review-dwim)
     (keymap-set m "c u" #'magit-dash-diff-review-uncommitted)
+    (keymap-set m "c v" #'magit-dash-diffrx-open-recent)
     (keymap-set m "c f" #'magit-dash-gh-ci-fetch-at-point)
     (keymap-set m "c x" #'magit-dash-gh-ci-fix-at-point)
     (keymap-set m "c w" #'magit-dash-gh-workflow-run)
@@ -6281,6 +6282,7 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--repo-at-point-p)
     ("cu"  "Review uncommitted"  magit-dash-diff-review-uncommitted
      :inapt-if-not magit-dash--repo-at-point-p)
+    ("cv"  "Recent reviews…"     magit-dash-diffrx-open-recent)
     ("lc"  "Log (current)"   magit-dash-magit-log
      :inapt-if-not magit-dash--repo-at-point-p)
     ("lf"  "Log…"            magit-dash-magit-log-full

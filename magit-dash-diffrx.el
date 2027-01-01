@@ -50,6 +50,7 @@
 (defvar diff-review--overlays)
 (defvar diff-review--file-path)
 (defvar magit-dash-review-directory)
+(defvar magit-dash-repo-list)
 (defvar magit-insert-section--current)
 (defvar code-review-mode-map)
 
@@ -109,6 +110,8 @@
 (declare-function magit-status-setup-buffer "magit-status" (&optional directory))
 (declare-function magit-dash-pr "magit-dash-pr" ())
 (declare-function magit-dash-patch-review-file "magit-dash-patch-review" (patch-file &optional root))
+(autoload 'magit-dash-patch-review-dir "magit-dash-patch-review")
+(autoload 'magit-dash-patch-review-open "magit-dash-patch-review" nil t)
 (declare-function magit-dash--repo-at-point "magit-dash" ())
 (declare-function magit-dash-repo-path "magit-dash" (repo))
 (declare-function magit-dash-review-analysis-refresh "magit-dash-review-analysis" (&optional file))
@@ -1072,6 +1075,188 @@ syncs them; otherwise starts without comments."
           (diff-review-find-file picked)
         (find-file picked)))))
 
+(defun magit-dash-diffrx--all-review-dirs (&optional extra-dirs)
+  "Return deduplicated directories that may contain saved review JSON files.
+Includes EXTRA-DIRS, `magit-dash-review-directory', the patch review
+directory, the current repository's review directories, and
+`<repo>/.git/review/' for registered repositories."
+  (let ((dirs nil)
+        (cur-root (ignore-errors (magit-dash-diffrx--current-root))))
+    (seq-do (lambda (d)
+              (when (and (stringp d) (file-directory-p d))
+                (push d dirs)))
+            extra-dirs)
+    (when (and (boundp 'magit-dash-review-directory)
+               (stringp magit-dash-review-directory)
+               (file-directory-p magit-dash-review-directory))
+      (push magit-dash-review-directory dirs))
+    (when (and (fboundp 'magit-dash-patch-review-dir)
+               (locate-library "magit-dash-patch-review"))
+      (when-let* ((pdir (ignore-errors (magit-dash-patch-review-dir))))
+        (when (file-directory-p pdir)
+          (push pdir dirs))))
+    (when (and (stringp cur-root) (file-directory-p cur-root))
+      (seq-do (lambda (d)
+                (when (and (stringp d) (file-directory-p d))
+                  (push d dirs)))
+              (ignore-errors (magit-dash-review-dirs cur-root))))
+    (when (boundp 'magit-dash-repo-list)
+      (seq-do (lambda (repo)
+                (when-let* ((path (and (fboundp 'magit-dash-repo-path)
+                                       (ignore-errors (magit-dash-repo-path repo))))
+                            (rdir (expand-file-name ".git/review/" path)))
+                  (when (file-directory-p rdir)
+                    (push rdir dirs))))
+              magit-dash-repo-list))
+    (thread-last dirs
+                 (seq-map (lambda (d) (file-name-as-directory (file-truename d))))
+                 (seq-uniq))))
+
+(defun magit-dash-diffrx--list-all-review-files (&optional extra-dirs)
+  "Return all saved review JSON files sorted most-recent first.
+Scans all directories from `magit-dash-diffrx--all-review-dirs',
+including EXTRA-DIRS, skipping dotfiles and `worktrees/' subdirs."
+  (let ((seen (make-hash-table :test #'equal))
+        (files nil))
+    (seq-do
+     (lambda (dir)
+       (seq-do
+        (lambda (jf)
+          (let ((rel (file-relative-name jf dir)))
+            (unless (or (string-prefix-p "." (file-name-nondirectory jf))
+                        (string-match-p "\\(?:\\`\\|/\\)worktrees/" rel)
+                        (not (file-regular-p jf))
+                        (not (file-readable-p jf)))
+              (let ((true (file-truename jf)))
+                (unless (map-elt seen true)
+                  (setf (map-elt seen true) t)
+                  (push (cons (float-time
+                               (file-attribute-modification-time
+                                (file-attributes true)))
+                              true)
+                        files))))))
+        (ignore-errors (directory-files-recursively dir "\\.json\\'"))))
+     (magit-dash-diffrx--all-review-dirs extra-dirs))
+    (thread-last files
+                 (seq-sort-by #'car #'>)
+                 (seq-map #'cdr))))
+
+(defun magit-dash-diffrx--short-ref (ref)
+  "Shorten 40-char git commit SHAs in REF to 8 characters."
+  (if (and (stringp ref) (string-match-p "\\`[0-9a-f]\\{40\\}\\'" ref))
+      (substring ref 0 8)
+    ref))
+
+(defun magit-dash-diffrx--review-file-entry (file)
+  "Build a (LABEL ANN . FILE) tuple describing saved review JSON FILE."
+  (let* ((attrs (file-attributes file))
+         (mtime (file-attribute-modification-time attrs))
+         (size (or (file-attribute-size attrs) 0))
+         (date (format-time-string "%Y-%m-%d %H:%M" mtime))
+         (size-str (file-size-human-readable size))
+         (stem (file-name-sans-extension (file-name-nondirectory file)))
+         (data (ignore-errors (magit-dash-review-json-read-file file)))
+         (hash-p (hash-table-p data))
+         (md (and hash-p (hash-table-p (map-elt data "magit_dash"))
+                  (map-elt data "magit_dash")))
+         (ds (and hash-p (hash-table-p (map-elt data "diff_source"))
+                  (map-elt data "diff_source")))
+         (root (and hash-p (map-elt data "root")))
+         (repo (or (and md (map-elt md "repo"))
+                   (and (stringp root) (not (string-empty-p root))
+                        (file-name-nondirectory (directory-file-name root)))
+                   (file-name-nondirectory
+                    (directory-file-name (file-name-directory file)))))
+         (label (if (and (stringp repo) (not (string-empty-p repo)))
+                    (format "%s/%s" repo stem)
+                  stem))
+         (pr-num (and md (map-elt md "number")))
+         (patch-path (and ds (map-elt ds "patch_path")))
+         (head (and hash-p (map-elt data "head")))
+         (base (and hash-p (map-elt data "base")))
+         (kind (cond
+                ((and ds (stringp (map-elt ds "kind")))
+                 (map-elt ds "kind"))
+                (pr-num "pr")
+                ((not hash-p) "unreadable")
+                (head "branch")
+                (t "worktree")))
+         (ref (cond
+               (pr-num (format "PR#%s" pr-num))
+               ((stringp patch-path) (file-name-nondirectory patch-path))
+               (hash-p
+                (format "%s<-%s"
+                        (magit-dash-diffrx--short-ref (or head "worktree"))
+                        (magit-dash-diffrx--short-ref (or base "?"))))
+               (t "")))
+         (raw-comments (and hash-p (map-elt data "comments")))
+         (comments-n (cond
+                      ((vectorp raw-comments) (length raw-comments))
+                      ((listp raw-comments) (length raw-comments))
+                      (t 0)))
+         (viewed-ht (and hash-p (map-elt data "viewed")))
+         (viewed-n (if (hash-table-p viewed-ht) (hash-table-count viewed-ht) 0))
+         (ann (if hash-p
+                  (format "[%s] %s  %dc  %dv  %s  %s"
+                          kind ref comments-n viewed-n date size-str)
+                (format "[unreadable] %s  %s" date size-str))))
+    (cons label (cons ann file))))
+
+(defun magit-dash-diffrx--build-recent-entries (files)
+  "Build disambiguated (LABEL ANN . FILE) entries for FILES."
+  (let ((counts (make-hash-table :test #'equal))
+        (entries nil))
+    (seq-do
+     (lambda (file)
+       (let* ((entry (magit-dash-diffrx--review-file-entry file))
+              (base-label (car entry))
+              (n (1+ (or (map-elt counts base-label) 0)))
+              (label (if (= n 1)
+                         base-label
+                       (format "%s (%d)" base-label n))))
+         (setf (map-elt counts base-label) n)
+         (push (cons label (cdr entry)) entries)))
+     files)
+    (nreverse entries)))
+
+(defun magit-dash-diffrx--open-review-file (file)
+  "Open saved review JSON FILE using the appropriate loader."
+  (let* ((data (ignore-errors (magit-dash-review-json-read-file file)))
+         (ds (and (hash-table-p data) (map-elt data "diff_source")))
+         (patch-path (and (hash-table-p ds) (map-elt ds "patch_path"))))
+    (cond
+     ((and (stringp patch-path) (fboundp 'magit-dash-patch-review-open))
+      (magit-dash-patch-review-open file))
+     ((fboundp 'diff-review-find-file)
+      (diff-review-find-file file))
+     (t
+      (find-file file)))))
+
+;;;###autoload
+(defun magit-dash-diffrx-open-recent (&optional extra-dirs)
+  "Select and open a recently saved review JSON file.
+Lists all saved review JSON files sorted most-recent first using
+`annotated-completing-read'.  EXTRA-DIRS is an optional list of
+additional directories to scan."
+  (interactive)
+  (let ((files (magit-dash-diffrx--list-all-review-files extra-dirs)))
+    (unless files
+      (user-error "No saved review JSON files found"))
+    (let* ((entries (magit-dash-diffrx--build-recent-entries files))
+           (table (seq-map (lambda (e) (cons (car e) (cadr e))) entries))
+           (choice (if (fboundp 'annotated-completing-read)
+                       (annotated-completing-read
+                        table
+                        :prompt "Open recent review: "
+                        :require-match t
+                        :category 'magit-dash-review
+                        :sort-fn #'identity)
+                     (completing-read "Open recent review: " table nil t)))
+           (picked (cddr (assoc choice entries))))
+      (unless picked
+        (user-error "Unknown review %s" choice))
+      (magit-dash-diffrx--open-review-file picked))))
+
 ;;; code-review Companion Navigation & Optional Edit Deferral
 
 (defvar magit-dash-diffrx-mode)
@@ -1200,6 +1385,7 @@ to its line) in `diff-review'."
     ("ru"  "Uncommitted / unpushed" magit-dash-diff-review-uncommitted)
     ("rf"  "Fresh (no comments)"    magit-dash-diffrx-fresh-review)
     ("rs"  "Switch review file"     magit-dash-diffrx-switch-review)
+    ("ro"  "Recent reviews…"        magit-dash-diffrx-open-recent)
     ("rp"  "Review patch file"      magit-dash-patch-review-file)
     ("rj"  "View raw JSON"          diff-review-toggle-raw)]
    ["Open & Exit"
@@ -1241,7 +1427,8 @@ to its line) in `diff-review'."
     ("gn"  "New independent diff"   magit-dash-diffrx-new-review)
     ("gu"  "Uncommitted / unpushed" magit-dash-diff-review-uncommitted)
     ("gf"  "Fresh (no comments)"    magit-dash-diffrx-fresh-review)
-    ("gs"  "Switch review file"     magit-dash-diffrx-switch-review)]
+    ("gs"  "Switch review file"     magit-dash-diffrx-switch-review)
+    ("go"  "Recent reviews…"        magit-dash-diffrx-open-recent)]
    ["Open & Exit"
     ("l"   "Back to overview"       diff-review-overview)
     ("b"   "Open in code-review"    magit-dash-review-open-backend)
@@ -1257,6 +1444,7 @@ to its line) in `diff-review'."
    ("b" "Open in code-review"     magit-dash-review-open-backend)
    ("m" "Open Magit status"       magit-dash-diffrx-open-magit)
    ("s" "Switch review file"      magit-dash-diffrx-switch-review)
+   ("o" "Recent reviews…"         magit-dash-diffrx-open-recent)
    ("w" "Toggle read-only"        read-only-mode)
    ("q" "Dismiss menu"            transient-quit-one)])
 
@@ -1327,6 +1515,7 @@ to its line) in `diff-review'."
       (magit-dash-diffrx--bind-key diff-review-mode-map "r u" #'magit-dash-diff-review-uncommitted)
       (magit-dash-diffrx--bind-key diff-review-mode-map "r f" #'magit-dash-diffrx-fresh-review)
       (magit-dash-diffrx--bind-key diff-review-mode-map "r s" #'magit-dash-diffrx-switch-review)
+      (magit-dash-diffrx--bind-key diff-review-mode-map "r o" #'magit-dash-diffrx-open-recent)
       (magit-dash-diffrx--bind-key diff-review-mode-map "r j" #'diff-review-toggle-raw))
     (when (boundp 'diff-review-file-command-map)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "?" #'magit-dash-diffrx-file-menu)
@@ -1338,6 +1527,7 @@ to its line) in `diff-review'."
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g u" #'magit-dash-diff-review-uncommitted)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g f" #'magit-dash-diffrx-fresh-review)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g s" #'magit-dash-diffrx-switch-review)
+      (magit-dash-diffrx--bind-key diff-review-file-command-map "g o" #'magit-dash-diffrx-open-recent)
       (magit-dash-diffrx--bind-key diff-review-file-command-map "g h" #'magit-dash-diffrx-toggle-comments))
     (when (boundp 'diff-review-raw-mode-map)
       (magit-dash-diffrx--bind-key diff-review-raw-mode-map "C-c ?" #'magit-dash-diffrx-raw-menu)
