@@ -6262,6 +6262,8 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--repo-at-point-p)
     ("d"   "Diff…"           magit-dash-magit-diff
      :inapt-if-not magit-dash--dirty-or-unknown-p)
+   ]
+   ["Reviews"
     ("cd"  "Review commit/range" magit-dash-diffrx-review-dwim
      :inapt-if-not magit-dash--repo-at-point-p)
     ("cu"  "Review uncommitted"  magit-dash-diff-review-uncommitted
@@ -6275,6 +6277,8 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--dirty-or-unknown-p)
     ("ga"  "Stage all"       magit-dash-stage-all
      :inapt-if-not magit-dash--dirty-or-unknown-p)
+   ]
+   ["Remote"
     ("fr"  "Fetch"           magit-dash-fetch
      :inapt-if-not magit-dash--repo-at-point-p)
     ("rp"  "Pull"            magit-dash-pull
@@ -6299,6 +6303,8 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--repo-at-point-p)
     ("wt"  "Toggle worktrees" magit-dash-toggle-worktrees
      :inapt-if-not magit-dash--repo-at-point-p)
+   ]
+   ["PR chains"
     ("wc"  "Plan PR chain merge" magit-dash-chain-plan
      :inapt-if-not magit-dash--repo-at-point-p)
     ("wm"  "Resume PR chain"  magit-dash-chain-resume)
@@ -6316,9 +6322,13 @@ Indicates whether batch operations target all repos or marked repos."
      :transient t)
     ("mu"  "Mark unpushed"   magit-dash-mark-unpushed
      :transient t)
+   ]
+   ["Tags"
     ("tn"  "New tag"         magit-dash-add-tag)
     ("tr"  "Remove tag"      magit-dash-remove-tag)
     ("td"  "Clear tags"      magit-dash-clear-tags)
+   ]
+   ["Batch actions"
     ("ad"  "Dispatch workflow" magit-dash-dispatch-workflow)
     ("fa"  "Fetch all"       magit-dash-fetch-all
      :inapt-if-not magit-dash--batch-enabled-p)
@@ -6353,12 +6363,16 @@ Indicates whether batch operations target all repos or marked repos."
     ("sd"  "Default sync"    magit-dash-default-sync)
     ("vo"  "View operations" magit-dash-view-operations)
     ("so"  "Stop operations" magit-dash-stop-operations)
+   ]
+   ["Clone and bootstrap"
     ("cl"  "Clone repo"      magit-dash-clone-repo
      :inapt-if-not magit-dash--repo-at-point-p)
     ("cm"  "Clone missing"   magit-dash-clone-all-missing
      :inapt-if-not magit-dash--has-missing-repos-p)
     ("cb"  "Bootstrap repo"  magit-dash-bootstrap-repo
      :inapt-if-not magit-dash--repo-has-upstream-p)
+   ]
+   ["Commands"
     ("xc"  "Run command"     magit-dash-run-command
      :inapt-if-not magit-dash--has-commands-p)
     ("xb"  "Run in background" magit-dash-run-command-background

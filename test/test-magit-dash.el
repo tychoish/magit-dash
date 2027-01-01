@@ -3467,6 +3467,23 @@ A conflict (e.g. \"b\" and \"bp\" coexisting) causes transient to raise
                        (test-magit-dash--all-transient-suffixes 'magit-dash-menu))))
     (should (equal (seq-uniq keys) keys))))
 
+(ert-deftest magit-dash/global-review-suffix-uses-free-lowercase-key ()
+  "Use a free lowercase key when Magit already occupies v."
+  (require 'magit-dash-global)
+  (require 'magit-diff)
+  (let ((selected nil)
+        (magit-mode-map (make-sparse-keymap))
+        (magit-post-refresh-hook nil)
+        (magit-post-worktree-add-hook nil))
+    (cl-letf (((symbol-function 'transient-get-suffix)
+               (lambda (_prefix suffix)
+                 (when (equal suffix "v") t)))
+              ((symbol-function 'transient-append-suffix)
+               (lambda (_prefix _location suffix)
+                 (setq selected (car suffix)))))
+      (magit-dash-global--setup-magit)
+      (should (equal selected "r")))))
+
 (provide 'test-magit-dash)
 
 ;;; test-magit-dash.el ends here

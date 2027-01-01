@@ -107,8 +107,11 @@ Named prefix maps retain their which-key group marker.  Do nothing when
   (require 'magit-diff)
   (unless (ignore-errors
             (transient-get-suffix 'magit-diff 'magit-dash-diffrx-review-dwim))
-    (let ((key (if (ignore-errors (transient-get-suffix 'magit-diff "v")) "V" "v")))
-      (unless (ignore-errors (transient-get-suffix 'magit-diff key))
+    (let ((key (seq-find (lambda (candidate)
+                           (not (ignore-errors
+                                  (transient-get-suffix 'magit-diff candidate))))
+                         '("v" "r" "e" "y" "z"))))
+      (when key
         (transient-append-suffix 'magit-diff "d"
           (list key "Review commit/range" 'magit-dash-diffrx-review-dwim)))))
   (when (boundp 'magit-mode-map)
