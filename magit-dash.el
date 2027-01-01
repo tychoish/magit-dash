@@ -2204,6 +2204,23 @@ This checks for default pipeline steps (fetch/pull/commit/push) or a
   (or (magit-dash--auto-sync-steps repo)
       (magit-dash--repo-operation repo :sync)))
 
+(defun magit-dash--auto-commit-or-sync-p (repo)
+  "Return non-nil when REPO enables auto-commit or sync operations."
+  (and repo
+       (or (magit-dash-repo-auto-commit repo)
+           (magit-dash--has-sync-configured-p repo))
+       t))
+
+(defun magit-dash--auto-commit-only-async (repo on-complete)
+  "Run only the `:commit' operation for REPO with operation guarding.
+Never runs fetch, pull, push, or `:sync' hooks.  Calls ON-COMPLETE with
+`ok', `skipped', or `error' and optional message text."
+  (magit-dash--guarded-op-run
+   repo "auto-commit"
+   (lambda (r cb)
+     (magit-dash--run-operation r :commit cb))
+   on-complete))
+
 (defun magit-dash--auto-sync-op-symbols (repo)
   "Return an ordered list of operation keywords configured for REPO.
 These are the operations for the default `:sync' pipeline: `:fetch'/`:pull'
@@ -3280,6 +3297,7 @@ right-aligned."
     (keymap-set m "c c" #'magit-dash-magit-commit)
     (keymap-set m "c a" #'magit-dash-commit-all)
     (keymap-set m "c o" #'magit-dash-commit)
+    (keymap-set m "c s" #'magit-dash-auto-commit-only)
     (keymap-set m "c d" #'magit-dash-diffrx-review-dwim)
     (keymap-set m "c f" #'magit-dash-gh-ci-fetch-at-point)
     (keymap-set m "c x" #'magit-dash-gh-ci-fix-at-point)
@@ -4844,6 +4862,57 @@ Displays a summary message and refreshes the dashboard when all complete."
      "magit-dash commit"
      (lambda (_) (magit-dash--maybe-refresh repos)))))
 
+;;;###autoload
+(defun magit-dash-auto-commit-only (&optional all)
+  "Run auto-commit only for repos enabling auto-commit or sync.
+Does not fetch, pull, push, or run `:sync' hooks.  When ALL is non-nil
+\(prefix argument) or repositories are marked, runs asynchronously on
+all matching effective repositories; otherwise runs on the repo at point.
+Signals `user-error' when no targeted repository enables auto-commit or
+sync."
+  (interactive "P")
+  (if (or all (magit-dash--has-marks-p))
+      (let ((repos (seq-filter #'magit-dash--auto-commit-or-sync-p
+                               (magit-dash--effective-repos))))
+        (unless repos
+          (user-error "No repositories have :auto-commit or sync configured"))
+        (magit-dash--batch-run
+         repos
+         #'magit-dash--auto-commit-only-async
+         "magit-dash auto-commit-only"
+         (lambda (_) (magit-dash--maybe-refresh repos))))
+    (let ((repo (magit-dash--repo-at-point)))
+      (unless (magit-dash--auto-commit-or-sync-p repo)
+        (user-error "Auto-commit or sync is not configured for %s"
+                    (magit-dash-repo-name repo)))
+      (let ((name (magit-dash-repo-name repo)))
+        (magit-dash--with-repo repo
+          (magit-dash--auto-commit-only-async
+           repo
+           (lambda (status &optional error-text)
+             (magit-dash--log-operation name "auto-commit" status error-text)
+             (pcase status
+               ('ok
+                (magit-dash-refresh-repo repo nil t)
+                (logx-info :cat 'magit-dash
+                           :msg (format "magit-dash: auto-committed changes in %s" name)
+                           :repo name
+                           :echo t))
+               ('skipped
+                (logx-warn :cat 'magit-dash
+                           :msg (format "magit-dash: skipped auto-commit in %s%s"
+                                        name
+                                        (if error-text (format " (%s)" error-text) ""))
+                           :repo name
+                           :echo t))
+               (_
+                (logx-error :cat 'magit-dash
+                            :msg (format "magit-dash: auto-commit failed in %s%s"
+                                         name
+                                         (if error-text (format ": %s" error-text) ""))
+                            :repo name
+                            :echo t))))))))))
+
 (defun magit-dash-sync-all ()
   "Run auto operations for marked repos (or all if none marked), then refresh.
 Operations run asynchronously."
@@ -5784,6 +5853,14 @@ argument, display in another window instead of the current window."
   (when-let* ((repo (ignore-errors (magit-dash--repo-at-point))))
     (and (magit-dash--has-sync-configured-p repo) t)))
 
+(defun magit-dash--has-auto-commit-or-sync-p ()
+  "Return non-nil when target repo(s) enable auto-commit or sync."
+  (if (magit-dash--has-marks-p)
+      (seq-some #'magit-dash--auto-commit-or-sync-p
+                (magit-dash--effective-repos))
+    (when-let* ((repo (ignore-errors (magit-dash--repo-at-point))))
+      (magit-dash--auto-commit-or-sync-p repo))))
+
 (defun magit-dash--has-commands-p ()
   "Return non-nil when the repo at point has commands registered or CI enabled."
   (when-let* ((repo (ignore-errors (magit-dash--repo-at-point))))
@@ -6280,6 +6357,8 @@ Indicates whether batch operations target all repos or marked repos."
    ["Manage"
     ("ac"  "Auto-commit"     magit-dash-commit
      :inapt-if-not magit-dash--has-auto-commit-p)
+    ("cs"  "Auto-commit only" magit-dash-auto-commit-only
+     :inapt-if-not magit-dash--has-auto-commit-or-sync-p)
     ("sy"  "Sync one"        magit-dash-sync
      :inapt-if-not magit-dash--has-auto-sync-p)
     ("sd"  "Default sync"    magit-dash-default-sync)

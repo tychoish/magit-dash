@@ -1775,6 +1775,94 @@ dashboard buffer."
       (magit-dash--auto-commit-async repo #'ignore))
     (should (equal custom-msg commit-msg))))
 
+;;;; magit-dash-auto-commit-only
+
+(ert-deftest magit-dash/auto-commit-or-sync-p-eligibility ()
+  "Eligibility matches auto-commit, auto-* flags, and sync overrides."
+  (should-not (magit-dash--auto-commit-or-sync-p nil))
+  (should-not (magit-dash--auto-commit-or-sync-p
+               (magit-dash-repo--make :name "plain" :path "/tmp/plain")))
+  (should (magit-dash--auto-commit-or-sync-p
+           (magit-dash-repo--make :name "ac" :path "/tmp/ac" :auto-commit t)))
+  (should (magit-dash--auto-commit-or-sync-p
+           (magit-dash-repo--make :name "af" :path "/tmp/af" :auto-fetch t)))
+  (should (magit-dash--auto-commit-or-sync-p
+           (magit-dash-repo--make :name "ap" :path "/tmp/ap" :auto-push t)))
+  (should (magit-dash--auto-commit-or-sync-p
+           (magit-dash-repo--make :name "hook" :path "/tmp/hook"
+                                  :hooks '(:sync (:operation "true"))))))
+
+(ert-deftest magit-dash/auto-commit-only-errors-when-ineligible ()
+  "Command signals `user-error' when repo enables neither auto-commit nor sync."
+  (let ((repo (magit-dash-repo--make :name "plain" :path "/tmp/plain"))
+        (magit-dash--marked-paths nil))
+    (cl-letf (((symbol-function 'magit-dash--repo-at-point) (lambda () repo)))
+      (should-error (magit-dash-auto-commit-only) :type 'user-error))))
+
+(ert-deftest magit-dash/auto-commit-only-runs-commit-op-only ()
+  "Single-repo run invokes only `:commit' for sync-enabled repos."
+  (let* ((repo (magit-dash-repo--make :name "s1" :path "/tmp/s1"
+                                      :auto-fetch t :auto-pull t :auto-push t))
+         (magit-dash--marked-paths nil)
+         (magit-dash--guarded-repos nil)
+         (magit-dash--active-operations (make-hash-table :test #'equal))
+         (magit-dash--operation-history nil)
+         (ops nil)
+         (refreshed nil))
+    (cl-letf (((symbol-function 'magit-dash--repo-at-point) (lambda () repo))
+              ((symbol-function 'magit-dash--run-operation)
+               (lambda (_r op cb)
+                 (push op ops)
+                 (funcall cb 'ok)))
+              ((symbol-function 'magit-dash-refresh-repo)
+               (lambda (r &rest _) (push (magit-dash-repo-name r) refreshed))))
+      (magit-dash-auto-commit-only))
+    (should (equal ops '(:commit)))
+    (should (equal refreshed '("s1")))))
+
+(ert-deftest magit-dash/auto-commit-only-batch-and-marked ()
+  "Batch mode filters to repos enabling auto-commit or sync."
+  (let* ((r-ac (magit-dash-repo--make :name "ac" :path "/tmp/ac" :auto-commit t))
+         (r-sy (magit-dash-repo--make :name "sy" :path "/tmp/sy" :auto-fetch t))
+         (r-no (magit-dash-repo--make :name "no" :path "/tmp/no"))
+         (magit-dash-repo-list (list r-ac r-sy r-no))
+         (magit-dash--marked-paths nil)
+         (batched nil)
+         (label-seen nil))
+    (cl-letf (((symbol-function 'magit-dash--visible-repos)
+               (lambda () magit-dash-repo-list))
+              ((symbol-function 'magit-dash--batch-run)
+               (lambda (repos _op label &optional _done)
+                 (setq batched (seq-map #'magit-dash-repo-name repos))
+                 (setq label-seen label))))
+      (magit-dash-auto-commit-only t)
+      (should (equal batched '("ac" "sy")))
+      (should (equal label-seen "magit-dash auto-commit-only"))
+      (let ((magit-dash--marked-paths '("/tmp/sy" "/tmp/no")))
+        (magit-dash-auto-commit-only)
+        (should (equal batched '("sy")))))))
+
+(ert-deftest magit-dash/auto-commit-only-batch-errors-when-none ()
+  "Batch mode signals `user-error' when no eligible repositories match."
+  (let* ((r-no (magit-dash-repo--make :name "no" :path "/tmp/no"))
+         (magit-dash-repo-list (list r-no))
+         (magit-dash--marked-paths nil))
+    (cl-letf (((symbol-function 'magit-dash--visible-repos)
+               (lambda () magit-dash-repo-list)))
+      (should-error (magit-dash-auto-commit-only t) :type 'user-error))))
+
+(ert-deftest magit-dash/auto-commit-only-bindings ()
+  "Command is bound to `c s' in `magit-dash-mode-map' and `cs' in menu."
+  (should (eq (keymap-lookup magit-dash-mode-map "c s")
+              #'magit-dash-auto-commit-only))
+  (let* ((suffixes (test-magit-dash--all-transient-suffixes 'magit-dash-menu))
+         (suffix (seq-find (lambda (s)
+                             (eq (plist-get s :command)
+                                 'magit-dash-auto-commit-only))
+                           suffixes)))
+    (should suffix)
+    (should (equal "cs" (plist-get suffix :key)))))
+
 ;;;; magit-dash-commit-all (async)
 
 (ert-deftest magit-dash/commit-all-async-user-error-when-none ()
@@ -2866,6 +2954,7 @@ in magit-dash-repo-list, preventing duplicate rows."
       (should (null (magit-dash--dirty-or-unknown-p)))
       (should (null (magit-dash--has-auto-commit-p)))
       (should (null (magit-dash--has-auto-sync-p)))
+      (should (null (magit-dash--has-auto-commit-or-sync-p)))
       (should (null (magit-dash--has-commands-p)))
       (should (null (magit-dash--repo-has-upstream-p)))
       (should (null (magit-dash--repo-has-upstream-repo-p)))
