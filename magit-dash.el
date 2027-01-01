@@ -111,6 +111,8 @@
 (autoload 'magit-dash-pr-status-visit-file "magit-dash-pr-status-org" nil t)
 (autoload 'magit-dash-pr-status-start-timer "magit-dash-pr-status-org" nil t)
 (autoload 'magit-dash-pr-status-stop-timer "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-toggle-timer "magit-dash-pr-status-org" nil t)
+(autoload 'magit-dash-pr-status-timer-running-p "magit-dash-pr-status-org")
 
 (defconst magit-dash-default-view-name "all"
   "View name of the unfiltered repository list buffer.")
@@ -4319,6 +4321,11 @@ cached dashboard stats."
   (seq-some #'magit-dash--repo-missing-p (magit-dash--all-repos)))
 
 
+(defun magit-dash--repo-at-point-missing-p ()
+  "Return non-nil when the repo at point is missing and could be cloned."
+  (when-let* ((repo (ignore-errors (magit-dash--repo-at-point))))
+    (and (magit-dash--repo-missing-p repo) t)))
+
 (defun magit-dash--default-clone-url (repo)
   "Return the best default clone URL for REPO."
   (or (magit-dash-repo-clone-url repo)
@@ -6227,7 +6234,26 @@ Indicates whether batch operations target all repos or marked repos."
     ("ff"  "Find file"       magit-dash-find-file
      :inapt-if-not magit-dash--repo-at-point-p)
     ("gb"  "Switch branch"   magit-dash-switch-branch
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("lc"  "Log (current)"   magit-dash-magit-log
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("lf"  "Log…"            magit-dash-magit-log-full
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("ps"  "Save buffers"    magit-dash-save-project-buffers
      :inapt-if-not magit-dash--repo-at-point-p)]
+   ["Repository"
+    ("d"   "Diff…"           magit-dash-magit-diff
+     :inapt-if-not magit-dash--dirty-or-unknown-p)
+    ("ga"  "Stage all"       magit-dash-stage-all
+     :inapt-if-not magit-dash--dirty-or-unknown-p)
+    ("cc"  "Commit"          magit-dash-magit-commit
+     :inapt-if-not magit-dash--dirty-or-unknown-p)
+    ("xc"  "Run command"     magit-dash-run-command
+     :inapt-if-not magit-dash--has-commands-p)
+    ("xb"  "Run in background" magit-dash-run-command-background
+     :inapt-if-not magit-dash--has-commands-p)
+    ("xa"  "Batch command"   magit-dash-run-command-batch
+     :inapt-if-not magit-dash--has-batch-commands-p)]
    ["CI"
     ("cf"  "Fetch CI status" magit-dash-gh-ci-fetch-at-point
      :inapt-if-not magit-dash--repo-has-ci-p)
@@ -6244,48 +6270,13 @@ Indicates whether batch operations target all repos or marked repos."
     ("aq"  "Queue"          magit-dash-agent-shell-queue)
     ("ap"  "Workflows" magit-dash-agent-shell-workflow
      :inapt-if-not magit-dash--agent-shell-workflow-available-p)]
-   ["Repository"
-    ("!"   "Magit dispatch"  magit-dash-magit-dispatch
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("RET" "Status"          magit-dash-magit-status
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("d"   "Diff…"           magit-dash-magit-diff
-     :inapt-if-not magit-dash--dirty-or-unknown-p)
-   ]
    ["PR chains"
     ("wc"  "Plan PR chain merge" magit-dash-chain-plan
      :inapt-if-not magit-dash--repo-at-point-p)
     ("wm"  "Resume PR chain"  magit-dash-chain-resume)
     ("wu"  "Push PR chain"    magit-dash-chain-push-plan)
     ("wv"  "View stack"       magit-dash-stack-open)]]
-  [["Worktree"
-    ("wp"  "Dispatch task"   magit-dash-open-worktree-dispatch
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("wa"  "Add"             magit-dash-worktree-add
-     :inapt-if-not magit-dash--can-add-worktree-p)
-    ("wr"  "From PR"         magit-dash-worktree-from-pr
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("wd"  "Delete"          magit-dash-worktree-delete
-     :inapt-if-not magit-dash--at-worktree-p)
-    ("ws"  "Sync symlinks"   magit-dash-worktree-sync-symlinks
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("wt"  "Toggle worktrees" magit-dash-toggle-worktrees
-     :inapt-if-not magit-dash--repo-at-point-p)]
-   ["Remote"
-    ("fr"  "Fetch"           magit-dash-fetch
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("rp"  "Pull"            magit-dash-pull
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("rs"  "Push"            magit-dash-push
-     :inapt-if-not magit-dash--repo-at-point-ahead-p)
-    ("y"   "Prune branches"  magit-dash-prune-branches
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("rr"  (lambda () (if (magit-dash--has-marks-p) "Refresh marked" "Refresh row"))
-     magit-dash-refresh-repo
-     :inapt-if-not magit-dash--can-refresh-repo-p)]
-
-
-   [:description magit-dash--batch-group-title
+  [[:description magit-dash--batch-group-title
     ("SPC" "Toggle mark"     magit-dash-toggle-mark
      :inapt-if-not magit-dash--repo-at-point-p
      :transient t)
@@ -6297,13 +6288,54 @@ Indicates whether batch operations target all repos or marked repos."
      :transient t)
     ("mu"  "Mark unpushed"   magit-dash-mark-unpushed
      :transient t)
+    ("vo"  "View operations" magit-dash-view-operations)
+    ("so"  "Stop operations" magit-dash-stop-operations)
+    ("cm"  "Clone all missing" magit-dash-clone-all-missing
+     :if magit-dash--has-missing-repos-p)
    ]
-   ["Upstream"
-    :if magit-dash--repo-has-upstream-repo-p
-    ("um"  "Merge upstream"  magit-dash-upstream-merge)
-    ("ur"  "Rebase upstream" magit-dash-upstream-rebase)
-    ("uf"  "Fetch upstream"  magit-dash-upstream-fetch)]
-   ["Cache"
+   ["Worktree"
+    ("wp"  "Dispatch task"   magit-dash-open-worktree-dispatch
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("wa"  "Add"             magit-dash-worktree-add
+     :inapt-if-not magit-dash--can-add-worktree-p)
+    ("wr"  "From PR"         magit-dash-worktree-from-pr
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("wd"  "Delete"          magit-dash-worktree-delete
+     :inapt-if-not magit-dash--at-worktree-p)
+    ("ws"  "Sync symlinks"   magit-dash-worktree-sync-symlinks
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("wt"  "Toggle worktrees" magit-dash-toggle-worktrees
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("cl"  "Clone repo"      magit-dash-clone-repo
+     :if magit-dash--repo-at-point-missing-p)
+    ("cb"  "Bootstrap repo"  magit-dash-bootstrap-repo
+     :if magit-dash--repo-at-point-missing-p
+     :inapt-if-not magit-dash--repo-has-upstream-p)]
+   ["Remote & sync"
+    ("fr"  "Fetch"           magit-dash-fetch
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("rp"  "Pull"            magit-dash-pull
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("rs"  "Push"            magit-dash-push
+     :inapt-if-not magit-dash--repo-at-point-ahead-p)
+    ("ac"  "Auto-commit repo" magit-dash-commit
+     :inapt-if-not magit-dash--has-auto-commit-p)
+    ("sy"  "Sync repo (configured)" magit-dash-sync
+     :inapt-if-not magit-dash--has-auto-sync-p)
+    ("sb"  "Bump submodules" magit-dash-bump-submodules-menu
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("ss"  "Safe sync all"   magit-dash-default-sync)]
+
+
+   ["Upstream & cache"
+    ("um"  "Merge upstream"  magit-dash-upstream-merge
+     :if magit-dash--repo-has-upstream-repo-p)
+    ("ur"  "Rebase upstream" magit-dash-upstream-rebase
+     :if magit-dash--repo-has-upstream-repo-p)
+    ("uf"  "Fetch upstream"  magit-dash-upstream-fetch
+     :if magit-dash--repo-has-upstream-repo-p)
+    ("y"   "Prune branches (local)" magit-dash-prune-branches
+     :inapt-if-not magit-dash--repo-at-point-p)
     ("ci"  "Info"      magit-dash-cache-info)
     ("cr"  "Reset"     magit-dash-cache-reset-at-point
      :inapt-if-not magit-dash--repo-at-point-p)
@@ -6313,22 +6345,7 @@ Indicates whether batch operations target all repos or marked repos."
     ("tr"  "Remove tag"      magit-dash-remove-tag)
     ("td"  "Clear tags"      magit-dash-clear-tags)
    ]]
-  [["Reviews"
-    ("cd"  "Review commit/range" magit-dash-diffrx-review-dwim
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("cu"  "Review uncommitted"  magit-dash-diff-review-uncommitted
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("cv"  "Recent reviews…"     magit-dash-diffrx-open-recent)
-    ("lc"  "Log (current)"   magit-dash-magit-log
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("lf"  "Log…"            magit-dash-magit-log-full
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("cc" "Commit"          magit-dash-magit-commit
-     :inapt-if-not magit-dash--dirty-or-unknown-p)
-    ("ga"  "Stage all"       magit-dash-stage-all
-     :inapt-if-not magit-dash--dirty-or-unknown-p)
-   ]
-   ["Batch actions"
+  [["Batch actions"
     ("ad"  "Dispatch workflow" magit-dash-dispatch-workflow)
     ("fa"  "Fetch all"       magit-dash-fetch-all
      :inapt-if-not magit-dash--batch-enabled-p)
@@ -6336,13 +6353,11 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--batch-enabled-p)
     ("pu"  "Push all"        magit-dash-push-all
      :inapt-if-not magit-dash--batch-enabled-p)
-    ("sa"  "Sync all"        magit-dash-sync-all
+    ("sa"  "Full sync all" magit-dash-sync-all
      :inapt-if-not magit-dash--batch-enabled-p)
     ("ta"  "Stage all"       magit-dash-stage-all-all
      :inapt-if-not magit-dash--batch-enabled-p)
-    ("ca"  "Commit all"      magit-dash-commit-all
-     :inapt-if-not magit-dash--batch-enabled-p)
-    ("aa"  "Autosync all"    magit-dash-auto-sync
+    ("ca"  "Auto-commit all" magit-dash-commit-all
      :inapt-if-not magit-dash--batch-enabled-p)
     ("su"  "Update submodules" magit-dash-submodule-update-all
      :inapt-if-not magit-dash--batch-enabled-p)
@@ -6350,11 +6365,22 @@ Indicates whether batch operations target all repos or marked repos."
      :inapt-if-not magit-dash--batch-enabled-p)
     ("ba"  (lambda () (if (magit-dash--has-marks-p) "Bootstrap marked" "Bootstrap all"))
      magit-dash-bootstrap-marked
-     :if magit-dash--has-missing-bootstrap-repos-p)
-    ("rm" "Refresh marked"   magit-dash-refresh-marked
-     :inapt-if-not magit-dash--has-marks-p)]
-   ["Dashboard"
+     :if magit-dash--has-missing-bootstrap-repos-p)]
+   ["Reviews and PRs"
+    ("cd"  "Review commit/range" magit-dash-diffrx-review-dwim
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("cu"  "Review uncommitted"  magit-dash-diff-review-uncommitted
+     :inapt-if-not magit-dash--repo-at-point-p)
+    ("cv"  "Recent reviews…"     magit-dash-diffrx-open-recent)
     ("pr"  "PR views…"       magit-dash-pr-views-menu)
+    ("os"  (lambda () (if (magit-dash--has-marks-p) "Sync PRs (marked)" "Sync PRs (this view)"))
+     magit-dash-pr-status-sync-here)
+    ("oo"  "Sync PRs to Org…" magit-dash-pr-status-sync)
+    ("of"  "Visit Org file"  magit-dash-pr-status-visit-file)
+    ("ot"  (lambda () (if (magit-dash-pr-status-timer-running-p) "Stop PR timer" "Start PR timer"))
+     magit-dash-pr-status-toggle-timer)
+   ]
+   ["Dashboard"
     ("nt"  (lambda () (if magit-dash--tag-filter
                          (format "Filter by tag [%s]"
                                  (if (listp magit-dash--tag-filter)
@@ -6373,25 +6399,12 @@ Indicates whether batch operations target all repos or marked repos."
     ("nx"  "Clear filters"   magit-dash-clear-filter
      :inapt-if-not (lambda () (or magit-dash--tag-filter magit-dash--predicate-filter)))
     ("tg"  "Group menu…"     magit-dash-group-menu)
+    ("rm"  "Refresh marked"  magit-dash-refresh-marked
+     :inapt-if-not magit-dash--has-marks-p)
     ("rt"  "Refresh by tag"  magit-dash-refresh-by-tag)
 ]
    ["Visibility"
-    ("hr"  (lambda () (if (magit-dash--has-marks-p) "Hide marked" "Hide repo"))
-     magit-dash-hide-repo
-     :inapt-if-not magit-dash--can-hide-p
-     :transient t)
-    ("hc"  (lambda () (format "Hide clear%s"
-                              (if magit-dash--hidden-paths
-                                  (format " (%d)" (length magit-dash--hidden-paths))
-                                "")))
-     magit-dash-unhide-all
-     :inapt-if-not magit-dash--has-hidden-p
-     :transient t)
-    ("hu"  "Unhide repo…"
-     magit-dash-unhide-repo
-     :inapt-if-not magit-dash--has-hidden-p
-     :transient t)
-    ("hs"  "Hide/unhide (ACR)…"
+    ("hr"  "Hide/unhide repo…"
      magit-dash-hide-select
      :transient t)
     ("nb"  (lambda () (if magit-dash-render-branch-name-as-basename
@@ -6406,44 +6419,7 @@ Indicates whether batch operations target all repos or marked repos."
      :transient t)
     ("tc"  "Toggle column"   magit-dash-toggle-column)
     ("gg"  "Refresh"         magit-dash-refresh)
-    ("q"   "Quit"            magit-dash-quit-window)]]
-  [["Manage"
-    ("ac"  "Auto-commit"     magit-dash-commit
-     :inapt-if-not magit-dash--has-auto-commit-p)
-    ("cs"  "Auto-commit only" magit-dash-auto-commit-only
-     :inapt-if-not magit-dash--has-auto-commit-or-sync-p)
-    ("sy"  "Sync one"        magit-dash-sync
-     :inapt-if-not magit-dash--has-auto-sync-p)
-    ("sd"  "Default sync"    magit-dash-default-sync)
-    ("vo"  "View operations" magit-dash-view-operations)
-    ("so"  "Stop operations" magit-dash-stop-operations)
-   ]
-   ["Clone and bootstrap"
-    ("cl"  "Clone repo"      magit-dash-clone-repo
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("cm"  "Clone missing"   magit-dash-clone-all-missing
-     :inapt-if-not magit-dash--has-missing-repos-p)
-    ("cb"  "Bootstrap repo"  magit-dash-bootstrap-repo
-     :inapt-if-not magit-dash--repo-has-upstream-p)
-   ]
-   ["Commands"
-    ("xc"  "Run command"     magit-dash-run-command
-     :inapt-if-not magit-dash--has-commands-p)
-    ("xb"  "Run in background" magit-dash-run-command-background
-     :inapt-if-not magit-dash--has-commands-p)
-    ("xa"  "Batch command"   magit-dash-run-command-batch
-     :inapt-if-not magit-dash--has-batch-commands-p)
-    ("ps"  "project save buffers" magit-dash-save-project-buffers
-     :inapt-if-not magit-dash--repo-at-point-p)
-    ("sb"  "Bump submodules" magit-dash-bump-submodules-menu
-     :inapt-if-not magit-dash--repo-at-point-p)]
-   ["PR status (Org)"
-    ("os"  (lambda () (if (magit-dash--has-marks-p) "Sync marked" "Sync this view"))
-     magit-dash-pr-status-sync-here)
-    ("oo"  "Sync PRs to Org…" magit-dash-pr-status-sync)
-    ("of"  "Visit Org file"  magit-dash-pr-status-visit-file)
-    ("ot"  "Start timer"     magit-dash-pr-status-start-timer)
-    ("ox"  "Stop timer"      magit-dash-pr-status-stop-timer)]])
+    ("q"   "Quit"            magit-dash-quit-window)]])
 
 (defun magit-dash-default-sync ()
   "Run safe default sync (fetch, safe pull, safe push) for target repo(s)."

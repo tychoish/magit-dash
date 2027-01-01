@@ -1852,16 +1852,22 @@ dashboard buffer."
       (should-error (magit-dash-auto-commit-only t) :type 'user-error))))
 
 (ert-deftest magit-dash/auto-commit-only-bindings ()
-  "Command is bound to `c s' in `magit-dash-mode-map' and `cs' in menu."
+  "Command is bound to `c s' in `magit-dash-mode-map', not in the menu."
   (should (eq (keymap-lookup magit-dash-mode-map "c s")
               #'magit-dash-auto-commit-only))
-  (let* ((suffixes (test-magit-dash--all-transient-suffixes 'magit-dash-menu))
-         (suffix (seq-find (lambda (s)
-                             (eq (plist-get s :command)
-                                 'magit-dash-auto-commit-only))
-                           suffixes)))
-    (should suffix)
-    (should (equal "cs" (plist-get suffix :key)))))
+  (should-not (seq-find (lambda (s)
+                          (eq (plist-get s :command)
+                              'magit-dash-auto-commit-only))
+                        (test-magit-dash--all-transient-suffixes 'magit-dash-menu))))
+
+(ert-deftest magit-dash/menu-has-three-rows ()
+  "`magit-dash-menu' has three rows and clone entries are conditional."
+  (should (= 3 (length (get 'magit-dash-menu 'transient--layout))))
+  (dolist (cmd '(magit-dash-clone-repo magit-dash-bootstrap-repo))
+    (let ((suffix (seq-find (lambda (s) (eq (plist-get s :command) cmd))
+                            (test-magit-dash--all-transient-suffixes 'magit-dash-menu))))
+      (should suffix)
+      (should (plist-get suffix :if)))))
 
 ;;;; magit-dash-commit-all (async)
 
@@ -4852,13 +4858,12 @@ The bug was that add-text-properties returns t, not the modified string."
     (should (eq (lookup-key m (kbd "?")) #'magit-dash-menu))))
 
 (ert-deftest magit-dash/transient-menu-refresh-actions ()
-  "Transient menu includes refresh actions for row, marked, and by-tag."
+  "Transient menu includes refresh actions for marked and by-tag, not row."
   (let* ((suffixes (test-magit-dash--all-transient-suffixes 'magit-dash-menu))
          (rr (seq-find (lambda (s) (equal "rr" (plist-get s :key))) suffixes))
          (rm (seq-find (lambda (s) (equal "rm" (plist-get s :key))) suffixes))
          (rt (seq-find (lambda (s) (equal "rt" (plist-get s :key))) suffixes)))
-    (should rr)
-    (should (eq (plist-get rr :command) 'magit-dash-refresh-repo))
+    (should-not rr)
     (should rm)
     (should (eq (plist-get rm :command) 'magit-dash-refresh-marked))
     (should rt)

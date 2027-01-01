@@ -412,6 +412,17 @@ Last refreshed: [2026-11-06 Fri 12:00]
         (should warnings)
         (should (string-match-p "3 consecutive collection failures" (car warnings))))))))
 
+(ert-deftest md-test/timer-toggle ()
+  (let ((magit-dash-pr-status-org--timer nil))
+    (unwind-protect
+        (progn
+          (should-not (magit-dash-pr-status-timer-running-p))
+          (magit-dash-pr-status-toggle-timer)
+          (should (magit-dash-pr-status-timer-running-p))
+          (magit-dash-pr-status-toggle-timer)
+          (should-not (magit-dash-pr-status-timer-running-p)))
+      (magit-dash-pr-status-stop-timer))))
+
 (ert-deftest md-test/timer-lifecycle ()
   (let ((magit-dash-pr-status-org--timer nil)
         (magit-dash-pr-status-timer-interval 120))

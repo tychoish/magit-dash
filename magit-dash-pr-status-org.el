@@ -1694,5 +1694,18 @@ INTERVAL is the seconds between runs (default
     (cancel-timer magit-dash-pr-status-org--timer)
     (setq magit-dash-pr-status-org--timer nil)))
 
+;;;###autoload
+(defun magit-dash-pr-status-timer-running-p ()
+  "Return non-nil when the periodic PR status sync timer is running."
+  (timerp magit-dash-pr-status-org--timer))
+
+;;;###autoload
+(defun magit-dash-pr-status-toggle-timer ()
+  "Stop the periodic PR status sync timer if running, otherwise start it."
+  (interactive)
+  (if (magit-dash-pr-status-timer-running-p)
+      (magit-dash-pr-status-stop-timer)
+    (magit-dash-pr-status-start-timer)))
+
 (provide 'magit-dash-pr-status-org)
 ;;; magit-dash-pr-status-org.el ends here
